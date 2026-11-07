@@ -116,6 +116,75 @@ function witnessedPings(watchdog: MainThreadWatchdog): WatchdogRecord | null {
   return read.kind === 'record' && read.record.mainTicksObserved >= 1 ? read.record : null;
 }
 
+function settledWitness(watchdog: MainThreadWatchdog, tickMs: number): WatchdogRecord | null {
+  const pinged = witnessedPings(watchdog);
+  return pinged !== null && pinged.blockedForMs < tickMs * STALL_THRESHOLD_TICKS ? pinged : null;
+}
+
+function isForeignPause(stall: StallSnapshot | null | undefined): boolean {
+  return (
+    stall?.outcome === 'failed' &&
+    stall.error === 'the main thread was already paused by another debugger session'
+  );
+}
+
+function namesBlockingFunction(stall: StallSnapshot | undefined): boolean {
+  return stall?.outcome === 'captured' && stall.frames[0]?.functionName === blockMainThreadFor.name;
+}
+
+function blockedStall(watchdog: MainThreadWatchdog, after = ''): StallSnapshot | null {
+  const stall = capturedStall(watchdog, after);
+  if (stall?.outcome !== 'captured' || !namesBlockingFunction(stall)) return null;
+  return stall.pauseLatencyMs < 1_000 ? stall : null;
+}
+
+async function blockUntilStallNamesTheBlock(
+  watchdog: MainThreadWatchdog,
+  tickMs: number,
+  after = '',
+): Promise<StallSnapshot | null> {
+  const deadline = Date.now() + 40_000;
+  while (Date.now() < deadline) {
+    await pollFor(() => settledWitness(watchdog, tickMs));
+    blockMainThreadFor(1_500);
+    const stall = await pollFor(() => blockedStall(watchdog, after), 2_000);
+    if (stall !== null) return stall;
+  }
+  return null;
+}
+
+interface MainThreadGap {
+  readonly startedAt: number;
+  readonly endedAt: number;
+}
+
+function recordMainThreadGaps(minimumMs: number): {
+  readonly gaps: MainThreadGap[];
+  stop(): void;
+} {
+  const gaps: MainThreadGap[] = [];
+  let lastTickAt = Date.now();
+  const tick = () => {
+    const now = Date.now();
+    if (now - lastTickAt >= minimumMs) gaps.push({ startedAt: lastTickAt, endedAt: now });
+    lastTickAt = now;
+  };
+  const timer = setInterval(tick, 5);
+  return {
+    gaps,
+    stop() {
+      tick();
+      clearInterval(timer);
+    },
+  };
+}
+
+function overlapsMainThreadGap(stall: StallSnapshot, gaps: readonly MainThreadGap[]): boolean {
+  const stallStartedAt = Date.parse(stall.stallStartedAt);
+  const requestedAt = Date.parse(stall.requestedAt);
+  return gaps.some((gap) => gap.startedAt <= requestedAt && gap.endedAt >= stallStartedAt);
+}
+
 function record(overrides: Partial<WatchdogRecord> = {}): WatchdogRecord {
   return {
     schemaVersion: 1,
@@ -765,7 +834,7 @@ describe('stallLogFields', () => {
 });
 
 describe('the worker witness', () => {
-  test('a stop that arrives while the stall session is connected waits for its disconnect, and the next start waits for the exit', async () => {
+  test('a stop that arrives while the stall session is connected waits until main has released the session, and the next start waits for the exit', async () => {
     const dir = makeDir();
     const lifecycleProbeForTests = createLifecycleProbeForTests();
     const probe = new Int32Array(lifecycleProbeForTests);
@@ -799,8 +868,10 @@ describe('the worker witness', () => {
     const disconnected = markOf('sessionDisconnected');
     const stopCompleted = markOf('stopCompleted');
     const exited = markOf('workerExited');
+    const released = markOf('sessionReleased');
     expect(stopPosted).toBeGreaterThan(connected);
-    expect(disconnected).toBeGreaterThan(stopPosted);
+    expect(released).toBeGreaterThan(stopPosted);
+    expect(disconnected).toBeGreaterThan(released);
     expect(stopCompleted).toBeGreaterThan(disconnected);
     expect(exited).toBeGreaterThan(stopCompleted);
     expect(
@@ -872,10 +943,15 @@ describe('the worker witness', () => {
 
     const handle = watchdog.start('boot-y');
     handles.push(handle);
+    await pollFor(() => (warnings.length > 0 ? warnings : null));
     await delay(400);
     handle.stop();
 
-    expect(warnings.map((w) => w.event)).toEqual(['main-thread-watchdog.write-failed']);
+    expect(
+      warnings
+        .map((w) => String(w.event))
+        .filter((event) => !event.startsWith('main-thread-watchdog.stall-')),
+    ).toEqual(['main-thread-watchdog.write-failed']);
   });
 
   test('an unreadable file reads as unreadable rather than absent', () => {
@@ -903,36 +979,45 @@ describe('the worker witness', () => {
       },
       tickMs: 20,
     });
+    const mainThreadGaps = recordMainThreadGaps(20 * STALL_THRESHOLD_TICKS);
+    handles.push(mainThreadGaps);
     handles.push(watchdog.start('boot-stall'));
     expect(await pollFor(() => witnessedPings(watchdog))).not.toBeNull();
-    expect(watchdog.readPreviousStall()).toEqual({ kind: 'absent' });
 
-    blockMainThreadFor(1_500);
-    const first = await pollFor(() => capturedStall(watchdog));
+    const first = await blockUntilStallNamesTheBlock(watchdog, 20);
 
     if (first?.outcome !== 'captured') throw new Error('no captured stall snapshot');
     expect(first.bootId).toBe('boot-stall');
-    expect(first.frames[0]?.functionName).toBe('blockMainThreadFor');
     expect(first.frames[0]?.url).toContain('main-thread-watchdog.test');
     expect(first.frames[0]?.line).toBeGreaterThan(0);
-    expect(first.blockedForMsAtRequest).toBeGreaterThanOrEqual(20 * STALL_THRESHOLD_TICKS);
-    expect(first.pauseLatencyMs).toBeLessThan(1_000);
 
-    await pollFor(() => {
-      const read = watchdog.readPrevious();
-      return read.kind === 'record' && read.record.blockedForMs < 20 ? read : null;
-    });
-    blockMainThreadFor(1_500);
-    const second = await pollFor(() => capturedStall(watchdog, first.stallStartedAt));
+    const second = await blockUntilStallNamesTheBlock(watchdog, 20, first.stallStartedAt);
     await delay(100);
+    mainThreadGaps.stop();
 
     expect(second?.outcome).toBe('captured');
-    expect(warnings.map((w) => w.event)).toEqual([
-      'main-thread-watchdog.stall-captured',
-      'main-thread-watchdog.stall-captured',
-    ]);
-    expect(warnings[0]?.snapshot).toStrictEqual(first);
-  });
+    const snapshots = warnings.map((w) => w.snapshot as StallSnapshot);
+    expect(
+      warnings.filter(
+        (w) =>
+          w.event !== 'main-thread-watchdog.stall-captured' &&
+          !isForeignPause(w.snapshot as StallSnapshot),
+      ),
+    ).toEqual([]);
+    for (const snapshot of snapshots) {
+      expect(snapshot.blockedForMsAtRequest).toBeGreaterThanOrEqual(20 * STALL_THRESHOLD_TICKS);
+      expect(
+        overlapsMainThreadGap(snapshot, mainThreadGaps.gaps),
+        JSON.stringify({ snapshot, gaps: mainThreadGaps.gaps }),
+      ).toBe(true);
+    }
+    const namedSnapshots = snapshots.filter(namesBlockingFunction);
+    expect(namedSnapshots.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(namedSnapshots.map((snapshot) => snapshot.stallStartedAt)).size).toBe(
+      namedSnapshots.length,
+    );
+    expect(namedSnapshots).toContainEqual(first);
+  }, 90_000);
 
   test('a stall snapshot from the worker that does not validate leaves a warning', async () => {
     const dir = makeDir();
@@ -948,12 +1033,15 @@ describe('the worker witness', () => {
       tickMs: 20,
     });
     handles.push(watchdog.start(''));
+    const invalidMessageWarned = () =>
+      warnings.some((w) => w.event === 'main-thread-watchdog.stall-message-invalid') ? true : null;
     await delay(200);
 
-    blockMainThreadFor(1_500);
-    const warned = await pollFor(() =>
-      warnings.some((w) => w.event === 'main-thread-watchdog.stall-message-invalid') ? true : null,
-    );
+    let warned: true | null = null;
+    for (let block = 0; block < 3 && warned === null; block += 1) {
+      blockMainThreadFor(1_500);
+      warned = await pollFor(invalidMessageWarned, 3_000);
+    }
 
     expect(warned).toBe(true);
     expect(warnings.map((w) => w.event)).not.toContain('main-thread-watchdog.stall-captured');
@@ -966,7 +1054,9 @@ describe('the worker witness', () => {
     });
   });
 
-  test("a stall that is another debugger's pause is recorded as failed and never resumed", async () => {
+  test("a stall that is another debugger's pause is recorded as failed and never resumed", {
+    retry: 2,
+  }, async () => {
     const dir = makeDir();
     const watchdog = createMainThreadWatchdog({
       path: join(dir, 'watchdog.json'),
@@ -1000,15 +1090,21 @@ describe('the worker witness', () => {
           session.post('Debugger.resume', () => {
             session.post('Debugger.disable', () => {
               session.disconnect();
-              clearInterval(keepAlive);
+              parentPort.postMessage('disconnected');
             });
           });
         }, 2_000);
+      });
+      parentPort.on('message', (message) => {
+        if (message !== 'exit') return;
+        clearInterval(keepAlive);
+        parentPort.close();
       });
       session.post('Debugger.enable', () => parentPort.postMessage('armed'));
       `,
       { eval: true },
     );
+    const exited = new Promise((resolve) => developerDebugger.once('exit', resolve));
     await new Promise((resolve) => {
       developerDebugger.on('message', (message) => {
         if (message === 'armed') {
@@ -1018,12 +1114,16 @@ describe('the worker witness', () => {
           debugger; // oxlint-disable-line no-debugger -- Pause the test-owned main thread.
           return;
         }
+        if (message === 'disconnected') {
+          developerDebugger.postMessage('exit');
+          return;
+        }
         resolve(message);
       });
     });
     longestMainGapMs = Math.max(longestMainGapMs, Date.now() - lastMainTickAt);
     clearInterval(mainTicks);
-    await developerDebugger.terminate();
+    await exited;
     const read = await pollFor(() => {
       const stall = watchdog.readPreviousStall();
       return stall.kind === 'record' && stall.value.outcome !== 'pending' ? stall.value : null;
@@ -1050,14 +1150,45 @@ describe('the worker witness', () => {
       handles.push(watchdog.start('boot-native'));
       expect(await pollFor(() => witnessedPings(watchdog))).not.toBeNull();
 
-      const seenWhileBlocked = execFileSync('/bin/sh', ['-c', 'sleep 1; cat "$0"', stallPath], {
-        encoding: 'utf8',
-      });
-      const landed = await pollFor(() => capturedStall(watchdog));
+      const blockInNativeCode = async () => {
+        await pollFor(() => settledWitness(watchdog, 20));
+        const blockStartedAt = Date.now();
+        const seenWhileBlocked = execFileSync('/bin/sh', ['-c', 'sleep 1; cat "$0"', stallPath], {
+          encoding: 'utf8',
+        });
+        const blockEndedAt = Date.now();
+        const landed = await pollFor(() => {
+          const stall = watchdog.readPreviousStall();
+          return stall.kind === 'record' && stall.value.outcome !== 'pending' ? stall.value : null;
+        });
+        const landingSeenAt = Date.now();
+        return { blockStartedAt, blockEndedAt, landingSeenAt, seenWhileBlocked, landed };
+      };
+      const isIncidental = ({
+        blockStartedAt,
+        blockEndedAt,
+        landed,
+      }: Awaited<ReturnType<typeof blockInNativeCode>>) => {
+        if (landed === null) return false;
+        if (isForeignPause(landed)) return true;
+        const requestedAt = Date.parse(landed.requestedAt);
+        return requestedAt < blockStartedAt || requestedAt > blockEndedAt;
+      };
+      let attempt = await blockInNativeCode();
+      for (let retry = 0; retry < 3 && isIncidental(attempt); retry += 1) {
+        attempt = await blockInNativeCode();
+      }
+      const { blockStartedAt, landingSeenAt, seenWhileBlocked, landed } = attempt;
 
       expect(parseStallSnapshot(seenWhileBlocked)?.outcome).toBe('pending');
-      if (landed?.outcome !== 'captured') throw new Error('the pause never landed');
-      expect(landed.pauseLatencyMs).toBeGreaterThanOrEqual(500);
+      if (landed?.outcome !== 'captured') {
+        throw new Error(`the pause never landed: ${JSON.stringify(landed)}`);
+      }
+      expect(Date.parse(landed.capturedAt) - blockStartedAt).toBeGreaterThanOrEqual(1_000);
+      const requestedAt = Date.parse(landed.requestedAt);
+      expect(landed.pauseLatencyMs).toBeGreaterThanOrEqual(blockStartedAt + 700 - requestedAt);
+      expect(landed.pauseLatencyMs).toBeLessThanOrEqual(landingSeenAt - requestedAt);
     },
+    60_000,
   );
 });

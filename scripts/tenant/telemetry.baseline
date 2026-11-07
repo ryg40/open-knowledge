@@ -85,6 +85,7 @@ default	search.semantic.maxBatchSize	DEFAULT_EMBEDDINGS_MAX_BATCH_SIZE
 default	search.semantic.model	DEFAULT_EMBEDDINGS_MODEL
 default	server.allowExternal	false
 default	server.bind	[...DEFAULT_SERVER_BIND]
+default	skills.trustedPrivateOrigins	[]
 default	slides.enabled	false
 default	telemetry.localSink.attributeDenylist	[...DEFAULT_TELEMETRY_ATTRIBUTE_DENYLIST]
 default	telemetry.localSink.enabled	true

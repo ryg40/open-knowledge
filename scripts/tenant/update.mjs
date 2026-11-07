@@ -1,6 +1,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -31,13 +32,24 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
   });
 }
 
-function executable(name) {
-  if (name.includes('/')) return realpathSync(name);
+function onPath(name) {
   for (const directory of process.env.PATH.split(':')) {
     const path = join(directory, name);
     if (existsSync(path)) return realpathSync(path);
   }
-  throw new Error(`missing command: ${name}`);
+}
+function executable(name) {
+  if (name.includes('/')) return realpathSync(name);
+  const path = onPath(name);
+  if (!path) throw new Error(`missing command: ${name}`);
+  return path;
+}
+function listenProbe(port) {
+  return new Promise((done) => {
+    const probe = createServer();
+    probe.once('error', (error) => done(error.code || 'error'));
+    probe.listen({ port, host: '127.0.0.1', exclusive: true }, () => probe.close(() => done('')));
+  });
 }
 function command(key, fallback) {
   return executable(process.env[key] || fallback);
@@ -251,9 +263,16 @@ async function qualify() {
   const portFree = await step('port-check', async (_, log) => {
     const port = process.env.SMOKE_PORT || '18080';
     if (!/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) throw new Error('invalid SMOKE_PORT');
-    const listeners = run(command('OK_UPDATE_SS_COMMAND', 'ss'), ['-ltn']);
-    writeFileSync(log, listeners + '\n');
-    if (listeners.split('\n').some((line) => line.trim().split(/\s+/)[3]?.endsWith(`:${Number(port)}`))) throw new Error('test port is in use');
+    if (process.env.OK_UPDATE_SS_COMMAND || onPath('ss')) {
+      const listeners = run(command('OK_UPDATE_SS_COMMAND', 'ss'), ['-ltn']);
+      writeFileSync(log, listeners + '\n');
+      if (listeners.split('\n').some((line) => line.trim().split(/\s+/)[3]?.endsWith(`:${Number(port)}`))) throw new Error('test port is in use');
+    } else {
+      const failure = await listenProbe(Number(port));
+      writeFileSync(log, `ss is absent; listen probe on 127.0.0.1:${Number(port)}: ${failure || 'free'}\n`);
+      if (failure === 'EADDRINUSE') throw new Error('test port is in use');
+      if (failure) throw new Error(`listen probe failed: ${failure}`);
+    }
     env.SMOKE_PORT = String(Number(port));
     result.test_port = Number(port);
     return 0;

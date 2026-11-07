@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
+import { DOM_TEST_SCAN_GLOB, DOM_TEST_SCAN_ROOTS } from './dom-test-filename-stop-rule.reads';
 
 const PACKAGE_APP_ROOT = resolve(import.meta.dir, '../..');
-const SCAN_ROOTS = ['src', 'tests'] as const;
 
 const VALUE_RTL_IMPORT_PATTERN =
   /\bimport\s+(?!type\s)[\s\S]*?from\s+['"]@testing-library\/react['"]|\bimport\s+['"]@testing-library\/react['"]/;
@@ -29,16 +29,16 @@ function rtlImportViolationMessage(violations: readonly string[]): string {
     .map((p) => `  - ${p}`)
     .join(
       '\n',
-    )}\n\nFix: rename to *.dom.test.tsx (NG6 escape hatch — per-file migration allowed when the file is a natural Tier-3 candidate), or to *.browser.test.tsx when it belongs in the production-compiled browser tier, OR remove the @testing-library/react value import. Type-only imports (\`import type { X } from '@testing-library/react'\`) are exempt — they erase at compile time and don't trigger module evaluation.`;
+    )}\n\nFix: rename to *.browser.test.tsx to mount it in the production-compiled browser tier (jsdom is retired, so no new *.dom.test.tsx), OR remove the @testing-library/react value import. Type-only imports (\`import type { X } from '@testing-library/react'\`) are exempt — they erase at compile time and don't trigger module evaluation.`;
 }
 
 const PLANTED_RTL_IMPORT = "import { render, screen } from '@testing-library/react';";
 
 function listTestTsxFiles(): string[] {
   const results: string[] = [];
-  for (const root of SCAN_ROOTS) {
+  for (const root of DOM_TEST_SCAN_ROOTS) {
     const rootAbsolute = resolve(PACKAGE_APP_ROOT, root);
-    for (const path of new Bun.Glob('**/*.test.tsx').scanSync({
+    for (const path of new Bun.Glob(DOM_TEST_SCAN_GLOB).scanSync({
       cwd: rootAbsolute,
       absolute: true,
     })) {

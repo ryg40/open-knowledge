@@ -75,7 +75,7 @@ A failed step fails the whole run. Independent checks still run.
 | `scan-tree` | The scratch tree and staged files, using tracked rules. |
 | `scan-range` | The commits added after the original `local-dev` tip. |
 | `public-check` | Complete fork files against the selected release. |
-| `port-check` | `ss -ltn` must show no listener on `SMOKE_PORT`. The default is 18080. |
+| `port-check` | `ss -ltn` must show no listener on `SMOKE_PORT`. Without `ss` and `OK_UPDATE_SS_COMMAND`, a listen probe on `127.0.0.1:SMOKE_PORT` must succeed. The default is 18080. |
 | `build` | `build.sh -v` receives the upstream version. |
 | `smoke` | `smoke.sh` checks readiness on the checked loopback port, and that each telemetry path is off in the container. |
 | `image-version` | The first line of `ok --version` must exactly match the requested version. |

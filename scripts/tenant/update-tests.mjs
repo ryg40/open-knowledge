@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { createServer as createNetServer } from 'node:net';
 import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -284,6 +285,50 @@ test('qualify: a new finding fails and is listed; independent build still runs',
   assert.equal(result.steps.find((step) => step.name === 'build').exit_code, 0);
   assert.equal(result.steps.find((step) => step.name === 'scan-image').exit_code, 1);
 });
+function withoutSs(f) {
+  const shadow = join(f.work, '..', 'no-ss-bin');
+  mkdirSync(shadow);
+  const linked = new Set(['ss']);
+  for (const directory of f.environment.PATH.split(':')) {
+    if (!existsSync(directory)) continue;
+    for (const name of readdirSync(directory)) {
+      if (linked.has(name)) continue;
+      linked.add(name);
+      symlinkSync(join(directory, name), join(shadow, name));
+    }
+  }
+  delete f.environment.OK_UPDATE_SS_COMMAND;
+  f.environment.PATH = shadow;
+}
+function holdPort(context) {
+  const holder = createNetServer();
+  context.after(() => holder.close());
+  return new Promise((done) => { holder.listen(0, '127.0.0.1', () => done(holder.address().port)); });
+}
+
+test('qualify: without ss, a listen probe passes a free test port', async (context) => {
+  const f = fixture(context);
+  withoutSs(f);
+  await new Promise((done) => { const probe = createNetServer(); probe.listen(0, '127.0.0.1', () => { f.environment.SMOKE_PORT = String(probe.address().port); probe.close(done); }); });
+  const { result } = f.call('qualify', ['--version', next, '--workdir', f.work]);
+  const step = result.steps.find((entry) => entry.name === 'port-check');
+  assert.equal(step.status, 'passed');
+  assert.match(readFileSync(step.log_path, 'utf8'), /^ss is absent; listen probe on 127\.0\.0\.1:\d+: free$/m);
+  assert.equal(result.test_port, Number(f.environment.SMOKE_PORT));
+});
+
+test('qualify: without ss, a listen probe finds an occupied test port and skips smoke', async (context) => {
+  const f = fixture(context);
+  withoutSs(f);
+  f.environment.SMOKE_PORT = String(await holdPort(context));
+  const { result, code } = f.call('qualify', ['--version', next, '--workdir', f.work]);
+  assert.equal(code, 1);
+  const step = result.steps.find((entry) => entry.name === 'port-check');
+  assert.equal(step.status, 'failed');
+  assert.match(readFileSync(step.log_path, 'utf8'), /EADDRINUSE/);
+  assert.equal(result.steps.find((entry) => entry.name === 'smoke').status, 'skipped');
+});
+
 test('qualify: occupied test port prevents smoke, but image version still runs', (context) => {
   const f = fixture(context, 'port');
   const { result, code } = f.call('qualify', ['--version', next, '--workdir', f.work]);

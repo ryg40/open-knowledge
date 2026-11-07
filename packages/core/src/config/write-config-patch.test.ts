@@ -10,6 +10,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { parse } from 'yaml';
 import { isKnownConfigError } from './errors.ts';
 import { resolveConfigPath, writeConfigPatch } from './write-config-patch.ts';
 
@@ -668,24 +669,20 @@ describe('writeConfigPatch — concurrent writes (file lock)', () => {
       patch: { folders: [{ path: 'seed' }] },
     });
 
-    const races = Array.from({ length: 50 }, (_, i) => ({
-      a: { folders: [{ path: `path-${i}` }] } as const,
-      b: { mcp: { transport: i % 2 === 0 ? 'stdio' : 'http' } } as const,
-    }));
+    const writtenKeys = Array.from({ length: 6 }, (_, i) => [`a${i}`, `b${i}`]).flat();
 
     const allResults = await Promise.all(
-      races.flatMap(({ a, b }) => [
-        writeConfigPatch({ cwd: testDir, scope: 'project', patch: a }),
-        writeConfigPatch({ cwd: testDir, scope: 'project', patch: b }),
-      ]),
+      writtenKeys.map((key) =>
+        writeConfigPatch({ cwd: testDir, scope: 'project', patch: { mcp: { [key]: true } } }),
+      ),
     );
 
     for (const result of allResults) {
       if (!result.ok) throw new Error(`unexpected failure: ${JSON.stringify(result.error)}`);
     }
 
-    const finalText = readFileSync(projectConfigPath(), 'utf-8');
-    expect(finalText).toMatch(/folders:/);
-    expect(finalText).toMatch(/mcp:[\s\S]*transport:/);
+    const finalConfig = parse(readFileSync(projectConfigPath(), 'utf-8'));
+    expect(finalConfig.folders).toEqual([{ path: 'seed' }]);
+    expect(finalConfig.mcp).toEqual(Object.fromEntries(writtenKeys.map((key) => [key, true])));
   });
 });

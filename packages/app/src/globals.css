@@ -112,7 +112,7 @@
      is unreachable from sidebar chrome rendered outside the tree. This token is
      the shared source: `createFileTreeStyle` feeds it into the tree, and
      out-of-tree rows use the generated `text-tree-muted` utility to match. */
-  --color-tree-muted: light-dark(var(--color-gray-400), var(--color-gray-500));
+  --color-tree-muted: var(--ok-tree-muted);
 
   /* brand colors */
   --color-azure-blue: #3784ff;
@@ -1365,7 +1365,7 @@ section[data-editor-pane-id] {
      block stay put) gives the right border the same slack the left already has. */
   margin-right: -2.5rem;
   padding-right: 2.5rem;
-  @apply text-gray-800 dark:text-white/80;
+  color: var(--ok-editor-text);
 }
 
 /* The dead zone, granted only where the affordance can actually engage. The
@@ -1684,12 +1684,12 @@ section[data-editor-pane-id] {
 
 .ProseMirror .ok-find-match {
   border-radius: 0.15rem;
-  background-color: color-mix(in oklab, var(--color-agent) 28%, transparent);
+  background-color: color-mix(in oklab, var(--ok-find-match) 28%, transparent);
   color: inherit;
 }
 
 .ProseMirror .ok-find-match-active {
-  background-color: color-mix(in oklab, var(--primary) 34%, transparent);
+  background-color: color-mix(in oklab, var(--ok-find-match-active) 34%, transparent);
   box-shadow: 0 0 0 1px color-mix(in oklab, var(--primary) 55%, transparent);
 }
 
@@ -1875,19 +1875,14 @@ section[data-editor-pane-id] {
   align-items: center;
   gap: 0.375rem;
   padding: 0.375rem 1rem;
-  background: oklch(0.94 0 0);
+  background: var(--ok-codeblock-title-bg);
   border: 1px solid var(--border);
   border-bottom: 0;
   border-radius: 0.5rem 0.5rem 0 0;
   font-family: var(--font-mono);
   font-size: 0.75rem;
-  color: var(--muted-foreground);
+  color: var(--ok-codeblock-title-foreground);
   user-select: none;
-}
-
-.dark .ok-codeblock-title {
-  background: oklch(0.22 0.005 285);
-  color: oklch(0.78 0 0);
 }
 
 .ok-codeblock-title-text {
@@ -2249,8 +2244,7 @@ section[data-editor-pane-id] {
 .ProseMirror .ok-skill-ref,
 .cm-skill-ref {
   cursor: pointer;
-  color: var(--color-azure-blue);
-  @apply dark:text-sky-blue;
+  color: var(--link-color);
 }
 .ProseMirror .ok-skill-ref:hover,
 .cm-skill-ref:hover {
@@ -2266,10 +2260,10 @@ section[data-editor-pane-id] {
 
 /* In-viewer find (§8.4): CSS Custom Highlight API paint — DOM untouched. */
 ::highlight(ok-find) {
-  background-color: color-mix(in srgb, var(--color-azure-blue) 30%, transparent);
+  background-color: color-mix(in srgb, var(--ok-viewer-find-match) 30%, transparent);
 }
 ::highlight(ok-find-active) {
-  background-color: color-mix(in srgb, var(--color-azure-blue) 60%, transparent);
+  background-color: color-mix(in srgb, var(--ok-viewer-find-match) 60%, transparent);
 }
 
 /* Skill-doc bundle-path affordance — code spans shaped like `references/…` /
@@ -2285,8 +2279,7 @@ section[data-editor-pane-id] {
 .cm-skill-path-link:hover {
   text-decoration: underline;
   text-underline-offset: 3px;
-  color: var(--color-azure-blue);
-  @apply dark:text-sky-blue;
+  color: var(--link-color);
 }
 
 /* Resolution states — the decoration plugin writes `data-resolution-state`
@@ -2307,14 +2300,9 @@ section[data-editor-pane-id] {
    broken state visible in WYSIWYG (source mode has its own squiggly via
    `source-polish`). */
 .ProseMirror [data-resolution-state="unresolved"] {
-  color: var(--color-red-600, #dc2626);
+  color: var(--ok-unresolved-link);
   text-decoration-style: wavy;
-  text-decoration-color: var(--color-red-600, #dc2626);
-}
-
-.dark .ProseMirror [data-resolution-state="unresolved"] {
-  color: #f87171; /* red-400 */
-  text-decoration-color: #f87171;
+  text-decoration-color: var(--ok-unresolved-link);
 }
 
 /* Loading — awaiting page-list-cache population. Dotted underline
@@ -2437,7 +2425,7 @@ section[data-editor-pane-id] {
   content: "";
   position: absolute;
   inset: 0;
-  background: var(--color-azure-100);
+  background: var(--ok-table-cell-selected);
   opacity: 0.4;
   pointer-events: none;
   z-index: 2;
@@ -2449,7 +2437,7 @@ section[data-editor-pane-id] {
   top: 0;
   bottom: -2px;
   width: 4px;
-  background-color: var(--color-azure-400);
+  background-color: var(--ok-table-resize-handle);
   pointer-events: none;
   z-index: 20;
 }
@@ -2508,25 +2496,35 @@ section[data-editor-pane-id] {
   z-index: 4;
 }
 
-/* Occluder above the frozen header (frozen-table-headers.ts): scrolled-past
-   rows must not show in the translucent toolbar-fade slot above the pinned
-   header. An opaque block riding each header cell's composited layer tracks
-   the frozen header's transform pixel-for-pixel — unlike a scroll-driven
-   clip-path on the wrapper, which updates on the main thread and trails the
-   compositor during scroll. Hidden until the extension's scroll-driven
-   opacity flip reveals it while frozen. The wrapper's own overflow clips the
-   block at the table's top edge, so it never covers content above the table.
-   ±1px horizontal overlap closes the seams over collapsed cell borders.
-   height must stay >= TOOLBAR_HEIGHT (56px, frozen-table-headers.ts) so the
-   block spans the whole toolbar-fade slot; 80px adds margin. */
+/* Occluder behind the frozen header (frozen-table-headers.ts). It rides each
+   header cell's composited layer, so it tracks the freeze transform
+   pixel-for-pixel; a scroll-driven clip-path on the wrapper would update on
+   the main thread and trail the compositor. The extension's scroll-driven
+   opacity flip shows it only while frozen, and the wrapper's overflow clips
+   it at the table's top edge.
+   - Top 80px (keep >= TOOLBAR_HEIGHT, 56px): hides scrolled-past rows in the
+     translucent toolbar-fade slot. ±1px overlap closes the seams over
+     collapsed cell borders.
+   - Below that: the cell's own background, behind its content, so no seam
+     opens where the slot meets the cell.
+   - Bottom border: the table paints a collapsed border where the row sat
+     before the freeze moved it, so this redraws the header's bottom border
+     over an opaque strip, because --border is translucent in the dark theme.
+     Without both, body text shows through at the header's bottom edge. The
+     side borders stay transparent so the column borders still show. */
 .ProseMirror .tableWrapper > table > tbody > tr:first-child:has(> th) > :is(th, td)::before {
   content: "";
   position: absolute;
-  left: -1px;
-  right: -1px;
-  bottom: 100%;
-  height: 80px;
-  background: var(--background);
+  z-index: -1;
+  inset: -80px -1px -1px;
+  border-style: solid;
+  border-width: 0 1px 1px;
+  border-color: transparent transparent var(--border);
+  background:
+    linear-gradient(var(--background) 0 0) top / 100% 80px no-repeat border-box,
+    linear-gradient(var(--background) 0 0) bottom / 100% 1px no-repeat border-box,
+    linear-gradient(transparent 0 0) padding-box;
+  background-color: inherit;
   opacity: 0;
   pointer-events: none;
 }
@@ -3416,6 +3414,7 @@ button:active:not(:disabled) {
   --color-success: var(--success);
   --color-warning: var(--warning);
   --color-info: var(--info);
+  --color-link: var(--link-color);
   --color-identity-1: var(--identity-1);
   --color-identity-2: var(--identity-2);
   --color-identity-3: var(--identity-3);
@@ -3468,7 +3467,7 @@ button:active:not(:disabled) {
   --secondary: oklch(0.97 0 0);
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
+  --muted-foreground: oklch(0.545 0 0);
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.49 0.21 27.518);
@@ -3481,7 +3480,7 @@ button:active:not(:disabled) {
   --identity-4: oklch(0.718 0.202 349.761);
   --border: oklch(0.922 0 0);
   --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  --ring: oklch(0.26 0 0);
   /* Soft "this block is in your range" halo for JSX wrappers that the
    * browser's native text-selection paint can't reach (their chrome is
    * contentEditable=false). Top-level color token consumed by the soft-
@@ -3537,7 +3536,7 @@ button:active:not(:disabled) {
   --sidebar-selected-muted-foreground: #6c6c6c;
   --sidebar-selected-destructive-foreground: var(--destructive);
   --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --sidebar-ring: oklch(0.64 0 0);
 
   --syntax-keyword: var(--color-purple-700, #6f42c1);
   --syntax-tag: var(--color-red-700, #b31d28);
@@ -3558,6 +3557,9 @@ button:active:not(:disabled) {
   --syntax-meta: var(--color-gray-600, oklch(0.444 0.011 73.639));
   /* Code-block canvas — a hair off `--background` so a fence reads as a slab. */
   --syntax-bg: oklch(0.97 0 0);
+  --ok-editor-text: var(--color-gray-800);
+  --ok-codeblock-title-bg: oklch(0.94 0 0);
+  --ok-codeblock-title-foreground: var(--muted-foreground);
 
   /* Editor affordances a theme repaints. */
   /* Every document link paints this token, so it is normal-weight body text
@@ -3574,6 +3576,17 @@ button:active:not(:disabled) {
   --diff-added: var(--color-green-800, #22863a);
   --diff-removed: var(--color-red-700, #b31d28);
   --diff-modified: var(--color-blue-700, #005cc5);
+  --ok-find-match: var(--color-agent);
+  --ok-find-match-active: var(--primary);
+  --ok-viewer-find-match: var(--color-azure-blue);
+  --ok-unresolved-link: var(--color-red-600, #dc2626);
+  --ok-table-cell-selected: var(--color-azure-100);
+  --ok-table-resize-handle: var(--color-azure-400);
+  --ok-diff-ins: var(--color-emerald-500);
+  --ok-diff-del: var(--color-red-500);
+  --ok-diff-del-foreground: var(--color-red-600);
+  --ok-agent-thread-text: var(--color-gray-800);
+  --ok-tree-muted: var(--color-gray-400);
 
   /*
     Terminal ANSI slots. The docked terminal reads these live, so a base16
@@ -3622,7 +3635,7 @@ button:active:not(:disabled) {
   --info: oklch(0.729 0.165 254.624);
   --border: oklch(1 0 0 / 10%);
   --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
+  --ring: oklch(0.79 0 0);
   /* Dark-mode soft range halo — slightly brighter + higher alpha so the
    * 18%-on-white equivalent reads cleanly on dark backgrounds. */
   --selection-soft: oklch(0.72 0.16 259 / 0.32);
@@ -3668,6 +3681,9 @@ button:active:not(:disabled) {
   --syntax-operator: var(--foreground);
   --syntax-meta: oklch(0.78 0.01 56.259);
   --syntax-bg: oklch(0.18 0.005 285);
+  --ok-editor-text: color-mix(in oklab, var(--color-white) 80%, transparent);
+  --ok-codeblock-title-bg: oklch(0.22 0.005 285);
+  --ok-codeblock-title-foreground: oklch(0.78 0 0);
 
   --link-color: var(--color-sky-blue);
   --broken-link-color: oklch(72% 0.18 25);
@@ -3676,6 +3692,11 @@ button:active:not(:disabled) {
   --diff-added: var(--color-green-300, #7ee787);
   --diff-removed: var(--color-red-300, #ffa198);
   --diff-modified: var(--color-blue-300, #79c0ff);
+  --ok-unresolved-link: #f87171;
+  --ok-table-cell-selected: var(--color-azure-900);
+  --ok-diff-del-foreground: var(--color-red-400);
+  --ok-agent-thread-text: var(--color-gray-200);
+  --ok-tree-muted: var(--color-gray-500);
 
   --ansi-black: #000000;
   --ansi-red: #cd3131;
@@ -5974,12 +5995,6 @@ html [data-editor-file-list-slot] [data-slot="sidebar-inner"] {
   animation-name: undo-ready-dark;
 }
 
-/* Dark overrides — MEDIUM-severity items */
-.dark .ProseMirror .selectedCell::after {
-  background: var(--color-azure-900);
-  opacity: 0.4;
-}
-
 /* ========================================================================
    Source-view minimal polish
    ======================================================================== */
@@ -6651,7 +6666,7 @@ html [data-editor-file-list-slot] [data-slot="sidebar-inner"] {
    content DOM (RenderedDiffView). `ins`/`del` are decoration classes, not real
    nodes — see lib/rendered-diff/diff-decorations.ts. */
 .ProseMirror .ok-diff-ins {
-  background-color: color-mix(in srgb, var(--color-emerald-500) 18%, transparent);
+  background-color: color-mix(in srgb, var(--ok-diff-ins) 18%, transparent);
   border-radius: 2px;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
@@ -6659,22 +6674,18 @@ html [data-editor-file-list-slot] [data-slot="sidebar-inner"] {
 
 /* Whole added block (node decoration on the `<li>`/`<p>`/`<h2>` itself). */
 .ProseMirror .ok-diff-ins-block {
-  background-color: color-mix(in srgb, var(--color-emerald-500) 14%, transparent);
+  background-color: color-mix(in srgb, var(--ok-diff-ins) 14%, transparent);
   border-radius: 2px;
   padding-inline: 0.25rem;
-  border-left: 2px solid var(--color-emerald-500);
+  border-left: 2px solid var(--ok-diff-ins);
 }
 
 .ProseMirror .ok-diff-del {
-  color: var(--color-red-600);
+  color: var(--ok-diff-del-foreground);
   text-decoration: line-through;
-  background-color: color-mix(in srgb, var(--color-red-500) 10%, transparent);
+  background-color: color-mix(in srgb, var(--ok-diff-del) 10%, transparent);
   border-radius: 2px;
   opacity: 0.85;
-}
-
-.dark .ProseMirror .ok-diff-del {
-  color: var(--color-red-400);
 }
 
 /* Whole-block deletions render as a struck-through block (removed heading /
@@ -6683,7 +6694,7 @@ html [data-editor-file-list-slot] [data-slot="sidebar-inner"] {
   display: block;
   margin-block: 0.15em;
   padding-inline: 0.25rem;
-  border-left: 2px solid var(--color-red-500);
+  border-left: 2px solid var(--ok-diff-del);
 }
 
 /* Removed content is chrome, not editable document — never show a text caret. */
@@ -7056,4 +7067,13 @@ html:not([data-color-theme]):not(.dark) [data-slot="kbd"] {
 [data-editor-pane-projected] [data-editor-pane-panel][data-editor-pane-selected],
 [data-editor-pane-projected] [data-editor-pane-tab-group][data-editor-pane-selected] {
   min-width: 0;
+}
+
+[data-graph-view] .float-tooltip-kap {
+  padding: 0.375rem 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 0.25rem);
+  color: var(--popover-foreground);
+  background: var(--popover);
+  box-shadow: var(--shadow-md, 0 2px 8px oklch(0% 0 0 / 0.15));
 }
