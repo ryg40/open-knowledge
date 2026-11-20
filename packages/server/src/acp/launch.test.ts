@@ -25,6 +25,7 @@ import {
   ensureBinaryInstalled,
   incompatibleNodeHint,
   isPathQualified,
+  LauncherArgumentError,
   MINIMUM_NPX_NODE_MAJOR,
   mergedEnv,
   npxInstallRefused,
@@ -176,8 +177,8 @@ describe('package acquisition descriptor boundaries', () => {
         operand,
         '--json',
       ]);
-      expect(wrapped.args[3]).toContain(`"${operand}"`);
-      expect(wrapped.args.slice(0, 3)).toEqual(['/d', '/s', '/c']);
+      expect(wrapped.args[5]).toContain(`"${operand}"`);
+      expect(wrapped.args.slice(0, 5)).toEqual(['/e:ON', '/v:OFF', '/d', '/s', '/c']);
     },
   );
 });
@@ -726,7 +727,93 @@ describe('ensureBinaryInstalled', () => {
     ).rejects.toThrow(/no usable command/i);
   });
 
-  test('installs with a loud warning when the manifest omits sha256', async () => {
+  test.each([undefined, async () => false])(
+    'refuses an unverified binary without approval (%s)',
+    async (confirmUnverified) => {
+      const source = tmp();
+      const cacheDir = tmp();
+      const artifact = buildBinaryTarball(source);
+      const downloads: string[] = [];
+      const fetchImpl: typeof fetch = async (url) => {
+        downloads.push(String(url));
+        return binaryFetch(artifact.bytes)(url);
+      };
+      await expect(
+        ensureBinaryInstalled('test-agent', '1.0.0', artifact.target, cacheDir, log, {
+          fetchImpl,
+          confirmUnverified,
+        }),
+      ).rejects.toThrow(/approval/i);
+      expect(downloads).toEqual([]);
+      expect(existsSync(join(cacheDir, 'test-agent', '1.0.0'))).toBe(false);
+    },
+  );
+
+  test.each([null, '', 17, 'not-a-checksum'])(
+    'rejects unverified registry checksum metadata before downloading: %s',
+    async (sha256) => {
+      const artifact = buildBinaryTarball(tmp());
+      const target: RegistryBinaryTarget = JSON.parse(
+        JSON.stringify({ ...artifact.target, sha256 }),
+      );
+      const downloads: string[] = [];
+      const confirmUnverified = vi.fn(async () => true);
+      await expect(
+        ensureBinaryInstalled('test-agent', '1.0.0', target, tmp(), log, {
+          confirmUnverified: sha256 === null ? undefined : confirmUnverified,
+          fetchImpl: async (url) => {
+            downloads.push(String(url));
+            return binaryFetch(artifact.bytes)(url);
+          },
+        }),
+      ).rejects.toThrow(sha256 === null ? /approval/i : /invalid checksum/i);
+      expect(confirmUnverified).not.toHaveBeenCalled();
+      expect(downloads).toEqual([]);
+    },
+  );
+
+  test('installs a null-checksum registry target only after approval', async () => {
+    const artifact = buildBinaryTarball(tmp());
+    const target: RegistryBinaryTarget = JSON.parse(
+      JSON.stringify({ ...artifact.target, sha256: null }),
+    );
+    const installed = await ensureBinaryInstalled('test-agent', '1.0.0', target, tmp(), log, {
+      confirmUnverified: async () => true,
+      fetchImpl: binaryFetch(artifact.bytes),
+    });
+    expect(existsSync(join(installed, 'package', 'bin', 'agent'))).toBe(true);
+  });
+
+  test('waits for approval before downloading an unverified binary', async () => {
+    const artifact = buildBinaryTarball(tmp());
+    const cacheDir = tmp();
+    const { promise: approval, resolve: approve } = Promise.withResolvers<boolean>();
+    const downloads: string[] = [];
+    const installation = ensureBinaryInstalled(
+      'test-agent',
+      '1.0.0',
+      artifact.target,
+      cacheDir,
+      log,
+      {
+        confirmUnverified: () => approval,
+        fetchImpl: async (url) => {
+          downloads.push(String(url));
+          return binaryFetch(artifact.bytes)(url);
+        },
+      },
+    );
+    expect(downloads).toEqual([]);
+    approve(true);
+    const installed = await installation;
+    expect(downloads).toEqual([artifact.target.archive]);
+    expect(existsSync(join(installed, 'package', 'bin', 'agent'))).toBe(true);
+    await expect(
+      ensureBinaryInstalled('test-agent', '1.0.0', artifact.target, cacheDir, log),
+    ).rejects.toThrow(/approval/i);
+  });
+
+  test('installs with approval and a warning when the manifest omits sha256', async () => {
     const source = tmp();
     const cacheDir = tmp();
     const artifact = buildBinaryTarball(source);
@@ -744,7 +831,7 @@ describe('ensureBinaryInstalled', () => {
       artifact.target,
       cacheDir,
       warnLog,
-      { fetchImpl: binaryFetch(artifact.bytes) },
+      { fetchImpl: binaryFetch(artifact.bytes), confirmUnverified: async () => true },
     );
 
     expect(installed).toBe(join(cacheDir, 'test-agent', '1.0.0'));
@@ -857,7 +944,7 @@ describe('ensureBinaryInstalled', () => {
       ensureBinaryInstalled(
         'test-agent',
         '1.0.0',
-        { archive: 'not a url', cmd: './bin/agent' },
+        { archive: 'not a url', cmd: './bin/agent', sha256: '0'.repeat(64) },
         cacheDir,
         log,
         {
@@ -1371,14 +1458,59 @@ describe('windows cmd wrapping (spawn on Windows)', () => {
   test('outer-quotes the whole command so a spaced launcher path survives /s', () => {
     const { cmd, args } = windowsCmdWrap('C:\\Program Files\\nodejs\\npx.cmd', ['-y', 'pkg']);
     expect(cmd.toLowerCase()).toContain('cmd');
-    expect(args.slice(0, 3)).toEqual(['/d', '/s', '/c']);
-    expect(args[3]).toBe('""C:\\Program Files\\nodejs\\npx.cmd" -y pkg"');
+    expect(args.slice(0, 5)).toEqual(['/e:ON', '/v:OFF', '/d', '/s', '/c']);
+    expect(args[5]).toBe('""C:\\Program Files\\nodejs\\npx.cmd" -y pkg"');
   });
 
   test('quotes args that would otherwise split or be interpreted by cmd', () => {
     const { args } = windowsCmdWrap('tool', ['a b', 'safe', 'a&b', '']);
-    expect(args[3]).toBe('""tool" "a b" safe "a&b" """');
+    expect(args[5]).toBe('""tool" "a b" safe "a&b" """');
   });
+
+  test.each([
+    ['-y', '-y'],
+    ['@scope/agent@1.2.3', '@scope/agent@1.2.3'],
+    ['C:\\work\\notes', 'C:\\work\\notes'],
+    ['', '""'],
+    ['a b', '"a b"'],
+    ['R&D (draft)', '"R&D (draft)"'],
+    ['a"b', '"a""b"'],
+    ['a\\"b', '"a\\\\""b"'],
+    ['C:\\work\\', '"C:\\work\\\\"'],
+    ['50%', '"50%%cd:~,%"'],
+    ['%PATH%', '"%%cd:~,%PATH%%cd:~,%"'],
+    ['!PATH!', '"!PATH!"'],
+    ['a^b', '"a^b"'],
+    ['a|b', '"a|b"'],
+    ['a<b', '"a<b"'],
+    ['a>b', '"a>b"'],
+    ['tab\there', '"tab\there"'],
+    ['café', '"café"'],
+  ])('prepares the argument %j so a launcher script receives it as written', (arg, prepared) => {
+    const { args } = windowsCmdWrap('C:\\tools\\tool.cmd', [arg]);
+    expect(args).toEqual([
+      '/e:ON',
+      '/v:OFF',
+      '/d',
+      '/s',
+      '/c',
+      `""C:\\tools\\tool.cmd" ${prepared}"`,
+    ]);
+  });
+
+  test('keeps a launcher script path holding a percent sign literal', () => {
+    const { args } = windowsCmdWrap('C:\\Users\\a%b\\tool.cmd', []);
+    expect(args[5]).toBe('""C:\\Users\\a%%cd:~,%b\\tool.cmd""');
+  });
+
+  test.each(['line\nbreak', 'carriage\rreturn', 'nul\u0000char'])(
+    'refuses the launch when the argument %j cannot reach a launcher script as written',
+    (arg) => {
+      expect(() => windowsCmdWrap('C:\\tools\\tool.cmd', ['ok', arg])).toThrow(
+        LauncherArgumentError,
+      );
+    },
+  );
 });
 
 describe('terminateAgentTree', () => {

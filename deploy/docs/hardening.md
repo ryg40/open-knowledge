@@ -190,7 +190,7 @@ autoSync:
 ```
 
 `linkPreviews.enabled` works only in `/data/.ok/local/config.yml`, not the committed file.
-Use [Configure the knowledge base](deployment.md#configure-the-knowledge-base) to validate both files.
+Use [Configure the knowledge base](deployment.md#configure-the-knowledge-base) to validate these two files and the user file `.ok/global.yml` in the home directory of the container user.
 
 Warning: duplicate YAML keys can invalidate a configuration layer and restore defaults. Merge settings instead of appending them repeatedly. Do not append `telemetry` or `lossCapture` to `/data/.ok/config.yml`: the entrypoint already wrote these keys, and a second top-level key of the same name makes the file invalid.
 

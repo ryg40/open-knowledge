@@ -437,6 +437,26 @@ describe('isPathWithinProject — Review M5 confined-path check', () => {
 });
 
 describe('spawnCursor', () => {
+  test('on Windows, a path the launcher script cannot receive as written fails the launch without spawning', async () => {
+    let spawnCalls = 0;
+    const result = await spawnCursor(
+      {
+        platform: 'win32',
+        projectPath: 'C:\\Users\\x\\project',
+        getApplicationInfoForProtocol: async () => ({ name: '', path: '' }),
+        resolveCursorBinary: async () =>
+          'C:\\Users\\x\\AppData\\Local\\Programs\\cursor\\resources\\app\\bin\\cursor.cmd',
+        spawn: async () => {
+          spawnCalls++;
+          return { ok: true };
+        },
+      },
+      'C:\\Users\\x\\project\\two\nlines',
+    );
+    expect(result).toEqual({ ok: false, reason: 'spawn-error' });
+    expect(spawnCalls).toBe(0);
+  });
+
   test('rejects invalid path without calling resolve / spawn', async () => {
     let resolveCalls = 0;
     let spawnCalls = 0;
@@ -687,6 +707,31 @@ describe('spawnCursor', () => {
       '/home/x/project',
     );
     expect(seenTimeout).toBe(1234);
+  });
+
+  test('on Windows, starts a .cmd Cursor command line with verbatim arguments and a direct executable without them', async () => {
+    const seen: Array<{ exec: string; windowsVerbatimArguments: boolean }> = [];
+    for (const binary of [
+      'C:\\Users\\x\\AppData\\Local\\Programs\\cursor\\resources\\app\\bin\\cursor.cmd',
+      'C:\\Users\\x\\AppData\\Local\\Programs\\cursor\\Cursor.exe',
+    ]) {
+      const result = await spawnCursor(
+        {
+          platform: 'win32',
+          getApplicationInfoForProtocol: async () => ({ name: '', path: '' }),
+          resolveCursorBinary: async () => binary,
+          spawn: async (exec, _args, _timeoutMs, { windowsVerbatimArguments }) => {
+            seen.push({ exec, windowsVerbatimArguments });
+            return { ok: true };
+          },
+        },
+        'C:\\Users\\x\\project',
+      );
+      expect(result).toEqual({ ok: true });
+    }
+    expect(seen).toHaveLength(2);
+    expect(seen[0]?.exec.toLowerCase().endsWith('cmd.exe')).toBe(true);
+    expect(seen.map((call) => call.windowsVerbatimArguments)).toEqual([true, false]);
   });
 });
 

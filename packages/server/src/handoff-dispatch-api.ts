@@ -6,6 +6,7 @@ import {
   type HostSnapshot,
 } from '@inkeep/open-knowledge-core';
 import { z } from 'zod';
+import { LauncherArgumentError } from './acp/launch.ts';
 import { observeReadiness } from './agent-registry-gate.ts';
 import { createOsProbe, type InstalledAgentScheme } from './handoff-api.ts';
 import { errorResponse } from './http/error-response.ts';
@@ -19,11 +20,16 @@ import {
 import { successResponse } from './http/success-response.ts';
 import { getLogger } from './logger.ts';
 import {
+  type CursorSpawnInvocation,
   isPathWithinDir,
   resolveCursorBinaryDefault,
   resolveCursorSpawnInvocation,
 } from './spawn-cursor-api.ts';
-import { type SpawnDetachedOutcome, spawnDetached as spawnDetachedReal } from './spawn-detached.ts';
+import {
+  type SpawnDetachedOptions,
+  type SpawnDetachedOutcome,
+  spawnDetached as spawnDetachedReal,
+} from './spawn-detached.ts';
 
 const log = getLogger('handoff-dispatch');
 
@@ -105,6 +111,7 @@ export interface HandleHandoffDispatchDeps {
     exec: string,
     args: ReadonlyArray<string>,
     timeoutMs: number,
+    options?: SpawnDetachedOptions,
   ) => Promise<SpawnDetachedOutcome>;
   readonly resolveCursorBinary?: (timeoutMs: number) => Promise<string | null>;
   readonly isSchemeRegistered?: (scheme: InstalledAgentScheme) => Promise<boolean>;
@@ -275,8 +282,21 @@ export async function handleHandoffDispatch(
     );
     return;
   }
-  const invocation = resolveCursorSpawnInvocation(cursorBin, workspacePath, deps.platform);
-  const spawnBinary = await spawnDetached(invocation.exec, invocation.args, SPAWN_TIMEOUT_MS);
+  let invocation: CursorSpawnInvocation;
+  try {
+    invocation = resolveCursorSpawnInvocation(cursorBin, workspacePath, deps.platform);
+  } catch (err) {
+    if (!(err instanceof LauncherArgumentError)) throw err;
+    errorResponse(res, 502, 'urn:ok:error:handoff-spawn-failed', 'Handoff spawn failed.', {
+      handler: HANDLER,
+      detail: err.message,
+      extensions: { target },
+    });
+    return;
+  }
+  const spawnBinary = await spawnDetached(invocation.exec, invocation.args, SPAWN_TIMEOUT_MS, {
+    windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+  });
   if (!spawnBinary.ok) {
     emitSpawnFailure(res, target, spawnBinary.reason);
     return;

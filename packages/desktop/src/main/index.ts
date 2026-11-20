@@ -14,6 +14,7 @@ import {
 import { createServer as createHttpServer } from 'node:http';
 import { homedir as osHomedir, hostname as osHostname, release as osRelease } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   ALL_EDITOR_IDS,
   addOkPathsToGitExclude,
@@ -515,6 +516,7 @@ import {
   windowRestoreKey,
 } from './state-store.ts';
 import { stopCommandLine } from './stop-command.ts';
+import { applySystemHandoffRules, createPermissionRequestHandler } from './system-handoff.ts';
 import { createMacMemoryPressureProbe, readSystemMemorySample } from './system-memory-sample.ts';
 import { isTerminalAvailable, withTerminalCapabilityArg } from './terminal-capability.ts';
 import {
@@ -4293,7 +4295,7 @@ function registerIpcHandlers() {
         platform: process.platform,
         projectPath: callerProjectPath,
         getApplicationInfoForProtocol: (url) => app.getApplicationInfoForProtocol(url),
-        spawn: (exec, args, timeoutMs) =>
+        spawn: (exec, args, timeoutMs, { windowsVerbatimArguments }) =>
           new Promise((resolve) => {
             try {
               const child = spawn(exec, [...args], {
@@ -4301,6 +4303,7 @@ function registerIpcHandlers() {
                 timeout: timeoutMs,
                 stdio: ['ignore', 'ignore', 'pipe'],
                 windowsHide: true,
+                windowsVerbatimArguments,
               });
               child.stderr?.on('data', () => {});
               child.once('spawn', () => resolve({ ok: true }));
@@ -6006,7 +6009,7 @@ function installDockIcon(instanceLabel: string | null) {
   if (process.platform !== 'darwin') return;
   if (app.isPackaged) return;
   /*
-   * UPSTREAM(electron@44.5.1): an unpackaged app runs out of Electron's own
+   * UPSTREAM(electron@45.3.3): an unpackaged app runs out of Electron's own
    * bundle, so macOS reads the Dock tile name from that Info.plist and
    * `app.setName()` cannot reach it. A badge is the only runtime way to put an
    * instance label on the Dock icon.
@@ -6382,7 +6385,13 @@ function bootPrimaryInstance(): void {
     if (crashReason) flushDesktopLogger();
   });
 
+  const systemHandoffLog = getLogger('system-handoff');
+  const systemHandoffPermissionHandler = createPermissionRequestHandler(
+    rendererDevUrl ?? pathToFileURL(join(rendererRoot(), 'index.html')).href,
+    systemHandoffLog,
+  );
   app.on('web-contents-created', (_event, contents) => {
+    applySystemHandoffRules(contents, systemHandoffPermissionHandler, systemHandoffLog);
     attachRendererConsoleCapture(contents);
     contents.on('render-process-gone', (_e, details) => {
       let rendererPid: number | null = null;

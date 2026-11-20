@@ -172,3 +172,20 @@ packages/desktop/src/main/main-thread-watchdog.test.ts	session-wording	caca8b25b
 packages/desktop/src/main/main-thread-watchdog.test.ts	session-wording	ccfbe253f8c79d0ff86b0a19078e4589d0e6f4fe	Upstream test wording about a background thread of the watchdog; not a session record.
 packages/desktop/src/main/main-thread-watchdog.test.ts	session-wording	d225dce52953f0fca08e6ca9f3d1b8f64a73bf2b	Upstream test wording about a background thread of the watchdog; not a session record.
 packages/desktop/src/main/main-thread-watchdog.test.ts	session-wording	e3c8e862da90791e63ab5ff43ac0016e4c8d5ef1	Upstream test wording about a background thread of the watchdog; not a session record.
+README.md	url-host	4a966d7f1da96dc91dcdf991228426c312491ced	Upstream README link to a public project or community page; not a private host.
+README.md	setup-product	a40762c4b9015b9c0a59bab8b86d445f87acd70a	Upstream README list of supported editors and harnesses; not a setup choice.
+README.md	url-host	57b812f473d153e7a7851f986379d3e538d00a28	Upstream README link to a public project or community page; not a private host.
+README.md	url-host	9d815ddfb639fd59829edf668758d66a147f63a0	Upstream README link to a public project or community page; not a private host.
+README.md	url-host	907782eaea7aa3f14d0d5a0b66209b3e08cd1a0b	Upstream README link to a public project or community page; not a private host.
+README.md	url-host	553df77394e62659353831bb1f0cae4305593193	Upstream README link to a public project or community page; not a private host.
+README.md	url-host	51498c31aeb4568c7626be10634cfe811537510a	Upstream README link to a public project or community page; not a private host.
+README.md	session-wording	9febfbb94c4f4dce6031ebd6d8e1ad886b3014b8	Upstream README product description; not a session record.
+README.md	session-wording	115e33dc3c9aa34b29a943d1d60ad6f47fcc3c88	Upstream README product description; not a session record.
+README.md	setup-product	115e33dc3c9aa34b29a943d1d60ad6f47fcc3c88	Upstream README list of supported editors and harnesses; not a setup choice.
+README.md	url-host	ac8136c1511480fb49567fcb1c57b4fb0d3193b3	Upstream README link to a public project or community page; not a private host.
+README.md	url-host	cc887a267e72e36e5c71905540d8204c9cf5a52f	Upstream README link to a public project or community page; not a private host.
+README.md	setup-product	973964252c0524cd9fda348989c8e4c03d66e70c	Upstream README list of supported editors and harnesses; not a setup choice.
+README.md	session-wording	4766e820a747407558918ac119f102bb6730b608	Upstream README product description; not a session record.
+README.md	url-host	bfa6a30e29161fe736712e212113ab8329236e1a	Upstream README link to a public project or community page; not a private host.
+README.md	url-host	9fd4d43cc1aa25ae639c7b77556242938a71b50f	Upstream README link to a public project or community page; not a private host.
+README.md	url-host	0e5d2104153d30a82af738bfa3eccf6155d87adb	Upstream README link to a public project or community page; not a private host.

@@ -249,6 +249,23 @@ Identity findings print object IDs and roles, not rejected names or addresses.
 Upstream identities remain public; accepted upstream pairs cannot approve a different name or address.
 The public line holds no commit of the fork development history, so no identity of that history leaves.
 
+## Upstream documents that the fork corrects
+
+This table lists each upstream document that the fork changes on purpose, and the reason.
+Each file in the table is a fork file, so the public-content check reads the whole file.
+Each unchanged upstream line of such a file that matches a rule of `scripts/tenant/public-check.rules` needs an exact-line row in `scripts/tenant/public-check.allow`.
+Each upstream sync must refresh these rows: add a row for each new or changed matching line, and remove each row that the check names as stale.
+
+| File | Change | Reason |
+|---|---|---|
+| `README.md` | The quick-start line runs `ok start` without the option `--open`. | The `start` command has no option `--open` and refuses it. An interactive start on a loopback address opens the browser by default; `--no-open-browser` turns that off. |
+
+Each upstream sync must keep these corrections:
+
+1. When upstream changes the corrected line or a line next to it, the merge stops with a conflict, and `update.sh qualify` fails. Resolve the conflict by hand and keep the correction.
+2. When upstream changes only lines further away, the merge keeps the correction. `update.sh qualify` runs `scripts/tenant/public-check.sh`, so a matching line without a row fails the run.
+3. When the upstream file gets the same text as the fork file, the file is not a fork file any more. Remove its row from this table and its rows from `scripts/tenant/public-check.allow`. `scripts/tenant/public-check.sh` without an option names each of these rows as stale.
+
 ## Host rules
 
 A deployment has values that must not enter a tracked file: a domain, a private path, a port, a network name, or wording about one machine. The repository holds no such value and no pattern for one. You give the patterns in a file outside the repository. The file has the rule format of gitleaks:
@@ -491,7 +508,7 @@ EOF
 
 `linkPreviews.enabled` belongs in the local file. The server ignores the key in `/data/.ok/config.yml`.
 
-Check the result. The output must say `✓ Configuration valid` and name both files, without a parse error. Read the text: an invalid layer can also return exit code 0.
+Check the result. The output must say `✓ Configuration valid` and name three sources, without a parse error: the user file `.ok/global.yml` in the home directory of the container user, `/data/.ok/config.yml` and `/data/.ok/local/config.yml`. At each start, the entrypoint creates the user file when it is absent. Read the text: an invalid layer can also return exit code 0.
 
 ```sh
 docker compose -p ok-portable -f deploy/compose.yaml --env-file .local/host/ok.env \

@@ -30,6 +30,7 @@ built	packages/core/src/skills-catalog/acquire/skills-sh.ts	2
 built	packages/core/src/skills-catalog/source-fields.ts	1
 built	packages/core/src/utils/embed-url-rewrite.ts	1
 built	packages/core/src/utils/youtube-embed.ts	1
+built	packages/server/src/acp/registry.ts	1
 built	packages/server/src/boot.ts	1
 built	packages/server/src/github-permissions.ts	1
 built	packages/server/src/github-reference/fetch-reference.ts	2
@@ -121,6 +122,7 @@ env	LOG_LEVEL
 env	MCP_DEBUG
 env	MODE
 env	NODE_ENV
+env	NODE_USE_ENV_PROXY
 env	NO_COLOR
 env	OK_BOOT_RENAME_GC_RETRY_INTERVAL_MS
 env	OK_BRIDGE_THROW_ON_VIOLATION
@@ -152,6 +154,7 @@ env	OK_LOG_FILE
 env	OK_LOG_LEVEL
 env	OK_MCP_AUTOSTART
 env	OK_MCP_SPAWN_TIMEOUT_MS
+env	OK_NODE_OPTIONS
 env	OK_PERF_SERVER_MEMORY_ENABLED
 env	OK_RECLAIM_DISABLE
 env	OK_RETHROW_BRIDGE_LOSS

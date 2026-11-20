@@ -117,13 +117,13 @@ Port, user ID and project name examples repeat values from the table. Review the
 
 | Fact | Value | Source |
 |---|---|---|
-| Portable release tag | `portable-v0.3.6` | Target release for this file. Not verified: the tag exists. `git tag --list 'portable-v*'` lists available tags. |
-| Portable version | `0.3.6` | The release tag without `portable-v` |
-| Upstream version | `0.89.3` | `ARG OK_VERSION` in `deploy/Dockerfile` |
+| Portable release tag | `portable-v0.3.7` | Target release for this file. The release repository holds this tag. `git ls-remote --tags https://github.com/<organization>/<repository>.git 'portable-v*'` lists the tags of the release repository, with or without a clone. Without a network path, `git ls-remote --tags <bundle> 'portable-v*'` lists the tags of the bundle file. |
+| Portable version | `0.3.7` | The release tag without `portable-v` |
+| Upstream version | `0.89.13` | `ARG OK_VERSION` in `deploy/Dockerfile` |
 | Image tag | `open-knowledge:<upstream version>-p<portable version>` | The "Release identity" format in `deploy/docs/deployment.md`, with this release's versions |
-| Base image | `node:24-slim@sha256:d6aa754f16b3197301076f047b5def2f02ea1dbbc2ca920407d46d7ec7f87b20` | `ARG NODE_IMAGE` in `deploy/Dockerfile` |
-| Node.js in the base image | `v24.21.0` | `node --version` in the image |
-| Earlier observed image | The image of an earlier release with the same upstream version | The observations below predate this release. The smoke checks use that image, not a new pin. |
+| Base image | `node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54` | `ARG NODE_IMAGE` in `deploy/Dockerfile` |
+| Node.js in the base image | `v24.22.3` | `node --version` in the image |
+| Earlier observed image | The image of an earlier release | The observations below predate this release. The smoke checks use that image, not a new pin. |
 | Tested tools | Linux `x86_64`, Git `2.39.5`, Docker Engine `29.7.2`, buildx `v0.36.1`, Compose `v5.5.0` | Versions from the earlier observations, not minimum requirements |
 | npm used for the signature check | `10.9.8` | The [launcher checklist](deploy/docs/hardening.md#mcp-client-launcher) explains the project-local signature check. |
 | Earlier image size | About 434 MB | Docker image inspection of the earlier observed image |
@@ -131,7 +131,7 @@ Port, user ID and project name examples repeat values from the table. Review the
 | Dockerfile frontend image | `docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e` | The `# syntax=` line of `deploy/Dockerfile` |
 | Scanner image | `zricethezav/gitleaks:v8.28.0@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854` | `default_image=` in `scripts/tenant/scan.sh` |
 | npm tarball of the native addons | `open-knowledge-<upstream version>.tgz` from `registry.npmjs.org` | Stage `native` of `deploy/Dockerfile` |
-| Tarball sha512 | `sha512-00ZRlSGSBNbIVs65x4MzEAVyKybgMK3GSbeI8d11lO1F01IBtitxzfboJ5G84TuL6MnqGSu6HJ0EeNQ3PLtE8g==` | `ARG OK_NPM_INTEGRITY` in `deploy/Dockerfile` |
+| Tarball sha512 | `sha512-e0xC3N8fYkdS9QsZq4gTz1YcDKLyd6So3lwzL7WQBgjPuW3MCrNJg3Gw448w68ZF0qWxDz6n3d92+uzksBM8DA==` | `ARG OK_NPM_INTEGRITY` in `deploy/Dockerfile` |
 | pnpm version | `12.8.1` | `packageManager` in `package.json` |
 | Port in the container | `8080` | `PORT` in `deploy/compose.yaml`, `EXPOSE` in `deploy/Dockerfile` |
 | Default published address and port | `127.0.0.1:8080` | `OK_PUBLISH_ADDRESS` and `OK_PUBLISH_PORT` in `deploy/compose.yaml` |
@@ -174,7 +174,7 @@ These commands give you a running container with the fewest steps. They skip ste
 1. Get the source and build the image.
 
    ```sh
-   RELEASE_TAG=portable-v0.3.6
+   RELEASE_TAG=portable-v0.3.7
    git clone --branch "$RELEASE_TAG" https://github.com/<organization>/<repository>.git open-knowledge
    cd open-knowledge
    UPSTREAM_VERSION=$(awk -F= '/^ARG OK_VERSION=/ { print $2; exit }' deploy/Dockerfile)
@@ -321,7 +321,7 @@ This step changes nothing on the machine.
 Clone the release repository at the release tag. The tag gives you one fixed commit of the branch `portable`.
 
 ```sh
-RELEASE_TAG=portable-v0.3.6
+RELEASE_TAG=portable-v0.3.7
 git clone --branch "$RELEASE_TAG" https://github.com/<organization>/<repository>.git open-knowledge
 cd open-knowledge
 git describe --tags
@@ -1150,8 +1150,10 @@ docker compose -p ok-portable -f deploy/compose.yaml --env-file .local/host/ok.e
 Read the output, not only the exit code. Both valid configuration and a rejected layer can return exit code 0. The valid result includes this line and no parse error:
 
 ```text
-✓ Configuration valid (sources: /data/.ok/config.yml, /data/.ok/local/config.yml)
+✓ Configuration valid (sources: <home directory>/.ok/global.yml, /data/.ok/config.yml, /data/.ok/local/config.yml)
 ```
+
+The first source is the user file `.ok/global.yml` in the home directory of the container user. At each start, the entrypoint creates the user file when it is absent.
 
 Warning: a second run adds duplicate keys. `ok config validate` then prints `Map keys must be unique` and reports issues with a configuration layer. The server drops that layer and can restore defaults. The entrypoint cannot set a telemetry key in a file with a duplicate key.
 

@@ -1,12 +1,28 @@
 import { spawn as nodeSpawn, type SpawnOptions } from 'node:child_process';
+import { win32 } from 'node:path';
+import { withReceivedProgramLookup } from '@inkeep/open-knowledge-core/util/windows-program-lookup';
 import { withHiddenWindowsConsole } from './child-process-windows-hide.ts';
 import { getLogger } from './logger.ts';
 
-const DETACHED_IGNORED_STDIO_OPTIONS: Pick<SpawnOptions, 'detached' | 'stdio' | 'shell'> = {
-  detached: true,
-  stdio: 'ignore',
-  shell: false,
-};
+function systemDirectory(): string {
+  return process.platform === 'win32'
+    ? win32.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')
+    : '/';
+}
+
+function personAppOptions(): SpawnOptions {
+  return {
+    detached: true,
+    stdio: 'ignore',
+    shell: false,
+    cwd: systemDirectory(),
+    env: withReceivedProgramLookup(process.env),
+  };
+}
+
+export interface SpawnDetachedOptions {
+  readonly windowsVerbatimArguments?: boolean;
+}
 
 export type SpawnDetachedOutcome =
   | { ok: true }
@@ -23,6 +39,7 @@ export function spawnDetached(
   exec: string,
   args: ReadonlyArray<string>,
   timeoutMs: number,
+  options: SpawnDetachedOptions = {},
 ): Promise<SpawnDetachedOutcome> {
   return new Promise((resolve) => {
     let settled = false;
@@ -36,7 +53,7 @@ export function spawnDetached(
       const child = nodeSpawn(
         exec,
         [...args],
-        withHiddenWindowsConsole(DETACHED_IGNORED_STDIO_OPTIONS),
+        withHiddenWindowsConsole({ ...personAppOptions(), ...options }),
       );
       child.once('error', (err) => {
         clearTimeout(timer);

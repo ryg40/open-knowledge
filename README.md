@@ -55,7 +55,7 @@ Highlights:
 npm install -g @inkeep/open-knowledge
 cd your-project
 ok init          # scaffold the project + wire up your AI editors (Claude Code, Claude Desktop, Cursor, Codex, OpenCode, OpenClaw)
-ok start --open  # serve the web editor and open it in your browser
+ok start         # serve the web editor and open it in your browser
 ```
 
 ## Usage
