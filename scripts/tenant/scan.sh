@@ -1,13 +1,9 @@
 #!/bin/sh
 set -eu
 export LC_ALL=C
-container_cli=${OK_CONTAINER_CLI:-docker}
 
-default_image=zricethezav/gitleaks:v8.28.0@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854
-image=${GITLEAKS_IMAGE:-$default_image}
-if [ "$image" != "$default_image" ]; then
-  echo "scan: scanner image override: $image"
-fi
+BETTERLEAKS_VERSION=1.9.0
+BETTERLEAKS_BIN=${BETTERLEAKS_BIN:-betterleaks}
 
 usage() {
   echo "usage: $0 [--validate-only | --staged | --history [<log-range>]]" >&2
@@ -17,7 +13,6 @@ usage() {
 
 repo_root=$(git rev-parse --show-toplevel)
 git_dir=$(cd "$(git rev-parse --absolute-git-dir)" && pwd -P)
-common_dir=$(cd "$(git rev-parse --git-common-dir)" && pwd -P)
 config=$repo_root/.gitleaks.toml
 if [ ! -f "$config" ]; then
   echo "scan: $config is missing" >&2
@@ -28,8 +23,10 @@ snapshot=
 index_file=
 merged=
 scan_log=
+scan_report=
 archive_file=
 validation_dir=
+sterile_dir=
 
 cleanup() {
   if [ -n "$snapshot" ]; then
@@ -41,17 +38,57 @@ cleanup() {
   if [ -n "$scan_log" ]; then
     rm -f "$scan_log"
   fi
+  if [ -n "$scan_report" ]; then
+    rm -f "$scan_report"
+  fi
   if [ -n "$archive_file" ]; then
     rm -f "$archive_file"
   fi
   if [ -n "$validation_dir" ]; then
     rm -rf "$validation_dir"
   fi
+  if [ -n "$sterile_dir" ]; then
+    rm -rf "$sterile_dir"
+  fi
 }
 
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+select_scanner() {
+  if ! scanner=$(command -v "$BETTERLEAKS_BIN"); then
+    echo "scan: no Betterleaks binary $BETTERLEAKS_BIN; install Betterleaks $BETTERLEAKS_VERSION or set BETTERLEAKS_BIN" >&2
+    exit 2
+  fi
+  case $scanner in
+    /*) ;;
+    *) scanner=$(pwd -P)/$scanner ;;
+  esac
+  scanner_version=$("$scanner" version 2>/dev/null || true)
+  if [ "${scanner_version#v}" != "$BETTERLEAKS_VERSION" ]; then
+    echo "scan: the Betterleaks binary $BETTERLEAKS_BIN is ${scanner_version:-unknown}, need $BETTERLEAKS_VERSION" >&2
+    exit 2
+  fi
+  sterile_dir=$(mktemp -d "${TMPDIR:-/tmp}/ok-scan-sterile.XXXXXX")
+  sterile_dir=$(cd "$sterile_dir" && pwd -P)
+  mkdir "$sterile_dir/empty"
+  cat > "$sterile_dir/report.tmpl" <<'EOF_TEMPLATE'
+{{ range . }}Finding:     REDACTED
+Secret:      REDACTED
+RuleID:      {{ .RuleID }}
+Entropy:     {{ printf "%f" .Entropy }}
+File:        {{ .File }}
+Line:        {{ .StartLine }}
+{{ if .Commit }}Commit:      {{ .Commit }}
+Author:      {{ .Author }}
+Email:       {{ .Email }}
+Date:        {{ .Date }}
+{{ end }}Fingerprint: {{ .Fingerprint }}
+
+{{ end }}
+EOF_TEMPLATE
+}
 
 load_rules() {
   host_rules=$(git config --type=path --get ok.hostRules || true)
@@ -162,9 +199,10 @@ load_rules() {
 
 validate_config_file() {
   validation_status=0
-  "$container_cli" run --rm --network none --tmpfs /work --workdir /work \
-    --volume "$1:/config/gitleaks.toml:ro" \
-    "$image" dir --no-banner --no-color --redact --config /config/gitleaks.toml . > "$validation_dir/output" 2>&1 || validation_status=$?
+  (
+    cd "$sterile_dir/empty"
+    "$scanner" dir --no-banner --no-color --redact --config "$1" .
+  ) > "$validation_dir/output" 2>&1 || validation_status=$?
   [ "$validation_status" -eq 0 ] && grep -aq 'no leaks found' "$validation_dir/output" && ! grep -aEq '(^|[[:space:]])ERR([[:space:]]|$)' "$validation_dir/output"
 }
 
@@ -196,42 +234,36 @@ validate_config() {
   exit 2
 }
 
-run_gitleaks() {
-  if [ -n "$snapshot" ]; then
-    work=--volume=$snapshot:/work:ro
-  else
-    work=--tmpfs=/work
-  fi
+run_scanner() {
   scan_log=$(mktemp "${TMPDIR:-/tmp}/ok-scan-log.XXXXXX")
+  scan_report=$(mktemp "${TMPDIR:-/tmp}/ok-scan-report.XXXXXX")
   scanner_status=0
-  "$container_cli" run --rm --network none \
-    --volume "$common_dir:$common_dir:ro" \
-    --volume "$config:/config/gitleaks.toml:ro" \
-    "$work" \
-    ${index_file:+"--volume=$index_file:$index_file:ro"} \
-    ${index_file:+"--env=GIT_INDEX_FILE=$index_file"} \
-    --workdir /work \
-    --env "GIT_DIR=$git_dir" \
-    --env GIT_WORK_TREE=/work \
-    --env GIT_CONFIG_COUNT=1 \
-    --env GIT_CONFIG_KEY_0=safe.directory \
-    --env "GIT_CONFIG_VALUE_0=*" \
-    "$image" "$@" --no-banner --no-color --redact --verbose --config /config/gitleaks.toml . > "$scan_log" 2>&1 || scanner_status=$?
-  if ! cat "$scan_log"; then
+  (
+    cd "${snapshot:-$sterile_dir/empty}"
+    GIT_DIR=$git_dir GIT_WORK_TREE=$sterile_dir/empty GIT_INDEX_FILE=${index_file:-$git_dir/index} \
+      HOME=$sterile_dir/empty XDG_CONFIG_HOME=$sterile_dir/empty \
+      GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ATTR_NOSYSTEM=1 \
+      GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.directory GIT_CONFIG_VALUE_0='*' \
+      "$scanner" "$@" --no-banner --no-color --redact \
+      --max-decode-depth 5 --max-archive-depth 3 --config "$config" \
+      --report-format template --report-template "$sterile_dir/report.tmpl" --report-path - .
+  ) > "$scan_report" 2> "$scan_log" || scanner_status=$?
+  if ! cat "$scan_report" "$scan_log"; then
     echo "scan: scanner error: scanner output cannot be read" >&2
     return 2
   fi
   if ! grep -Eq '(^|[[:space:]])(no leaks found|leaks found: [0-9]+)([[:space:]]|$)' "$scan_log"; then
-    echo "scan: scanner error: no gitleaks summary (exit $scanner_status)" >&2
+    echo "scan: scanner error: no Betterleaks summary (exit $scanner_status)" >&2
     scanner_status=2
-  elif grep -aEq '(^|[[:space:]])ERR([[:space:]]|$)' "$scan_log"; then
-    echo "scan: scanner error: gitleaks reported an error" >&2
+  elif grep -aEq '(^|[[:space:]])(ERR|FTL|partial scan)([[:space:]]|$)' "$scan_log"; then
+    echo "scan: scanner error: Betterleaks reported an error" >&2
     scanner_status=2
   elif [ "$scanner_status" -eq 0 ] && grep -Eq 'leaks found: [1-9][0-9]*' "$scan_log"; then
     scanner_status=1
   fi
-  rm -f "$scan_log"
+  rm -f "$scan_log" "$scan_report"
   scan_log=
+  scan_report=
   return "$scanner_status"
 }
 
@@ -246,7 +278,7 @@ scan_staged() {
   else
     echo "scan: staged changes"
   fi
-  run_gitleaks git --platform none --staged
+  run_scanner git --platform none --staged
 }
 
 scan_head() {
@@ -264,7 +296,7 @@ scan_head() {
   rm -f "$archive_file"
   archive_file=
   status_head=0
-  run_gitleaks dir || status_head=$?
+  run_scanner dir || status_head=$?
   rm -rf "$snapshot"
   snapshot=
   return "$status_head"
@@ -336,7 +368,7 @@ check_range() {
 scan_history() {
   check_range "$1"
   echo "scan: history $1"
-  run_gitleaks git --platform none --log-opts "$1"
+  run_scanner git --platform none --log-opts "$1"
 }
 
 mode=tree
@@ -363,6 +395,7 @@ if [ "$mode" = history ] && [ -z "$range" ]; then
   range="$base..HEAD"
 fi
 load_rules
+select_scanner
 validate_config
 case $mode in
   validate) exit 0 ;;

@@ -57,7 +57,7 @@ function command(key, fallback) {
 function sterile(directory) {
   for (const name of ['home', 'tmp', 'docker', 'npm-cache', 'bin']) mkdirSync(join(directory, name));
   for (const name of ['npm-user', 'npm-global']) writeFileSync(join(directory, name), '');
-  const transport = Object.fromEntries(['DOCKER_HOST', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'].filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]]));
+  const transport = Object.fromEntries(['DOCKER_HOST', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'BETTERLEAKS_BIN'].filter((name) => process.env[name] !== undefined).map((name) => [name, process.env[name]]));
   return {
     ...transport,
     PATH: process.env.PATH,
@@ -100,9 +100,7 @@ function pins() {
     if (matches.length !== 1) throw new Error(`invalid pin source: ${name}`);
     return matches[0][1];
   };
-  const scanner = readFileSync(join(source, 'scripts/tenant/scan.sh'), 'utf8').match(/^default_image=(.+)$/m)?.[1];
-  if (!scanner) throw new Error('missing scanner image');
-  return { OK_VERSION: version(pin('OK_VERSION')), NODE_IMAGE: pin('NODE_IMAGE'), scanner };
+  return { OK_VERSION: version(pin('OK_VERSION')), NODE_IMAGE: pin('NODE_IMAGE') };
 }
 function npmValue(spec, field) {
   return JSON.parse(run(command('OK_UPDATE_NPM_COMMAND', 'npm'), ['view', spec, field, '--json'], runDirectory));
@@ -151,7 +149,7 @@ async function step(name, operation, dependency = true) {
     }
   }
   if (name.startsWith('scan-') && record.status === 'failed') {
-    record.findings = readFileSync(log, 'utf8').split('\n').filter((line) => !line.startsWith('note:') && /^(RuleID:|File:|Line:|StartLine:|Commit:|.*leaks found:)/.test(line)).map((line) => line.trim());
+    record.findings = readFileSync(log, 'utf8').split('\n').filter((line) => !line.startsWith('note:') && /^(RuleID:|File:|Line:|StartLine:|Commit:|\s+path:|.*leaks found:)/.test(line)).map((line) => line.trim());
   }
   record.duration_ms = Date.now() - started;
   result.steps.push(record);
@@ -325,12 +323,18 @@ async function qualify() {
       code = await execute('tar', ['--no-same-owner', '--no-same-permissions', '-xf', join(layers, path), '-C', directory]);
       if (code) return code;
     }
-    const scanner = readFileSync(join(scratch, 'scripts/tenant/scan.sh'), 'utf8').match(/^default_image=(.+)$/m)?.[1];
-    if (!scanner) throw new Error('missing scanner image');
+    const wanted = readFileSync(join(scratch, 'scripts/tenant/scan.sh'), 'utf8').match(/^BETTERLEAKS_VERSION=(.+)$/m)?.[1];
+    if (!wanted) throw new Error('missing scanner version');
+    const scanner = command('BETTERLEAKS_BIN', 'betterleaks');
+    if (run(scanner, ['version']).replace(/^v/, '') !== wanted) throw new Error(`the Betterleaks binary is not ${wanted}`);
     const scan = async (directory, outputLog) => {
-      const code = await execute('docker', ['run', '--rm', '--network', 'none', '--volume', `${directory}:/work:ro`, '--volume', `${join(scratch, '.gitleaks.toml')}:/config/gitleaks.toml:ro`, scanner, 'dir', '--no-banner', '--no-color', '--redact', '--verbose', '--config', '/config/gitleaks.toml', '/work'], scratch, outputLog);
+      if (directory.includes("'")) throw new Error('the workdir path holds a quote');
+      const config = `${directory}.toml`;
+      const prefix = directory.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      writeFileSync(config, readFileSync(join(scratch, '.gitleaks.toml'), 'utf8').replaceAll("'''^/work/", () => `'''^${prefix}/`));
+      const code = await execute(scanner, ['dir', '--no-banner', '--no-color', '--redact', '--verbose', '--legacy-print', '--max-decode-depth', '5', '--max-archive-depth', '3', '--config', config, directory], contents, outputLog);
       const output = readFileSync(outputLog, 'utf8');
-      if (!/(no leaks found|leaks found: [0-9]+)/.test(output) || /(^|\s)ERR(\s|$)/m.test(output) || ![0, 1].includes(code)) return 2;
+      if (!/(no leaks found|leaks found: [0-9]+)/.test(output) || /(^|\s)(ERR|FTL|partial scan)(\s|$)/m.test(output) || ![0, 1].includes(code)) return 2;
       if (/leaks found: [1-9][0-9]*/.test(output)) return 1;
       return code;
     };
@@ -359,12 +363,10 @@ async function detect() {
   docker = command('OK_UPDATE_DOCKER_COMMAND', process.env.OK_CONTAINER_CLI || 'docker');
   const current = pins();
   const newest = latest();
+  const base = digest(current.NODE_IMAGE);
   const records = [
     { name: 'OK_VERSION', current: current.OK_VERSION, latest: newest, behind: compare(newest, current.OK_VERSION) > 0 },
-    ...['NODE_IMAGE', 'scanner'].map((name) => {
-      const value = digest(current[name]);
-      return { name, current: current[name], latest: value, behind: value !== current[name] };
-    }),
+    { name: 'NODE_IMAGE', current: current.NODE_IMAGE, latest: base, behind: base !== current.NODE_IMAGE },
   ];
   result = { action, new_version: newest, pins: records, behind: records.some((record) => record.behind) };
 }

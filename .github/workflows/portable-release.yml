@@ -69,14 +69,13 @@ jobs:
             echo "REGISTRY_HOST=${OK_REGISTRY%%/*}"
           } >> "$GITHUB_ENV"
 
+      - name: Install Betterleaks at the pin of scripts/tenant/scan.sh
+        run: scripts/tenant/ci.sh betterleaks
+
       - name: Scan the tree
-        env:
-          GITLEAKS_IMAGE: ${{ vars.GITLEAKS_IMAGE }}
         run: scripts/tenant/scan.sh
 
       - name: Scan the history since the previous release
-        env:
-          GITLEAKS_IMAGE: ${{ vars.GITLEAKS_IMAGE }}
         run: |
           set -eu
           previous=$(git tag --list 'portable-v*' --sort=-v:refname | awk -v current="$RELEASE_TAG" 'found { print; exit } $0 == current { found = 1 }')

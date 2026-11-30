@@ -23,6 +23,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Install Betterleaks at the pin of scripts/tenant/scan.sh
+        run: scripts/tenant/ci.sh betterleaks
+
       - name: Scan the tree
         run: scripts/tenant/scan.sh
 

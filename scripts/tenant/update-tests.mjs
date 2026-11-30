@@ -12,7 +12,7 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const dockerfile = readFileSync(join(root, 'deploy/Dockerfile'), 'utf8');
 const current = dockerfile.match(/^ARG OK_VERSION=(.+)$/m)[1];
 const baseImage = dockerfile.match(/^ARG NODE_IMAGE=(.+)$/m)[1];
-const scanner = readFileSync(join(root, 'scripts/tenant/scan.sh'), 'utf8').match(/^default_image=(.+)$/m)[1];
+const scanner = readFileSync(join(root, 'scripts/tenant/scan.sh'), 'utf8').match(/^BETTERLEAKS_VERSION=(.+)$/m)[1];
 const next = '99.0.0';
 const identity = { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.com', GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.com' };
 function git(cwd, ...args) {
@@ -79,20 +79,25 @@ const args=process.argv.slice(2), kind=basename(process.argv[1]);
 const transport=Object.fromEntries(['DOCKER_HOST','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','http_proxy','https_proxy','all_proxy','no_proxy'].map(name=>[name,process.env[name]]));
 appendFileSync(join(dir,'calls.jsonl'),JSON.stringify({kind,args,cwd:process.cwd(),home:process.env.HOME,token:process.env.GITEA_TOKEN,marker:process.env.OK_REGISTRY_TOKEN,transport})+'\\n');
 if(kind==='npm') { console.log(JSON.stringify(args[2]==='versions'?[config.latest,config.next+'-beta.1']: 'sha512-'+Buffer.alloc(64,1).toString('base64'))); }
-else if(kind==='digest') {console.log(args[0]===config.baseImage.split('@')[0]?config.baseImage.split('@')[1]:config.scanner.split('@')[1]);}
+else if(kind==='digest') {console.log(config.baseImage.split('@')[1]);}
 else if(kind==='releases') {console.log(JSON.stringify([{tag_name:'v'+config.next,body:'### Fixes\\n\\n- A normal fix.\\n\\n### Breaking Changes\\n\\n- Replace the old setting.\\n\\n### Improvements\\n\\n- A new option.'}]));}
 else if(kind==='ss') { console.log('State Recv-Q Send-Q Local Address:Port Peer Address:Port\\nLISTEN 0 4096 127.0.0.1:18127 0.0.0.0:*'+(config.scenario==='port'?'\\nLISTEN 0 4096 [::]:18080 [::]:*':'')); }
+else if(kind==='betterleaks') {
+ if(args[0]==='version') {console.log(config.scenario==='scanner-version'?'0.0.1':config.scanner);process.exit(0);}
+ const content=args.at(-1).includes('/image-content/')?args.at(-1):undefined;
+ const finding=content&&readdirSync(content).some(layer=>readFileSync(join(content,layer,'file'),'utf8')==='finding');
+ if(content&&config.scenario==='image-allowlist') {
+  const allow=[...readFileSync(args[args.indexOf('--config')+1],'utf8').matchAll(/'''(\\^[^']*image-content[^']*)'''/g)].map(match=>new RegExp(match[1]));
+  if(!allow.some(rule=>rule.test(join(content,'3/opt/open-knowledge/dist/a')))) {console.log('ERR no image allowlist');process.exit(2);}
+ }
+ if(config.scenario==='finding' && (content||args.includes('--report-path')) && !args.includes('--staged') || finding) {console.log('RuleID: new-rule\\nFile: new-fixture\\nStartLine: 1');console.error('INF leaks found: 1');process.exit(1);}
+ if(content&&config.scenario==='base-scan-error'&&content.endsWith('/base')) {console.log('ERR failed scan');process.exit(2);}
+ console.error('INF no leaks found');
+}
 else if(kind==='docker') {
  if(args[0]==='build') {process.exit(config.scenario==='build'?7:0);}
  if(config.scenario==='cleanup' && args[0]==='image' && args[1]==='rm') {console.error('Docker daemon is unavailable');process.exit(1);}
  if(args[0]==='run' && args.includes('--version') && args.includes('ok')) {console.log(config.next+'\\nCopyright (C) Example');}
- else if(args[0]==='run' && (args.includes('dir')||args.includes('--staged')||args.includes('--history')||args.includes('--log-opts'))) {
-  const content=args.find(arg=>arg.includes('/image-content/')&&arg.endsWith(':/work:ro'))?.slice(0,-9);
-  const finding=content&&readdirSync(content).some(layer=>readFileSync(join(content,layer,'file'),'utf8')==='finding');
-  if(config.scenario==='finding' && !args.includes('--tmpfs') && !args.includes('--staged') || finding) {console.log('RuleID: new-rule\\nFile: new-fixture\\nStartLine: 1\\nINF leaks found: 1');process.exit(1);}
-  if(content&&config.scenario==='base-scan-error'&&content.endsWith('/base')) {console.log('ERR failed scan');process.exit(2);}
-  console.log('INF no leaks found');
- }
  else if(args[0]==='inspect') {if(args.includes('--format')) console.log('running');else process.exit(1);}
  else if(args[0]==='port') console.log('127.0.0.1:18080');
  else if(args[0]==='image' && args[1]==='inspect') {
@@ -115,9 +120,9 @@ else if(kind==='docker') {
  }
 }
 `;
-  for (const name of ['npm', 'digest', 'docker', 'ss', 'releases']) { writeFileSync(join(bin, name), fake); chmodSync(join(bin, name), 0o755); }
+  for (const name of ['npm', 'digest', 'docker', 'ss', 'releases', 'betterleaks']) { writeFileSync(join(bin, name), fake); chmodSync(join(bin, name), 0o755); }
   const transport = Object.fromEntries(['DOCKER_HOST', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'].map((name) => [name, name === 'DOCKER_HOST' ? 'unix:///fixture/docker.sock' : name.toLowerCase().includes('no_proxy') ? 'localhost,127.0.0.1' : 'http://127.0.0.1:9']));
-  const environment = { ...process.env, ...transport, PATH: `${dirname(process.execPath)}:${process.env.PATH}`, GITEA_TOKEN: 'test-not-a-credential', OK_REGISTRY_TOKEN: 'test-not-a-credential', OK_UPDATE_NPM_COMMAND: join(bin, 'npm'), OK_UPDATE_DIGEST_COMMAND: join(bin, 'digest'), OK_UPDATE_DOCKER_COMMAND: join(bin, 'docker'), OK_UPDATE_SS_COMMAND: join(bin, 'ss'), OK_UPDATE_RELEASES_COMMAND: join(bin, 'releases'), SMOKE_PORT: '18080' };
+  const environment = { ...process.env, ...transport, PATH: `${dirname(process.execPath)}:${process.env.PATH}`, GITEA_TOKEN: 'test-not-a-credential', OK_REGISTRY_TOKEN: 'test-not-a-credential', OK_UPDATE_NPM_COMMAND: join(bin, 'npm'), OK_UPDATE_DIGEST_COMMAND: join(bin, 'digest'), OK_UPDATE_DOCKER_COMMAND: join(bin, 'docker'), OK_UPDATE_SS_COMMAND: join(bin, 'ss'), BETTERLEAKS_BIN: join(bin, 'betterleaks'), OK_UPDATE_RELEASES_COMMAND: join(bin, 'releases'), SMOKE_PORT: '18080' };
   function call(action, args = []) {
     const output = spawnSync('sh', [join(repo, 'scripts/tenant/update.sh'), action, ...args], { env: environment, encoding: 'utf8', timeout: 60000 });
     assert.equal(output.error, undefined);
@@ -182,9 +187,6 @@ test('detect: no update, newest stable, changed base digest, and registry error'
   const updated = f.call('detect');
   assert.equal(updated.code, 10); assert.equal(updated.result.new_version, next);
   f.config.latest = current; f.config.baseImage = baseImage.split('@')[0] + '@sha256:' + 'a'.repeat(64);
-  writeFileSync(join(f.bin, 'config.json'), JSON.stringify(f.config));
-  assert.equal(f.call('detect').code, 10);
-  f.config.baseImage = baseImage; f.config.scanner = scanner.split('@')[0] + '@sha256:' + 'b'.repeat(64);
   writeFileSync(join(f.bin, 'config.json'), JSON.stringify(f.config));
   assert.equal(f.call('detect').code, 10);
   writeFileSync(join(f.bin, 'npm'), '#!/bin/sh\nexit 9\n');
@@ -262,6 +264,17 @@ test('qualify: a mismatched image baseline or base scanner error fails closed', 
     assert.equal(result.steps.find((step) => step.name === 'scan-image').exit_code, 2);
     assert.equal(result.steps.find((step) => step.name === 'cleanup').exit_code, 0);
   }
+});
+test('qualify: the image allowlists follow the layer paths', (context) => {
+  const f = fixture(context, 'image-allowlist');
+  const { result, code } = f.call('qualify', ['--version', next, '--workdir', f.work]);
+  assert.equal(code, 0, JSON.stringify(result));
+});
+test('qualify: another scanner version fails closed', (context) => {
+  const f = fixture(context, 'scanner-version');
+  const { result, code } = f.call('qualify', ['--version', next, '--workdir', f.work]);
+  assert.equal(code, 1);
+  for (const name of ['scan-tree', 'scan-range', 'scan-image']) assert.equal(result.steps.find((step) => step.name === name).exit_code, 2);
 });
 test('qualify: merge conflict stops dependent steps without resolving it', (context) => {
   const f = fixture(context, 'conflict');

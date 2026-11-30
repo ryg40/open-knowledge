@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
 import { proxy } from './proxy.ts';
 
 function run(host: string, pathAndQuery: string) {
@@ -76,6 +76,77 @@ function negotiate(pathAndQuery: string, accept?: string) {
 const MARKDOWN = 'text/markdown';
 const BROWSER_ACCEPT =
   'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8';
+
+describe('public HTML policy', () => {
+  function policy(path: string, headers?: HeadersInit) {
+    return proxy(new NextRequest(`https://${APEX}${path}`, { headers })).headers.get(
+      'content-security-policy',
+    );
+  }
+
+  test.each([
+    '/docs/get-started/quickstart',
+    '/docs/changelog/v0.4.0',
+    '/continue',
+    '/continue/done',
+    '/unknown-path',
+  ])('protects %s', (path) => {
+    expect(policy(path, { accept: BROWSER_ACCEPT })).toBe(
+      "base-uri 'none'; object-src 'none'; script-src-attr 'none'; frame-ancestors 'none'",
+    );
+  });
+
+  test('does not change the negotiated Markdown or Next data', () => {
+    expect(policy('/docs/overview', { accept: MARKDOWN })).toBeNull();
+    expect(policy('/docs/overview?_rsc=next', { rsc: '1' })).toBeNull();
+  });
+
+  test.each([
+    '/docs/changelog/rss.xml',
+    '/docs/overview.md',
+    '/api/search',
+    '/d/abc123',
+    '/d/abc123/download',
+    '/download/stable',
+    '/html-preview/example',
+    '/ingest/decide',
+    '/llms.mdx/overview',
+    '/og/docs/overview',
+    '/updates/stable/example.yml',
+    '/updates/v1-guide',
+    '/updates/v1-notes',
+    '/images/overview.png',
+  ])('does not change %s', (path) => expect(policy(path)).toBeNull());
+});
+
+describe('public connection policy', () => {
+  const enforced = 'content-security-policy';
+  const reporting = 'content-security-policy-report-only';
+  const connect = "connect-src 'self' https://api.inkeep.com https://api.io.inkeep.com";
+
+  test('reports on HTML with only the exact search destinations and self', () => {
+    const page = run(APEX, '/docs/get-started/quickstart');
+    expect(page.headers.get(reporting)).toBe(connect);
+    expect(page.headers.get(enforced)).not.toContain('connect-src');
+    expect(run(APEX, '/continue').headers.get(reporting)).toBe(connect);
+    expect(run(APEX, '/d/example').headers.get(reporting)).toBeNull();
+    expect(run(APEX, '/html-preview/example').headers.get(reporting)).toBeNull();
+    expect(run(APEX, '/api/search').headers.get(reporting)).toBeNull();
+  });
+
+  test('enforcement also preserves the baseline in the same policy', () => {
+    vi.stubEnv('OK_PUBLIC_CONNECT_CSP_MODE', 'enforce');
+    try {
+      const page = run(APEX, '/docs/get-started/quickstart');
+      expect(page.headers.get(enforced)).toBe(
+        `base-uri 'none'; object-src 'none'; script-src-attr 'none'; frame-ancestors 'none'; ${connect}`,
+      );
+      expect(page.headers.get(reporting)).toBeNull();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+});
 
 describe('proxy: Accept negotiation', () => {
   test('a docs page requested as Markdown serves its Markdown rendition', () => {

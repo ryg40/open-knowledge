@@ -262,11 +262,11 @@ The paths below start at the repository root.
 | Retained document copies | Operator action | Define removal rules for the shadow repository, Git history and browser site data. |
 | Backup before upgrades | Operator action | Follow the linked backup instructions and test recovery. |
 | Secret exclusions and scan | Applied in `deploy/` | `.gitignore` excludes `.env` and `.credentials`. `deploy/Dockerfile.dockerignore` excludes `**/.env*` and `**/.credentials`. `.gitleaks.toml` rules `env-file` and `credentials-file` detect those file paths. The [scan modes](deployment.md#scan-for-secrets) check HEAD, staged changes or a chosen history range, not commit metadata. |
-| Secret-scan exemptions | Operator action | Review `.gitleaks.toml` top-level `[[allowlists]]` and rule-local `[[rules.allowlists]]` tables after each dependency merge. Default gitleaks rules also skip some file types. [Promotion](deployment.md#promote-to-portable) checks host patterns independently. |
+| Secret-scan exemptions | Operator action | Review `.gitleaks.toml` top-level `[[allowlists]]` and rule-local `[[rules.allowlists]]` tables after each dependency merge. The gitleaks part of that file also skips some file types. [Promotion](deployment.md#promote-to-portable) checks host patterns independently. |
 
 The [host-rule contract](deployment.md#host-rules) covers maintainer rules; every host rule ID must start with `host-`.
 Scanner errors stop the gate, including failed configuration validation, failed archives and missing scanner summaries.
-An override of the pinned scanner image prints the selected image.
+`scan.sh` refuses a Betterleaks binary that does not have the pinned version.
 
 ## Network hosts
 

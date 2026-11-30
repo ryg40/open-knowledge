@@ -3,6 +3,25 @@
 .gitignore	setup-product	28531ab9a0773e2f39c34d3275c84bf6beb55431	Upstream runtime feature, editor exclusion or egress restriction; not a setup choice.
 .gitleaks.toml	url-host	2e9eb10c83eb8c184c12d865ca2db549c36c28fa	Generic URL recognizer; literal pattern text, not a destination host.
 .gitleaks.toml	session-wording	5f74db734689b5e246d25122914cb73db57ae6ec	Public product terminology, runtime reload mode or generic detector; not a session record.
+.gitleaks.toml	url-host	aa0ef91236a9e0af2e41d6d90b4e49c131b2e8d0	Public article link in the header of the gitleaks rule file; not a private host.
+.gitleaks.toml	url-host	d2058b5bcdb268aa004e884462680e52c7b810d8	Generic URL recognizer; literal pattern text, not a destination host.
+.gitleaks.toml	tracker-number	d1c4c02c604790f404a59d33226c355f06ee1f96	Pattern text of a gitleaks rule; not a private tracker reference.
+.gitleaks.toml	session-wording	8371a6d4b76a4c83105745a641d229cab7d23ba9	Pattern or wording of a gitleaks rule; not a session record.
+.gitleaks.toml	session-wording	27de4faf8c6ece32db63e2548c9b457ca1212942	Pattern or wording of a gitleaks rule; not a session record.
+.gitleaks.toml	session-wording	3b9295155100271801d64972a42e7f88815b17ac	Pattern or wording of a gitleaks rule; not a session record.
+.gitleaks.toml	session-wording	720596c07b50aadaeae2810655380feb48c08c57	Pattern or wording of a gitleaks rule; not a session record.
+.gitleaks.toml	session-wording	002f3554280afb94e4323d53a16db66f2c0701dd	Pattern or wording of a gitleaks rule; not a session record.
+.gitleaks.toml	session-wording	c5d4404cfa7e0ac7f1a1dde2a1ab9e085fc2b6f7	Pattern or wording of a gitleaks rule; not a session record.
+.gitleaks.toml	session-wording	d95b9584bb7d1b92690f997943dbe4d1234d8eb7	Pattern or wording of a gitleaks rule; not a session record.
+.gitleaks.toml	session-wording	0ea606c4afc7fe760d636e4cc13f95379125a14f	Pattern or wording of a gitleaks rule; not a session record.
+.gitleaks.toml	session-wording	6f1972b748ececdf6e5918cc84ba8a945be43483	Pattern or wording of a gitleaks rule; not a session record.
+.gitleaks.toml	setup-product	5ebd8081eb052b0cbe7d41bd5d51b2d956aca21d	Name of a gitleaks rule for a key of this provider; not a setup choice.
+.gitleaks.toml	setup-product	1b5efbd25cd3d4ad4a1abc9e2547c615891047d8	Name of a gitleaks rule for a key of this provider; not a setup choice.
+.gitleaks.toml	setup-product	aea4bb2d73ef8aaebabf06dea909ebe0f5084734	Name of a gitleaks rule for a key of this provider; not a setup choice.
+.gitleaks.toml	setup-product	7fa92060feb96eab6c6ddf429697e608b72446e9	Name of a gitleaks rule for a key of this provider; not a setup choice.
+.gitleaks.toml	setup-product	efac24c25deb32a53dad7813bc557465740a7936	Pattern text of a gitleaks rule; not a setup choice.
+.gitleaks.toml	setup-product	da34882630af4a577500f6175b1911134b77f4c9	Name of a gitleaks rule for a key of this provider; not a setup choice.
+.gitleaks.toml	setup-product	6cbd7e168f2974482b8764b2a0bd8b38bd987703	Name of a gitleaks rule for a key of this provider; not a setup choice.
 EXPLAINER.md	tracker-number	f3c45e05e8c2ebc0646288c07c0e24c47cca5aef	Public installation or promotion step; not a private tracker reference.
 EXPLAINER.md	tracker-number	02e0c424b9edd36db13b7bc706dde3ea6d249492	Public installation or promotion step; not a private tracker reference.
 EXPLAINER.md	tracker-number	89bef53afe07484fc6dbb32f2f18aaf10f695786	Public installation or promotion step; not a private tracker reference.
@@ -81,7 +100,6 @@ EXPLAINER.md	tracker-number	9b4dd871a10fb946465bb878f7f1807043219d96	Public inst
 EXPLAINER.md	tracker-number	b06cef1dcfa964d32e0befcc9a87f0c7cd41291e	Public installation or promotion step; not a private tracker reference.
 EXPLAINER.md	tracker-number	4e5700b9ff77fcd1576d099c1f6b2edab56c9f27	Public installation or promotion step; not a private tracker reference.
 EXPLAINER.md	tracker-number	2f38e259288c2634b08fccc33ddbe6e713d7a33e	Public installation or promotion step; not a private tracker reference.
-EXPLAINER.md	tracker-number	eb1c185c4195a735749750a9c3f2b40380b8d48f	Public installation or promotion step; not a private tracker reference.
 EXPLAINER.md	tracker-number	37cfdcc5f018928f34328fa2e9270f64cd4ad470	Public installation or promotion step; not a private tracker reference.
 EXPLAINER.md	tracker-number	50c679568b9423b96cae568cffb2a498655b95a6	Public installation or promotion step; not a private tracker reference.
 EXPLAINER.md	tracker-number	104c06548bb04383e98846278cc773724bfae288	Public installation or promotion step; not a private tracker reference.

@@ -44,9 +44,10 @@ jobs:
           SHELLCHECK_IMAGE: ${{ vars.SHELLCHECK_IMAGE }}
         run: scripts/tenant/ci.sh lint
 
+      - name: Install Betterleaks at the pin of scripts/tenant/scan.sh
+        run: scripts/tenant/ci.sh betterleaks
+
       - name: Scan the tree
-        env:
-          GITLEAKS_IMAGE: ${{ vars.GITLEAKS_IMAGE }}
         run: scripts/tenant/scan.sh
 
       - name: Find the upstream release commit

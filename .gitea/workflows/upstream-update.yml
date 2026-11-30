@@ -65,6 +65,9 @@ jobs:
       - name: Set the upstream remote
         run: scripts/tenant/ci.sh upstream-remote
 
+      - name: Install Betterleaks at the pin of scripts/tenant/scan.sh
+        run: scripts/tenant/ci.sh betterleaks
+
       - name: Qualify the version
         run: |
           set -eu

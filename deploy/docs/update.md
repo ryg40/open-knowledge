@@ -22,14 +22,13 @@ If Node is unavailable, the entrypoint prints a JSON error object and exits 2.
 scripts/tenant/update.sh detect
 ```
 
-The command compares these three pins with their current registry values:
+The command compares these two pins with their current registry values:
 
 - `OK_VERSION` from `deploy/Dockerfile`, against the highest stable npm version.
 - `NODE_IMAGE` from `deploy/Dockerfile`, against the current digest of its tag.
-- The scanner image from `scripts/tenant/scan.sh`, against the current digest of its tag.
 
 A prerelease does not count as a stable npm version.
-The scanner comparison detects a digest change of its pinned tag, not a newer scanner tag.
+It does not compare the Betterleaks pin of `scripts/tenant/scan.sh`.
 The result includes `new_version`, `behind`, and a `pins` array with the current and latest values.
 
 | Exit code | Meaning |
@@ -79,7 +78,7 @@ A failed step fails the whole run. Independent checks still run.
 | `build` | `build.sh -v` receives the upstream version. |
 | `smoke` | `smoke.sh` checks readiness on the checked loopback port, and that each telemetry path is off in the container. |
 | `image-version` | The first line of `ok --version` must exactly match the requested version. |
-| `scan-image` | Gitleaks scans added image layers. Findings in pinned base layers are informational notes. |
+| `scan-image` | Betterleaks scans added image layers. Findings in pinned base layers are informational notes. |
 | `cleanup` | Removes trial containers, anonymous volumes, image, clone, and temporary files. |
 
 Failed scanner records include redacted finding metadata. Full redacted output stays in their logs.
@@ -87,16 +86,16 @@ The image check builds a temporary baseline image from the digest-pinned `NODE_I
 It verifies that the trial image starts with the same root filesystem layers.
 A missing or mismatched baseline fails the check.
 The check scans base layers separately from layers added by `deploy/Dockerfile`, including files deleted in later layers.
-It does not expand nested archives or follow filesystem symlinks.
+It reads archives up to 3 levels deep, except `.tgz` files, and does not follow filesystem symlinks.
 Base-layer findings belong to the upstream image and appear in a redacted `note:` block without changing the step exit code.
 Findings in added layers fail the step. Scanner errors fail the step even in base layers.
 The command never adds a scanner exception. Cleanup removes the temporary baseline image too.
-The allowlist paths of the image scan in `.gitleaks.toml` begin with `/work/` and the layer index, because the scan reads the mounted absolute path. A tree scan reports relative paths and never matches them.
+The allowlist paths of the image scan in `.gitleaks.toml` begin with `/work/` and the layer index. The check puts the path of the extracted layers in place of `/work` in a temporary copy of the configuration, because the scan reads that absolute path. A tree scan reports relative paths and never matches them.
 
 All test containers have an `ok-update-` name prefix and `--rm`.
 The command does not read a deployment env file, a credential store, or inherited registry credentials.
 It uses an empty home, Docker configuration, and separate empty npm configuration files.
-The subprocess environment keeps `DOCKER_HOST` and uppercase or lowercase HTTP, HTTPS, ALL, and NO proxy variables.
+The subprocess environment keeps `DOCKER_HOST` and uppercase or lowercase HTTP, HTTPS, ALL, and NO proxy variables, and `BETTERLEAKS_BIN`.
 This includes the Docker wrapper, so it uses the selected daemon and network settings.
 It applies only tracked scanner rules, not another clone's private host rules.
 

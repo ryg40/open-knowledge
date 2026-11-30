@@ -42,8 +42,8 @@ pins=$(awk '
     if ($0 ~ /^ARG NODE_IMAGE=/) save("Base image", substr($0, 16), FILENAME " ARG NODE_IMAGE")
     if ($0 ~ /^# syntax=/) save("Dockerfile frontend image", substr($0, 10), FILENAME " # syntax=")
   }
-  FILENAME == "scripts/tenant/scan.sh" && /^default_image=/ {
-    save("Scanner image", substr($0, 15), FILENAME " default_image")
+  FILENAME == "scripts/tenant/scan.sh" && /^BETTERLEAKS_VERSION=/ {
+    save("Scanner version", substr($0, 21), FILENAME " BETTERLEAKS_VERSION")
   }
   FILENAME == "package.json" && /"packageManager"[[:space:]]*:/ {
     line = $0
@@ -53,12 +53,12 @@ pins=$(awk '
   }
   END {
     order[1] = "Upstream version"; order[2] = "Tarball sha512"; order[3] = "Base image"
-    order[4] = "Scanner image"; order[5] = "Dockerfile frontend image"; order[6] = "pnpm version"
+    order[4] = "Scanner version"; order[5] = "Dockerfile frontend image"; order[6] = "pnpm version"
     for (i = 1; i <= 6; i++) {
       key = order[i]
       if (seen[key] != 1) bad = 1
       value = values[key]
-      if (i == 1 || i == 6) {
+      if (i == 1 || i == 4 || i == 6) {
         if (value !~ /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$/) bad = 1
       } else if (i == 2) {
         if (value !~ /^sha512-[A-Za-z0-9+\/]+==$/ || length(value) != 95) bad = 1
@@ -120,7 +120,7 @@ awk -v pins="$pins" '
         mismatch("pin literal outside its Release facts row: " token)
       } else if (token ~ /^(pnpm@|@inkeep\/open-knowledge@|open-knowledge:)[0-9]+\.[0-9]+\.[0-9]+/) {
         mismatch("version literal outside its Release facts row: " token)
-      } else if (token ~ /^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?[.:]?$/ && line ~ /([Uu]pstream|OK_VERSION|smoke: ok|pnpm|packageManager)/) {
+      } else if (token ~ /^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?[.:]?$/ && line ~ /([Uu]pstream|OK_VERSION|smoke: ok|pnpm|packageManager|[Bb]etterleaks|BETTERLEAKS_VERSION)/) {
         mismatch("version literal outside its Release facts row: " token)
       }
     }

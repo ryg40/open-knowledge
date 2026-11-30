@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 export GIT_PAGER=cat LC_ALL=C
-container_cli=${OK_CONTAINER_CLI:-docker}
+scanner_bin=${BETTERLEAKS_BIN:-betterleaks}
 
 version=
 push=0
@@ -280,11 +280,6 @@ trap 'exit 143' TERM
 
 repo_root=$(git rev-parse --show-toplevel)
 cd "$repo_root"
-default_image=$(awk '/^default_image=/ { sub(/^default_image=/, ""); value = $0; count++ } END { if (count != 1 || value == "") exit 2; print value }' scripts/tenant/scan.sh) || scanner_error "cannot read the scanner image from scan.sh"
-image=${GITLEAKS_IMAGE:-$default_image}
-if [ "$image" != "$default_image" ]; then
-  echo "promote: scanner image override: $image"
-fi
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ok-promote.XXXXXX")
 
 step 1 "clean working tree, full history, hooks path, host rules, public is not checked out"
@@ -564,11 +559,11 @@ scan_dir=$tmp/src
 validation_status=0
 (cd "$scan_dir" && ./scripts/tenant/scan.sh --validate-only) || validation_status=$?
 [ "$validation_status" -eq 0 ] || scanner_error "host configuration validation failed (exit $validation_status)"
-if ! scanner=$("$container_cli" run --rm --network none "$image" --version 2>/dev/null); then
-  echo "promote: the scanner cannot run: $container_cli run $image --version failed" >&2
+if ! scanner=$("$scanner_bin" version 2>/dev/null); then
+  echo "promote: the scanner cannot run: $scanner_bin version failed" >&2
   exit 2
 fi
-echo "ok: the scanner runs, $scanner"
+echo "ok: the scanner runs, Betterleaks $scanner"
 run_scan() {
   description=$1
   shift

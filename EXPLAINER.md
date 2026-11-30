@@ -8,7 +8,7 @@ tags:
   - portable-release
 generated:
   by: process:claude-code
-  at: 2026-10-12T02:40:38Z
+  at: 2026-11-30T19:17:25Z
 ---
 
 # OpenKnowledge portable release: install explainer
@@ -81,7 +81,7 @@ Use the [hardening checklist](deploy/docs/hardening.md#hardening-checklist) befo
 | Clone | Your local copy of the repository. `<clone>` is its directory. |
 | Git hook | A script that Git runs before a commit or before a push |
 | Installer kit | The directories `deploy/` and `scripts/tenant/` |
-| Scanner | The program gitleaks. It looks for secrets in files and in commits. The scripts run it from a container image. |
+| Scanner | The program Betterleaks. It looks for secrets in files and in commits. The scripts run its binary from `PATH`. |
 | Image | The container image that step 5 builds |
 | Base image | The Node.js image that the `native`, `build` and `runtime` stages start from |
 | Dockerfile frontend | The BuildKit program that reads `deploy/Dockerfile`. BuildKit gets it as an image. |
@@ -117,9 +117,9 @@ Port, user ID and project name examples repeat values from the table. Review the
 
 | Fact | Value | Source |
 |---|---|---|
-| Portable release tag | `portable-v0.3.7` | Target release for this file. The release repository holds this tag. `git ls-remote --tags https://github.com/<organization>/<repository>.git 'portable-v*'` lists the tags of the release repository, with or without a clone. Without a network path, `git ls-remote --tags <bundle> 'portable-v*'` lists the tags of the bundle file. |
-| Portable version | `0.3.7` | The release tag without `portable-v` |
-| Upstream version | `0.89.13` | `ARG OK_VERSION` in `deploy/Dockerfile` |
+| Portable release tag | `portable-v0.3.8` | Target release for this file. The release repository holds this tag. `git ls-remote --tags https://github.com/<organization>/<repository>.git 'portable-v*'` lists the tags of the release repository, with or without a clone. Without a network path, `git ls-remote --tags <bundle> 'portable-v*'` lists the tags of the bundle file. |
+| Portable version | `0.3.8` | The release tag without `portable-v` |
+| Upstream version | `0.89.19` | `ARG OK_VERSION` in `deploy/Dockerfile` |
 | Image tag | `open-knowledge:<upstream version>-p<portable version>` | The "Release identity" format in `deploy/docs/deployment.md`, with this release's versions |
 | Base image | `node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54` | `ARG NODE_IMAGE` in `deploy/Dockerfile` |
 | Node.js in the base image | `v24.22.3` | `node --version` in the image |
@@ -129,9 +129,9 @@ Port, user ID and project name examples repeat values from the table. Review the
 | Earlier image size | About 434 MB | Docker image inspection of the earlier observed image |
 | MCP tool count | 19 | Earlier connection check and `packages/server/src/mcp/tools` |
 | Dockerfile frontend image | `docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e` | The `# syntax=` line of `deploy/Dockerfile` |
-| Scanner image | `zricethezav/gitleaks:v8.28.0@sha256:cdbb7c955abce02001a9f6c9f602fb195b7fadc1e812065883f695d1eeaba854` | `default_image=` in `scripts/tenant/scan.sh` |
+| Scanner version | `1.9.0` | `BETTERLEAKS_VERSION=` in `scripts/tenant/scan.sh` |
 | npm tarball of the native addons | `open-knowledge-<upstream version>.tgz` from `registry.npmjs.org` | Stage `native` of `deploy/Dockerfile` |
-| Tarball sha512 | `sha512-e0xC3N8fYkdS9QsZq4gTz1YcDKLyd6So3lwzL7WQBgjPuW3MCrNJg3Gw448w68ZF0qWxDz6n3d92+uzksBM8DA==` | `ARG OK_NPM_INTEGRITY` in `deploy/Dockerfile` |
+| Tarball sha512 | `sha512-ewE2BKXMWtH6ix1BwoCKBa7o3fvK0EoQDDwSim7SGJYtvt9VcOY5MmNOQDXL4hfk7YgXzsrKFgAYp62DjqMafw==` | `ARG OK_NPM_INTEGRITY` in `deploy/Dockerfile` |
 | pnpm version | `12.8.1` | `packageManager` in `package.json` |
 | Port in the container | `8080` | `PORT` in `deploy/compose.yaml`, `EXPOSE` in `deploy/Dockerfile` |
 | Default published address and port | `127.0.0.1:8080` | `OK_PUBLISH_ADDRESS` and `OK_PUBLISH_PORT` in `deploy/compose.yaml` |
@@ -144,6 +144,7 @@ Port, user ID and project name examples repeat values from the table. Review the
 |---|---|
 | Git | The clone. `git archive` exports the source for the build and for the scan. |
 | Docker Engine with BuildKit, or Podman 4.8 or newer | The image build, and each container that the scripts start. `deploy/Dockerfile` uses heredoc `RUN` blocks, which need BuildKit or Podman. `OK_CONTAINER_CLI` names the CLI; the default is `docker`. |
+| Betterleaks, at the scanner version of "Release facts" | The secret scan and the hooks. `BETTERLEAKS_BIN` names the binary; the default is `betterleaks`. |
 | Docker Compose (`docker compose`), or `podman compose` | Creates the container, the network and the volume from `deploy/compose.yaml`. |
 | A POSIX shell and standard utilities | `tar`, `sed`, `awk`, `grep`, `od`, `cmp`, `mktemp`, `dirname`, `basename`, `mkdir`, `rm`, `cat`, `sleep`, `date`, `chmod`, `mv`, `cp`, `tr`, `tail`, `xargs` |
 | Network access for the build | Step 5 downloads from Docker Hub, `registry.npmjs.org` and `deb.debian.org`. |
@@ -163,7 +164,8 @@ The steps are the same as on Linux. The table gives the differences.
 | Requirements | Make the VM with `podman machine init --cpus 4 --memory 8192` and start it with `podman machine start`. The build needs more than the default 2 CPUs and 2 GiB. |
 | 1 | Put `export OK_CONTAINER_CLI=podman` in `~/.zshrc`, the startup file of zsh, the shell of macOS. Each kit script then runs `podman` where this file shows `docker`. Type `podman compose` where this file shows `docker compose`. |
 | 2 | Keep the clone under your home directory. The Podman VM shares that directory with the containers. |
-| 4, 6 | `scan.sh` and `smoke.sh` start their containers through the same CLI. Not verified on a Mac. |
+| 4 | `scan.sh` needs the Betterleaks binary for `arm64`. Not verified on a Mac. |
+| 6 | `smoke.sh` starts its containers through the same CLI. Not verified on a Mac. |
 | 5 | The build makes a `linux/arm64` image. The `native` stage picks the `linux-arm64-gnu` addon file. Podman 4.8 or newer builds the heredoc `RUN` blocks of the Dockerfile and ignores its `# syntax=` line. Not verified: `deploy/Dockerfile.dockerignore` as the ignore file of the build. |
 | Maintainer work | `scripts/tenant/update.sh detect` needs `OK_UPDATE_DIGEST_COMMAND`, because Podman has no `docker buildx imagetools`. `qualify` needs `OK_UPDATE_SS_COMMAND`, because macOS has no `ss`. |
 
@@ -174,7 +176,7 @@ These commands give you a running container with the fewest steps. They skip ste
 1. Get the source and build the image.
 
    ```sh
-   RELEASE_TAG=portable-v0.3.7
+   RELEASE_TAG=portable-v0.3.8
    git clone --branch "$RELEASE_TAG" https://github.com/<organization>/<repository>.git open-knowledge
    cd open-knowledge
    UPSTREAM_VERSION=$(awk -F= '/^ARG OK_VERSION=/ { print $2; exit }' deploy/Dockerfile)
@@ -290,7 +292,7 @@ Tools that each script calls:
 | `scripts/tenant/install-hooks.sh` | `git`, `grep`, `cmp`, `chmod`, `mv`, `mkdir`, `cat` |
 | The `pre-commit` hook | `git`, `public-check.sh` and `scan.sh` |
 | The `pre-push` hook | `git`, `cat`, `xargs`, `sort`, `tr` and `scan.sh` |
-| `scripts/tenant/scan.sh` | `git`, `tar`, `mktemp`, `docker`, `dirname`, `basename`, `cat`, `awk`, `sed`, `grep`, `od`, `tr`, `rm` |
+| `scripts/tenant/scan.sh` | `betterleaks`, `git`, `tar`, `mktemp`, `mkdir`, `dirname`, `basename`, `cat`, `awk`, `sed`, `grep`, `od`, `tr`, `rm` |
 | `scripts/tenant/build.sh` | `git`, `tar`, `mktemp`, `cp`, `mkdir`, `rm`, `awk`, `grep`, `docker` |
 | `scripts/tenant/pins.sh` | `git`, `awk`, `dirname` |
 | `scripts/tenant/telemetry.sh` | `git`, `dirname` and Node.js 24 or newer |
@@ -303,7 +305,7 @@ Network hosts that the install contacts:
 |---|---|---|
 | The Git server of the release repository | 2, 12 | Clone and fetch. A clone from a bundle contacts no host. |
 | The remote URL of a push | The step 3 hook, when you push | Reads current tips with `git ls-remote --refs` |
-| Docker Hub. The build log names `registry-1.docker.io`. | 4, 5 | The scanner image, the Dockerfile frontend image and the base image |
+| Docker Hub. The build log names `registry-1.docker.io`. | 5 | The Dockerfile frontend image and the base image |
 | `registry.npmjs.org` | 5 | The npm tarball of the native addons, pnpm, and the packages of `pnpm-lock.yaml` |
 | `deb.debian.org` | 5 | The Debian packages `git` and `ca-certificates` |
 | `registry.npmjs.org` | 11 | The launcher package for your machine |
@@ -321,7 +323,7 @@ This step changes nothing on the machine.
 Clone the release repository at the release tag. The tag gives you one fixed commit of the branch `portable`.
 
 ```sh
-RELEASE_TAG=portable-v0.3.7
+RELEASE_TAG=portable-v0.3.8
 git clone --branch "$RELEASE_TAG" https://github.com/<organization>/<repository>.git open-knowledge
 cd open-knowledge
 git describe --tags
@@ -499,7 +501,7 @@ If the remote commit is absent locally, the hook treats a rewritten ref as new.
 
 Warning: the `pre-push` hook does not limit the refs for the remote with the name `origin`. In a clone of the release repository, `origin` is the release repository. Push only the public line and its `portable-v*` tags to it, each by name.
 
-A scan starts a container from the scanner image. Docker must run for a commit.
+A scan runs the Betterleaks binary. The binary must be present for a commit.
 A hook can refuse a push before it scans.
 The push hook contacts the remote URL through `git ls-remote --refs`.
 
@@ -552,7 +554,6 @@ scan: tree at HEAD
 <time> INF scanned ~77246711 bytes (77.25 MB) in 1.4s
 <time> INF no leaks found
 scan: staged changes
-<time> INF 0 commits scanned.
 <time> INF scanned ~0 bytes (0) in 36.2ms
 <time> INF no leaks found
 ```
@@ -564,8 +565,8 @@ The first line is correct for an install: the key `ok.hostRules` is for a mainta
 <details>
 <summary>Drill-down: what <code>scan.sh</code> does</summary>
 
-The scanner is gitleaks. The script runs it from the scanner image of the table "Release facts". The environment variable `GITLEAKS_IMAGE` selects a different image.
-An override prints `scan: scanner image override: <image>`.
+The scanner is the Betterleaks binary. The environment variable `BETTERLEAKS_BIN` gives its name or path, and the default is `betterleaks`.
+The script exits with 2 when the binary is absent or does not have the scanner version of the table "Release facts".
 A scan without `no leaks found` or `leaks found: <count>` in its output exits with 2.
 
 The rules come from `<clone>/.gitleaks.toml`.
@@ -580,34 +581,34 @@ Each rule needs `regex` or `path`. A host ID cannot replace an ID from the track
 CRLF or BOM input exits with 2 and names the cause. Use UTF-8 without a BOM and LF line endings.
 Invalid files exit with 2. Parser refusals name the rule ID or line number and one cause.
 An empty file reports `host file has no [[rules]] table`.
-Before scanning, gitleaks validates the configuration against an empty directory without network access.
+Before scanning, Betterleaks validates the configuration against an empty directory.
 Failed host-rule compilation names its ID but hides the pattern and scanner panic text.
 `scripts/tenant/scan.sh --validate-only` validates the configuration without scanning repository content.
 See "Host rules" in [deploy/docs/deployment.md](deploy/docs/deployment.md) for supported keys.
 
 Without an argument, the script does two scans:
 
-1. Tree at `HEAD`. The function `scan_head` checks `git archive HEAD` before extracting `ok-scan-archive.<random>` into a temporary directory. The directory is `ok-scan.<random>` under `$TMPDIR` or `/tmp`. Gitleaks scans it in `dir` mode. The script removes the directory. A failed archive or extraction returns 2 without a tree scan.
-2. Staged changes. The function `scan_staged` runs gitleaks in `git` mode with `--staged`.
+1. Tree at `HEAD`. The function `scan_head` checks `git archive HEAD` before extracting `ok-scan-archive.<random>` into a temporary directory. The directory is `ok-scan.<random>` under `$TMPDIR` or `/tmp`. Betterleaks scans it in `dir` mode. The script removes the directory. A failed archive or extraction returns 2 without a tree scan.
+2. Staged changes. The function `scan_staged` runs Betterleaks in `git` mode with `--staged`.
 
 A change that is not committed and not staged is in neither scan.
 
-Each scan is one `docker run --rm --network none`, after the separate configuration validation run.
-The script captures output in `ok-scan-log.<random>`, checks the summary, prints the output and removes the file.
-The container has these mounts and variables:
+Each scan is one Betterleaks run, after the separate configuration validation run.
+The script captures the findings in `ok-scan-report.<random>` and the log in `ok-scan-log.<random>`, checks the summary, prints both and removes the files.
+It decodes encoded text up to 5 times and reads archives up to 3 levels deep. It does not open a `.tgz` file.
+The run has this working directory and these variables:
 
-| Mount or variable | Content |
+| Directory or variable | Content |
 |---|---|
-| The common Git directory, read-only, at the same path | The Git objects of the clone |
-| `<clone>/.gitleaks.toml` or the temporary rules file, read-only, at `/config/gitleaks.toml` | The rules and the allowlists |
-| `/work` | The exported tree, read-only, for the tree scan. An empty `tmpfs` for the other modes. |
-| `GIT_DIR`, `GIT_WORK_TREE=/work` | Git settings for gitleaks in the container |
-| `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=safe.directory`, `GIT_CONFIG_VALUE_0=*` | Sets `safe.directory=*` for Git in the container |
-| `GIT_INDEX_FILE`, when set | The alternate index, mounted read-only at the same absolute path for a staged scan |
+| Working directory | The exported tree for the tree scan. An empty directory for the other modes. |
+| `GIT_DIR`, `GIT_WORK_TREE` | The Git directory of the clone, and an empty directory |
+| `HOME`, `XDG_CONFIG_HOME`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, `GIT_ATTR_NOSYSTEM` | No user or system configuration of Git applies |
+| `GIT_CONFIG_COUNT=1`, `GIT_CONFIG_KEY_0=safe.directory`, `GIT_CONFIG_VALUE_0=*` | Sets `safe.directory=*` for Git in the scan |
+| `GIT_INDEX_FILE` | The index of the clone, or the alternate index that Git names for a commit, as an absolute path |
 
 With `GIT_INDEX_FILE` set, the staged scan prints `scan: staged changes in <index file>`. Git can set this variable for a commit.
 
-Gitleaks runs with `--redact`, so the output shows no secret value.
+Betterleaks runs with `--redact`, so the output shows no secret value.
 
 Other modes:
 
@@ -640,16 +641,16 @@ For a base outside upstream history, choose an upstream ancestor.
 Alternatively, unset the key to scan the whole range; upstream findings can stop the scan.
 An `A..B` range also requires `A` to precede `B`.
 
-`.gitleaks.toml` uses the default rules of gitleaks. It adds a rule for a file with the name `.env` and a rule for a file with the name `.credentials`. It also lists the upstream test fixtures that the default rules report. It holds no value of a specific deployment.
+`.gitleaks.toml` holds the full default rule set of gitleaks, and its header names the version. The default rules of Betterleaks do not run. The file adds a rule for a file with the name `.env` and a rule for a file with the name `.credentials`. It also lists the upstream test fixtures that the gitleaks rules report. It holds no value of a specific deployment.
 
-Gitleaks defaults skip `gitleaks.toml`, SVG files and lock files.
+The global allowlist of `.gitleaks.toml` skips `.gitleaks.toml` and `gitleaks.toml`, SVG files and lock files.
 Promotion checks host patterns independently, including `.gitleaks.toml`, merge-parent diffs and Git-binary files.
 The filters use the C locale and treat content as bytes, including invalid UTF-8 and NUL bytes.
 NUL-separated tree fields protect output for colon-containing paths. Findings print file, line, commit and rule only.
 Paths with tabs or newlines cause a scanner error.
 The check matches individual lines, not encoded or compressed content, and reads Git blobs rather than external submodule or large-file storage.
 
-The scan container has no network. Docker contacts Docker Hub only when the machine does not have the scanner image.
+The scan starts no container and needs no network.
 
 The script writes nothing into the clone.
 
@@ -1451,7 +1452,6 @@ These items stay on the machine after the five steps:
 
 | Item | How to remove it |
 |---|---|
-| The scanner image | `docker image rm` with the scanner image of the table "Release facts" |
 | The base image in the image store | `docker image rm <base image>` with the base image from "Release facts" |
 | The build cache of BuildKit, with the base image and frontend layers | `docker builder prune` |
 | Launcher logs that you keep | Remove the selected files under `~/.ok/logs/`. |
@@ -1461,7 +1461,7 @@ These items stay on the machine after the five steps:
 
 Warning: `docker builder prune` removes the build cache of all projects on the machine, not only of this one.
 
-Not verified: `docker builder prune` and the removal of shared scanner and base images. These resources can belong to other projects too.
+Not verified: `docker builder prune` and the removal of shared base images. These resources can belong to other projects too.
 
 </details>
 
@@ -1477,8 +1477,7 @@ The table lists each thing that exists on the machine after a full install.
 | Hook files `pre-commit`, `pre-push` | `<clone>/.git/hooks/` | Step 3 | `rm .git/hooks/pre-commit .git/hooks/pre-push`, or the removal of the clone |
 | Git keys `ok.hostRules`, `ok.historyBase` | `<clone>/.git/config` | Not made by an install. A maintainer sets them. A non-origin push requires a host file or `none`. | `git config --unset <key>`, or the removal of the clone |
 | Host rules file, when supplied | Absolute paths outside the clone | Not made by an install | Remove unneeded files by hand. Removing the clone leaves them. |
-| Scanner image | The image store of Docker | Step 4, on the first scan | `docker image rm <scanner image>` |
-| Temporary directories `ok-scan.<random>`, `ok-scan-validation.<random>`, `ok-build.<random>`, `ok-smoke.<random>`; files `ok-scan-rules.<random>`, `ok-scan-log.<random>` and `ok-scan-archive.<random>` | `$TMPDIR` or `/tmp` | Steps 4 to 6 | The scripts remove them when they exit. |
+| Temporary directories `ok-scan.<random>`, `ok-scan-validation.<random>`, `ok-scan-sterile.<random>`, `ok-build.<random>`, `ok-smoke.<random>`; files `ok-scan-rules.<random>`, `ok-scan-log.<random>`, `ok-scan-report.<random>` and `ok-scan-archive.<random>` | `$TMPDIR` or `/tmp` | Steps 4 to 6 | The scripts remove them when they exit. |
 | Build cache, with the base image and the frontend image | The build cache of BuildKit | Step 5 | `docker builder prune` |
 | Image `open-knowledge:<upstream version>-p<portable version>` | The image store of Docker | Step 5 | `docker image rm "$IMAGE"` |
 | Test container `ok-smoke-<random>`, its anonymous volume, and helper containers with `-version` or `-probe` | Docker | Step 6 | `smoke.sh` removes them before it exits. |
@@ -1525,10 +1524,10 @@ Promotion needs a real host file in `ok.hostRules`, and `--visibility` for a pus
 Promotion refuses `ok.hostRules=none`. Fix findings on the development branch, then promote again.
 No option bypasses a finding.
 A configured `ok.historyBase` must precede the upstream release commit. A first push to a remote needs the key.
-Promotion compiles the content and path patterns with PCRE, and gitleaks validates the merged configuration before the scan.
+Promotion compiles the content and path patterns with PCRE, and Betterleaks validates the merged configuration before the scan.
 Use patterns supported by both engines. A compilation failure names the rule ID and exits with 2 without printing the pattern.
 A missing upstream ref requires `scripts/tenant/setup-remotes.sh`, then `git fetch upstream`, not an unset history base.
-Every remote read uses the push URL. The scanner image override prints the selected image.
+Every remote read uses the push URL.
 A remote branch that is not a release commit of the public line stops the run. Promotion never forces a push.
 
 See the sections "Host rules" and "Promote to portable" of [deploy/docs/deployment.md](deploy/docs/deployment.md).

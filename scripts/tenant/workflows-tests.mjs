@@ -67,7 +67,7 @@ test('no workflow promotes, tags or pushes, and each action has a commit pin', (
   refused(context, files[0], '@34e114876b0b11c390a56381ad16ebd13914f8d5', '@v4', /not pinned by commit/);
 });
 test('secrets and the public workflow stay within their limits', (context) => {
-  refused(context, files[0], 'vars.GITLEAKS_IMAGE', 'secrets.OTHER_TOKEN', /secret is not documented for this file: OTHER_TOKEN/);
+  refused(context, files[0], 'vars.SHELLCHECK_IMAGE', 'secrets.OTHER_TOKEN', /secret is not documented for this file: OTHER_TOKEN/);
   refused(context, files[3], 'runs-on: ubuntu-latest', 'runs-on: self-hosted', /hosted runner/);
   refused(context, files[3], 'permissions:\n  contents: read', 'permissions:\n  contents: write', /contents: read only/);
   refused(context, files[3], 'run: scripts/tenant/scan.sh', 'env:\n          TOKEN: ${{ github.token }}\n        run: scripts/tenant/scan.sh', /no token/);

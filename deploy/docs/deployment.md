@@ -103,12 +103,12 @@ Warning: the repository has no `.husky/` directory now. If an upstream sync adds
 
 ## Scan for secrets
 
-`scan.sh` runs gitleaks from an image that is pinned by digest.
-A different `GITLEAKS_IMAGE` prints `scan: scanner image override: <image>`.
-Promotion also prints `promote: scanner image override: <image>` for an override.
-A scan without `no leaks found` or `leaks found: <count>` in its output exits with 2. The container has no network, and it mounts the Git directory read-only. The output redacts each secret value.
+`scan.sh` runs the Betterleaks binary at the scanner version of the table "Release facts" in `EXPLAINER.md`.
+`BETTERLEAKS_BIN` gives its name or path. The default is `betterleaks`.
+An absent binary or another version stops the scan with exit 2.
+A scan without `no leaks found` or `leaks found: <count>` in its output exits with 2. The scan starts no container. It decodes encoded text up to 5 times and reads archives up to 3 levels deep, but does not open a `.tgz` file. The output redacts each secret value.
 A failed `git archive` or extraction stops the tree scan with exit 2. No partial tree passes.
-Before scanning, gitleaks validates the configuration against an empty directory without network access.
+Before scanning, Betterleaks validates the configuration against an empty directory.
 A failed host-rule compilation names its ID, hides the pattern and scanner panic text, and exits with 2.
 `scripts/tenant/scan.sh --validate-only` performs this validation without scanning repository content.
 
@@ -124,7 +124,7 @@ Other scanner errors remain nonzero.
 Invalid input includes invalid host rules, an unresolved range, a non-ancestor base or a base outside upstream history.
 Give the whole range as one quoted argument.
 
-`.gitleaks.toml` uses the default rules of gitleaks. It adds a rule for a `.credentials` file and a rule for a `.env` file. It also lists the upstream test fixtures that the default rules report. When an upstream sync adds a new fixture, the scan fails. Examine the finding before you add the file to the allowlist.
+`.gitleaks.toml` holds the full default rule set of gitleaks, and its header names the version. The default rules of Betterleaks do not run. The file adds a rule for a `.credentials` file and a rule for a `.env` file. It also lists the upstream test fixtures that the gitleaks rules report. When an upstream sync adds a new fixture, the scan fails. Examine the finding before you add the file to the allowlist.
 
 `.gitleaks.toml` holds no value of a specific host. The section "Host rules" says how the scan gets such values.
 
@@ -172,7 +172,7 @@ Without a base, that failure leaves no exclusions for new refs.
 An empty range is valid for a new tag on a commit the remote already has.
 A finding or scanner error stops the push with exit 1.
 
-The allowlist paths in `.gitleaks.toml` start with `^`. They match the path from the repository root only, so a copy of a fixture under another directory is scanned. `scan.sh` runs gitleaks in `/work` with the source `.`, so both scan modes report paths from the repository root.
+The allowlist paths in `.gitleaks.toml` start with `^`. They match the path from the repository root only, so a copy of a fixture under another directory is scanned. `scan.sh` runs Betterleaks in the exported tree or in an empty directory with the source `.`, so both scan modes report paths from the repository root.
 
 ## Check public content
 
@@ -307,7 +307,7 @@ A non-origin push needs `ok.hostRules` set to an absolute host file or `none`.
 | The key names a readable, valid host file | It adds the host rules and prints their count. Unsupported forms or keys, duplicate IDs and foreign tables exit with 2. |
 | The key names an absent or unreadable file | It exits with 2 and names the path. A relative path also exits with 2. |
 
-The scan combines `.gitleaks.toml` and the host file in a temporary configuration file for gitleaks.
+The scan combines `.gitleaks.toml` and the host file in a temporary configuration file for Betterleaks.
 The first nonblank, non-comment line of the host file must be `[[rules]]`.
 Use only `[[rules]]` and `[[rules.allowlists]]` tables. Keep values and arrays on one line.
 Each rule needs a unique ID starting with `host-` and `regex` or `path`.
@@ -321,7 +321,7 @@ Unknown keys are refused.
 | `[[rules]]` | `id`, `description`, `regex`, `path`, `secretGroup`, `entropy`, `keywords` |
 | `[[rules.allowlists]]` | `description`, `condition`, `commits`, `paths`, `regexes`, `regexTarget`, `stopwords` |
 
-Use letters, digits, underscores and hyphens in IDs. Gitleaks validates the remaining TOML syntax and regular expressions before scanning.
+Use letters, digits, underscores and hyphens in IDs. Betterleaks validates the remaining TOML syntax and regular expressions before scanning.
 Parser refusals name the rule ID or line number and one cause.
 An empty file reports `host file has no [[rules]] table`.
 
@@ -341,13 +341,13 @@ Promotion refuses an unsupported field form with its rule ID or line number and 
 A path-only rule can scan successfully but cannot promote.
 
 Promotion uses Perl-compatible regular expressions (PCRE) for content and path filters.
-Promotion compiles each regex and path with PCRE first. Before the scan, it validates the merged configuration with gitleaks in a temporary worktree of the snapshot commit.
+Promotion compiles each regex and path with PCRE first. Before the scan, it validates the merged configuration with Betterleaks in a temporary worktree of the snapshot commit.
 A compilation failure names the rule ID and exits with 2 without printing the pattern.
 Git and `grep` must support PCRE. No conversion to POSIX patterns occurs in the host check.
 Every failed filter stops promotion with a scanner error.
-Use patterns supported by both PCRE and gitleaks' RE2 engine, which does not support lookarounds or backreferences.
+Use patterns supported by both PCRE and Betterleaks' RE2 engine, which does not support lookarounds or backreferences.
 
-Gitleaks defaults skip `gitleaks.toml`, SVG files and lock files.
+The global allowlist of `.gitleaks.toml` skips `.gitleaks.toml` and `gitleaks.toml`, SVG files and lock files.
 Promotion checks host patterns on the snapshot tree independently.
 It also checks `.gitleaks.toml`.
 The first filter pass uses the C locale and treats file content as bytes, including invalid UTF-8 and NUL bytes.
@@ -370,7 +370,7 @@ The build needs BuildKit: use `docker buildx`, or a Docker version where BuildKi
 
 The first line of `deploy/Dockerfile` pins the frontend image by digest. The digest fixes its content even if the tag changes. BuildKit can still contact the registry for metadata or missing layers.
 
-Run `scripts/tenant/pins.sh` to list the upstream version, tarball sha512, base image, scanner image, frontend and pnpm version with their sources. The command checks `EXPLAINER.md` and `deploy/docs/*.md`, without Docker or Node.js. Pin values occur only in their single rows in the "Release facts" table of `EXPLAINER.md`. The command also checks that the row "Portable release tag" and the two `RELEASE_TAG=` lines hold one tag, and with `--version X.Y.Z` that the tag is `portable-vX.Y.Z`. Exit 0 means agreement, 1 means a doc mismatch or repeated literal, and 2 means the check cannot run.
+Run `scripts/tenant/pins.sh` to list the upstream version, tarball sha512, base image, scanner version, frontend and pnpm version with their sources. The command checks `EXPLAINER.md` and `deploy/docs/*.md`, without Docker or Node.js. Pin values occur only in their single rows in the "Release facts" table of `EXPLAINER.md`. The command also checks that the row "Portable release tag" and the two `RELEASE_TAG=` lines hold one tag, and with `--version X.Y.Z` that the tag is `portable-vX.Y.Z`. Exit 0 means agreement, 1 means a doc mismatch or repeated literal, and 2 means the check cannot run.
 
 The variables in the table are environment variables of `build.sh`. The script passes each variable that is set as a build argument. The script exports the Git revision with `git archive`, so uncommitted changes outside `deploy/` do not enter the image. It sets the `OK_REVISION` label to the commit ID.
 
@@ -782,7 +782,7 @@ Fix a finding on the development branch, then promote again. No option bypasses 
 | 6 | The remote exists, is not `upstream` and does not point to the GitHub upstream. The script reads the push URL with `git ls-remote --refs`. The branch of the public line on the remote, when present, must be a release commit of the line. For a remote that is not `origin`, each `portable-v*` tag there must be a local tag of the line. | Exit 1 when the remote is unreadable, when the tag exists on the remote, when the remote holds another chain, when a remote tag and the local tag of that name are different objects, or when a first push has no history base. The message for another chain tells you to replace or empty that repository. |
 | 7 | When `gh` is installed and the remote is a GitHub URL, `gh auth status` must pass, and the script reads the visibility with `gh repo view <owner>/<repo> --json isPrivate`. It compares the result with `--visibility`. When `gh` cannot tell, the script prints `not verified: visibility` and the reason. With `--visibility public`, the checks then treat the remote as public. | Exit 1 when the visibility is not the value of `--visibility`. `--push` with `--visibility private` needs `--accept-visibility` when the visibility is not verified. `--visibility public` refuses `--accept-visibility` before the first check. |
 | 8 | `X.Y.Z` is greater than every other local `portable-v*` tag, of every chain. While `public` does not exist, `X.Y.Z` must be `0.2.0` or greater: the public line starts at `portable-v0.2.0`. The script also reads the `portable-v*` tags from the push URL with `git ls-remote --tags`, and `X.Y.Z` must be greater than the last tag there. When the remote does not answer, the script prints `not verified: remote tags` and continues. | Exit 1 before any change. A release never takes the name of an earlier tag. `--push` stops with exit 1 when the remote tags are not verified. |
-| 9 | Checks out the snapshot commit in a temporary detached worktree. Gitleaks validates the merged configuration there. Scanner self-test: the script runs the gitleaks image with `--version` and no network. `GITLEAKS_IMAGE` selects the image, as for `scan.sh`. Then `scan.sh` checks the snapshot tree, and `scan.sh --history` checks the snapshot commit. Both scans apply the host rules. Each scan must print a gitleaks summary. No finding bypass exists. | Scanner errors exit with 2; findings exit with 1. Invalid scan input also stops promotion with exit 2. |
+| 9 | Checks out the snapshot commit in a temporary detached worktree. Betterleaks validates the merged configuration there. Scanner self-test: the script runs the Betterleaks binary with `version`. `BETTERLEAKS_BIN` selects the binary, as for `scan.sh`. Then `scan.sh` checks the snapshot tree, and `scan.sh --history` checks the snapshot commit. Both scans apply the host rules. Each scan must print a Betterleaks summary. No finding bypass exists. | Scanner errors exit with 2; findings exit with 1. Invalid scan input also stops promotion with exit 2. |
 | 10 | Each host rule checks the snapshot tree. A rule with a `path` applies only to matching file paths. | Exit 1. Findings print file, line number, commit and rule ID only. Matched text is never printed. A failed command or filter exits with 2. |
 | 11 | Runs `public-check.sh --development-only`, `--tree` and `--identities` on the snapshot commit. Runs `pins.sh --version X.Y.Z` in the snapshot worktree, so a release tag in `EXPLAINER.md` that is not `portable-vX.Y.Z` stops the run. Then prints the identities of the commit and the tagger. | Exit 1 for findings, exit 2 when a check cannot run. |
 | 12 | Prints the plan: mode, source commit, snapshot commit and tree, parents, new version, remote name and URL without credentials, the two refspecs, the refs on the remote, and the commits that leave. On a first push it prints `first push:` with the upstream release commit and the number of release commits. It prints a `warning:` line for each foreign ref on the remote, and for each file in an allowlist of `.gitleaks.toml` that changed since the earlier release. | A warning does not stop the run. Examine it before the push. The dry run stops here with exit 0. |

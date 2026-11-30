@@ -31,11 +31,12 @@ These items apply to each runner:
 - The runner has Docker with BuildKit. `deploy/Dockerfile` needs BuildKit.
 - The runner has `git`, `tar`, `awk`, `sed`, `grep`, `bash` and the standard utilities listed in [EXPLAINER.md](../../EXPLAINER.md).
 - The runner reaches `registry.npmjs.org`. The tarball URL in `deploy/Dockerfile` is fixed.
-- The runner reaches Docker Hub for the base image, the scanner image and the shell check image, or `NODE_IMAGE`, `GITLEAKS_IMAGE` and `SHELLCHECK_IMAGE` name mirrors.
+- The runner reaches Docker Hub for the base image and the shell check image, or `NODE_IMAGE` and `SHELLCHECK_IMAGE` name mirrors.
 - The runner reaches `github.com`. The workflows fetch the pinned actions there, and `scripts/tenant/ci.sh upstream-ref` fetches the upstream branch when the clone does not hold the upstream release commit.
+- The runner has Betterleaks at the pin of `scripts/tenant/scan.sh` on `PATH`. If not, `scripts/tenant/ci.sh betterleaks` downloads the release archive from `github.com`, checks its pinned checksum and installs the binary for the job. It needs `curl` and `sha256sum` for that, and it knows the archives for Linux `x64` and macOS `arm64` only.
 - The workflow check and the upstream update need Node.js 24 or newer; their entrypoints refuse an older Node. The upstream update also needs npm and `ss`. See [update.md](update.md).
 - The check of the architecture page in `checks.yml` needs Python 3. It uses the standard library only.
-- The checkout directory and `$TMPDIR` have the same path for the job and for the Docker daemon. `scan.sh` mounts them. A job container without the Docker CLI, or with the checkout in a named volume, cannot run the kit scripts. On a Gitea server, use a host-mode label (`<label>:host`) of `act_runner` with Node.js 24, the Docker CLI and GNU `grep`, and a work directory bind-mounted at the same path on the runner and on the Docker daemon. Set `OK_RUNNER` to that label.
+- The checkout directory and `$TMPDIR` have the same path for the job and for the Docker daemon. `ci.sh lint` mounts the checkout. A job container without the Docker CLI, or with the checkout in a named volume, cannot run the kit scripts. On a Gitea server, use a host-mode label (`<label>:host`) of `act_runner` with Node.js 24, the Docker CLI and GNU `grep`, and a work directory bind-mounted at the same path on the runner and on the Docker daemon. Set `OK_RUNNER` to that label.
 
 If the runner is behind a TLS-inspecting proxy, these items also apply:
 
@@ -43,7 +44,7 @@ If the runner is behind a TLS-inspecting proxy, these items also apply:
 - The build trusts the CA of the proxy. This is a required step: do the section "Build behind TLS inspection" of [deployment.md](deployment.md). Node uses its own CA store, so the CA in the Docker daemon is not enough.
 - `NODE_IMAGE` is a mirror image that trusts the CA of the proxy. Pin it by digest.
 
-The runner has no host rules: the Git config key `ok.hostRules` is not set there. `scan.sh` then uses the rules of `.gitleaks.toml` only, and prints one line that says so. A scanner image override prints the selected image. A scan without a gitleaks summary fails with exit 2.
+The runner has no host rules: the Git config key `ok.hostRules` is not set there. `scan.sh` then uses the rules of `.gitleaks.toml` only, and prints one line that says so. A scan without a Betterleaks summary fails with exit 2.
 The scanner validates its configuration against an empty directory before scanning.
 A failed host-rule compilation names its ID without printing the pattern or scanner panic text.
 The promotion applies the host rules before the tag exists. See the section "Host rules" of [deployment.md](deployment.md).
@@ -69,7 +70,6 @@ Set these as repository variables.
 | `OK_SOURCE` | URL of your repository for the label `org.opencontainers.image.source`. Optional. | `https://git.example.com/team/open-knowledge` |
 | `OK_RUNNER` | Label of the runner. The default is `ubuntu-latest`. | `self-hosted-x64` |
 | `NODE_IMAGE` | A mirror of the Node base image. Optional. Behind a TLS-inspecting proxy, the image must trust the CA of the proxy. Pin it by digest. | `mirror.example.com/library/node@sha256:<digest>` |
-| `GITLEAKS_IMAGE` | A mirror of the scanner image. Pin it by digest. Optional. | `mirror.example.com/zricethezav/gitleaks@sha256:<digest>` |
 | `SHELLCHECK_IMAGE` | A mirror of the shell check image. Pin it by digest. Optional. Development repository only. | `mirror.example.com/koalaman/shellcheck@sha256:<digest>` |
 | `OK_SMOKE_PORT` | Loopback port of the smoke test. Optional. Development repository only. The upstream update uses 18080 without it. | `18090` |
 
@@ -120,9 +120,10 @@ RELEASE_TAG=portable-v0.2.0
    REGISTRY_HOST=${OK_REGISTRY%%/*}
    ```
 
-3. Scan the tree. Exit code 1 means a finding.
+3. Install Betterleaks for the job and scan the tree. Exit code 1 of the second command means a finding.
 
    ```sh
+   scripts/tenant/ci.sh betterleaks
    scripts/tenant/scan.sh
    ```
 
@@ -212,6 +213,7 @@ A deployment uses the digest, not the tag. Copy the digest into the release reco
 ```sh
 scripts/tenant/workflows.sh check
 scripts/tenant/ci.sh lint
+scripts/tenant/ci.sh betterleaks
 scripts/tenant/scan.sh
 scripts/tenant/ci.sh upstream-ref
 scripts/tenant/public-check.test.sh
@@ -225,6 +227,7 @@ scripts/tenant/build-architecture-html.test.sh
 
 - `workflows.sh check`: see "Check of the workflow files".
 - `ci.sh lint` runs `shellcheck -s sh` from a pinned image on each tracked `scripts/tenant/*.sh` and on `deploy/entrypoint.sh`. It mounts the checkout read-only and gives the container no network.
+- `ci.sh betterleaks` makes Betterleaks available to the later steps of the job. Outside a workflow, it only checks that the binary is on `PATH` at the pin, and fails when it is not.
 - `scan.sh` scans the tree for secrets. Exit code 1 means a finding.
 - `ci.sh upstream-ref` and `public-check.sh`: see "On a tag".
 - `public-check.test.sh` tests the exception list of `public-check.sh` in a temporary repository. It needs Git and no network, and it does not need the local tag of `ci.sh upstream-ref`.
@@ -322,6 +325,7 @@ Verified on a Gitea server with `local-dev` as the default branch: a push of `lo
 `.github/workflows/public-checks.yml` runs on each push and each pull request. It runs the secret scan and the public-content check:
 
 ```sh
+scripts/tenant/ci.sh betterleaks
 scripts/tenant/scan.sh
 scripts/tenant/ci.sh upstream-ref
 scripts/tenant/public-check.sh
@@ -421,5 +425,6 @@ The run checks out the tag, not the branch of the dispatch. A re-run after a com
 - The action `actions/download-artifact` at its pinned commit on a Gitea runner. `actions/checkout` and `actions/upload-artifact` at their pinned commits ran there; the server needs each action mirrored under the same owner and name when `DEFAULT_ACTIONS_URL` is `self`.
 - The rights of the token of a run on a Gitea server: the read of pull requests, the push of `sync/v<version>` and the new pull request.
 - The values `github.api_url` and `github.server_url` on a Gitea runner. `scripts/tenant/update-ci.mjs` builds the request address and the push address from them.
+- The download of `ci.sh betterleaks` on a runner.
 - The steps on a Mac.
 - Whether an image that another host builds from the same tag has the same digest. No test compared two builds. Use the digest of the record, not a digest from another build.

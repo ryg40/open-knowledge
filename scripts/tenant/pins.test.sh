@@ -33,7 +33,7 @@ expect_status() {
 }
 
 expect_status 0 "$tmp/repo/scripts/tenant/pins.sh"
-for key in 'Upstream version' 'Tarball sha512' 'Base image' 'Scanner image' 'Dockerfile frontend image' 'pnpm version'; do
+for key in 'Upstream version' 'Tarball sha512' 'Base image' 'Scanner version' 'Dockerfile frontend image' 'pnpm version'; do
   awk -F'|' -v key="$key" '
     $2 == " " key " " { $3 = " `wrong` " }
     { print }
@@ -48,7 +48,7 @@ awk '{ print; if ($0 ~ /^\| Upstream version \|/) print }' "$tmp/facts" > "$tmp/
 expect_status 1 "$tmp/repo/scripts/tenant/pins.sh"
 cp "$tmp/facts" "$tmp/repo/EXPLAINER.md"
 version=$(awk -F= '/^ARG OK_VERSION=/ { print $2; exit }' "$tmp/repo/deploy/Dockerfile")
-for literal in "upstream version $version" 'upstream version 9.9.9' 'upstream v9.9.9' 'pnpm 9.9.9' '@inkeep/open-knowledge@9.9.9' 'node:99-slim@sha256:wrong' 'docker/dockerfile:99' 'zricethezav/gitleaks:v99' 'scanner sha256:abcdef' 'sha512-wrong'; do
+for literal in "upstream version $version" 'upstream version 9.9.9' 'upstream v9.9.9' 'pnpm 9.9.9' '@inkeep/open-knowledge@9.9.9' 'node:99-slim@sha256:wrong' 'docker/dockerfile:99' 'zricethezav/gitleaks:v99' 'Betterleaks 9.9.9' 'BETTERLEAKS_VERSION=9.9.9' 'scanner sha256:abcdef' 'sha512-wrong'; do
   printf '%s\n' "$literal" > "$tmp/repo/deploy/docs/extra.md"
   expect_status 1 "$tmp/repo/scripts/tenant/pins.sh"
 done

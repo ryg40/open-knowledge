@@ -31,6 +31,8 @@ import {
   AgentWriteSuccessSchema,
   asTargetNamespace,
   type BatchEntryError,
+  BridgeInvariantViolationError,
+  BridgeMergeContentLossError,
   type ConfigDiagnosticsReport,
   changedBlockRange,
   colorFromSeed,
@@ -254,9 +256,11 @@ import {
 } from './document-durability-state.ts';
 import type { RefreshDocumentsFromDisk } from './document-refresh.ts';
 import {
+  applyExternalChange,
   buildReconcileWarning,
   type ReconcileBeforeWriteResult,
   reconcileDiskBeforeAgentWrite,
+  redactedErrorSummary,
   reviveFrozenResidentDoc,
 } from './external-change.ts';
 import { extractActorIdentity } from './extract-actor-identity.ts';
@@ -1444,6 +1448,7 @@ function applyDiskEventToLiveAllFilesIndex(
 export interface CommentDocHooks {
   changed: (docName: string) => void;
   deleted: (docName: string) => void;
+  renamed: (fromDocName: string, toDocName: string) => Promise<void>;
 }
 
 function removedDocProblem(failure: StoreFailure) {
@@ -1755,6 +1760,62 @@ export function respondPersistenceFailure(
   );
 }
 
+function isBridgeSignalError(err: unknown): boolean {
+  return (
+    err instanceof BridgeMergeContentLossError ||
+    err instanceof BridgeInvariantViolationError ||
+    (err instanceof Error && err.name === 'BridgeMergeContentLossError')
+  );
+}
+
+export function adoptMovedContentIntoResidentDoc(
+  durabilityState: DocumentDurabilityState,
+  hocuspocus: Hocuspocus,
+  docName: string,
+  content: string,
+  resolveEmbed?: (basename: string, sourcePath: string) => string | null,
+  resolveSize?: (basename: string, sourcePath: string) => number | null,
+  bridgeLossReporter?: BridgeDeriveLossReporter,
+): Document | undefined {
+  const revival = reviveFrozenResidentDoc(
+    durabilityState,
+    hocuspocus,
+    docName,
+    content,
+    resolveEmbed,
+    resolveSize,
+    bridgeLossReporter,
+  );
+  const resident = hocuspocus.documents.get(docName);
+  if (revival === 'revived') return resident;
+  if (revival === 'failed' || !resident || isPersistenceExcludedDoc(docName)) return undefined;
+  if (resident.getText('source').toString() === content) return undefined;
+  const reconcileLog = getLogger('reconcile');
+  try {
+    applyExternalChange(
+      durabilityState,
+      hocuspocus,
+      docName,
+      content,
+      resolveEmbed,
+      resolveSize,
+      bridgeLossReporter,
+    );
+  } catch (err) {
+    if (isBridgeSignalError(err)) throw err;
+    reconcileLog.error(
+      { err: redactedErrorSummary(err), docName },
+      `[reconcile] could not adopt moved content into ${docName}`,
+    );
+    return undefined;
+  }
+  reconcileLog.info(
+    { docName, replacedInMemoryContent: true },
+    `[reconcile] adopted moved content into ${docName}: its open editor now shows the moved page`,
+  );
+  return resident;
+}
+
 export function createApiExtension(options: ApiExtensionOptions): Extension & {
   nativeApi: NativeApiHandle;
   localApi: LocalApiDispatch;
@@ -2044,7 +2105,19 @@ export function createApiExtension(options: ApiExtensionOptions): Extension & {
             log.warn({ err, docName }, '[comments] cleanup after document delete failed');
           });
       },
-    };
+      renamed: async (fromDocName, toDocName) => {
+        try {
+          const count = await commentService.renameDoc(fromDocName, toDocName);
+          if (count > 0) signalChannel?.('comments');
+        } catch (err) {
+          signalChannel?.('comments');
+          log.warn(
+            { err, fromDocName, toDocName },
+            '[comments] update after document rename failed',
+          );
+        }
+      },
+    } satisfies CommentDocHooks;
   }
 
   function readPageTitleForDocName(docName: string): string {
@@ -2709,9 +2782,8 @@ export function createApiExtension(options: ApiExtensionOptions): Extension & {
     return liveContents;
   }
 
-  function reviveFrozenResident(docName: string, content: string): void {
-    const document = hocuspocus.documents.get(docName);
-    const result = reviveFrozenResidentDoc(
+  function adoptMovedContentIntoResident(docName: string, content: string): void {
+    const adopted = adoptMovedContentIntoResidentDoc(
       durabilityState,
       hocuspocus,
       docName,
@@ -2720,7 +2792,7 @@ export function createApiExtension(options: ApiExtensionOptions): Extension & {
       undefined,
       getBridgeLossReporter?.(),
     );
-    if (result === 'revived' && document) onResidentAdopted?.(document, docName);
+    if (adopted) onResidentAdopted?.(adopted, docName);
   }
 
   function syncRenamedDocsToDisk(
@@ -2743,7 +2815,7 @@ export function createApiExtension(options: ApiExtensionOptions): Extension & {
 
       if (typeof finalContent === 'string') {
         registerWrite(filePath, contentHash(finalContent));
-        reviveFrozenResident(toDocName, finalContent);
+        adoptMovedContentIntoResident(toDocName, finalContent);
       }
     }
   }
@@ -3605,11 +3677,11 @@ export function createApiExtension(options: ApiExtensionOptions): Extension & {
                 wikiContext,
               );
 
+              durabilityState.setReconciledBase(toDocName, renamedSource.markdown);
               syncRenamedDocsToDisk(
                 [{ fromDocName, toDocName }],
                 new Map([[fromDocName, renamedSource.markdown]]),
               );
-              durabilityState.setReconciledBase(toDocName, renamedSource.markdown);
 
               mutateFileIndex?.({
                 kind: 'rename',
@@ -3629,10 +3701,7 @@ export function createApiExtension(options: ApiExtensionOptions): Extension & {
               try {
                 await commentService.renameDoc(fromDocName, toDocName);
               } catch (err) {
-                log.warn(
-                  { err, fromDocName, toDocName },
-                  '[comments] cover-sheet rename failed; index updated, disk self-corrects at boot',
-                );
+                log.warn({ err, fromDocName, toDocName }, '[comments] cover-sheet rename failed');
               }
               if (renamedSource.rewrites > 0) {
                 rewrittenDocs.push({ docName: toDocName, rewrites: renamedSource.rewrites });

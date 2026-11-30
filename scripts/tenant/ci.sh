@@ -4,10 +4,13 @@ export LC_ALL=C
 container_cli=${OK_CONTAINER_CLI:-docker}
 
 default_image=koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d
+betterleaks_version=1.9.0
+betterleaks_linux_x64=f8b185a39ffcece2a1ca82bf3a4e7435cd81963ffd16b7a9128daf75f35f6de7
+betterleaks_darwin_arm64=83dd7eaab13d44a1e8e347a17064cdef153a1478db473276d41b38d55613d3f2
 upstream_url=https://github.com/inkeep/open-knowledge.git
 
 usage() {
-  echo "usage: $0 lint | deploy-changed <base> <head> | upstream-remote | upstream-ref | image" >&2
+  echo "usage: $0 lint | betterleaks | deploy-changed <base> <head> | upstream-remote | upstream-ref | image" >&2
   exit 2
 }
 
@@ -74,6 +77,32 @@ case $action in
     done
     "$container_cli" run --rm --network none --volume "$repo_root:/mnt:ro" --workdir /mnt "$image" -s sh "$@"
     echo "ci: shell check ok, $# files"
+    ;;
+  betterleaks)
+    [ "$#" -eq 0 ] || usage
+    wanted=$(awk -F= '/^BETTERLEAKS_VERSION=/ { print $2; exit }' scripts/tenant/scan.sh) || fail "cannot read scripts/tenant/scan.sh"
+    [ "$wanted" = "$betterleaks_version" ] || fail "scan.sh pins Betterleaks ${wanted:-unknown}, the checksums are of $betterleaks_version"
+    present=$(betterleaks version 2>/dev/null || true)
+    if [ "${present#v}" = "$wanted" ]; then
+      echo "ci: Betterleaks $wanted is on PATH"
+      exit 0
+    fi
+    case $(uname -s)/$(uname -m) in
+      Linux/x86_64) platform=linux_x64; sum=$betterleaks_linux_x64; verify='sha256sum -c' ;;
+      Darwin/arm64) platform=darwin_arm64; sum=$betterleaks_darwin_arm64; verify='shasum -a 256 -c' ;;
+      *) fail "no pinned Betterleaks archive for $(uname -s)/$(uname -m)" ;;
+    esac
+    [ -n "${RUNNER_TEMP:-}" ] && [ -n "${GITHUB_PATH:-}" ] || fail "RUNNER_TEMP and GITHUB_PATH are not set; run this action in a workflow"
+    archive=betterleaks_${wanted}_$platform.tar.gz
+    mkdir -p "$RUNNER_TEMP/betterleaks/bin"
+    cd "$RUNNER_TEMP/betterleaks"
+    curl -fsSLO "https://github.com/betterleaks/betterleaks/releases/download/v$wanted/$archive" || fail "cannot download $archive"
+    echo "$sum  $archive" | $verify || fail "the checksum of $archive does not match"
+    tar -xzf "$archive" -C bin betterleaks || fail "cannot unpack $archive"
+    installed=$(bin/betterleaks version) || fail "the installed Betterleaks cannot run"
+    [ "${installed#v}" = "$wanted" ] || fail "the installed Betterleaks is $installed, need $wanted"
+    echo "$RUNNER_TEMP/betterleaks/bin" >> "$GITHUB_PATH"
+    echo "ci: Betterleaks $wanted is installed"
     ;;
   deploy-changed)
     [ "$#" -eq 2 ] || usage
