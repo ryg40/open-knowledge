@@ -58,6 +58,9 @@ The scratch clone marks the selected commit with a local `<version>` tag for the
 
 The trial merges that commit into `sync/v<version>`.
 A conflict fails the merge. The command does not resolve it.
+The fork holds newer dependency versions and patches than upstream, because of security advisories.
+An upstream release that changes dependencies can therefore conflict in `pnpm-lock.yaml`, `pnpm-workspace.yaml`, `THIRD_PARTY_NOTICES.md` or a `package.json` file.
+Merge such a release by hand. Keep each version that an advisory needs and update the patches. Then run `pnpm install` and `pnpm run notices`.
 After a successful merge, it installs and checks hooks in the scratch clone only.
 It sets the version and npm tarball sha512, updates the release-facts rows, and commits the trial pins there.
 The package-manager facts row follows the merged manifest.
@@ -73,7 +76,7 @@ A failed step fails the whole run. Independent checks still run.
 | `pins-check` | Agreement between pin sources and documentation. |
 | `scan-tree` | The scratch tree and staged files, using tracked rules. |
 | `scan-range` | The commits added after the original `local-dev` tip. |
-| `public-check` | Complete fork files against the selected release. |
+| `public-check` | Fork files against the selected release, skipping unchanged upstream lines for generic rules. |
 | `port-check` | `ss -ltn` must show no listener on `SMOKE_PORT`. Without `ss` and `OK_UPDATE_SS_COMMAND`, a listen probe on `127.0.0.1:SMOKE_PORT` must succeed. The default is 18080. |
 | `build` | `build.sh -v` receives the upstream version. |
 | `smoke` | `smoke.sh` checks readiness on the checked loopback port, and that each telemetry path is off in the container. |

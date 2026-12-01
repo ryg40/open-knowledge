@@ -140,4 +140,40 @@ git -C "$repo" switch -q -c fork
 printf 'value private-beta\n' > "$repo/notes.txt"
 expect_status 1 "$check"
 expect_output 'notes.txt:1 class-3'
+repo=$tmp/upstream-lines
+check=$repo/scripts/tenant/public-check.sh
+mkdir -p "$repo/deploy" "$repo/packages/cli" "$repo/scripts/tenant"
+git -C "$repo" init -q -b main
+printf 'ARG OK_VERSION=1.2.3\n' > "$repo/deploy/Dockerfile"
+printf '{\n  "version": "1.2.3"\n}\n' > "$repo/packages/cli/package.json"
+printf 'keep private-alpha\n' > "$repo/upstream.txt"
+commit upstream
+git -C "$repo" switch -q -c fork
+git -C "$repo" config ok.hostRules none
+cp "$repo_root/scripts/tenant/public-check.sh" "$check"
+printf 'class-3\tmarker\tprivate-[a-z]+\n' > "$repo/scripts/tenant/public-check.rules"
+printf 'development/\n' > "$repo/scripts/tenant/public-check.development"
+: > "$repo/scripts/tenant/public-check.allow"
+printf 'keep private-alpha\nfork note\n' > "$repo/upstream.txt"
+expect_status 0 "$check"
+printf 'keep private-alpha\nfork private-beta\n' > "$repo/upstream.txt"
+expect_status 1 "$check"
+expect_output 'upstream.txt:2 class-3'
+refuse_output 'upstream.txt:1'
+printf 'keep private-alpha\nfork note\n' > "$repo/upstream.txt"
+cat <<'EOF' > "$repo/scripts/tenant/scan.sh"
+#!/bin/sh
+[ "${1:-}" = --validate-only ]
+EOF
+chmod +x "$repo/scripts/tenant/scan.sh"
+cat <<'EOF' > "$tmp/host-rules.toml"
+[[rules]]
+id = "host-marker"
+regex = '''private-alpha'''
+EOF
+git -C "$repo" config ok.hostRules "$tmp/host-rules.toml"
+expect_status 1 "$check"
+expect_output 'upstream.txt:1 class-1'
+git -C "$repo" config ok.hostRules '~absent-user-of-this-test/host-rules.toml'
+expect_status 2 "$check"
 echo "public-check test: ok (exact allow rows, tree, staged, unstamped release markers, fork findings)"

@@ -135,6 +135,7 @@ describe('unknown component conversion', () => {
       vi.advanceTimersToNextFrame();
     });
     const edited = manager.serialize(editor.getJSON());
+    await act(async () => {});
     act(() => vi.advanceTimersToNextFrame());
 
     expect(editor.state.doc.child(0).type.name).toBe('rawMdxFallback');
@@ -285,8 +286,13 @@ describe('component actions before the shifted position renders', () => {
     act(() => {
       editor.commands.setNodeSelection(0);
     });
-    const wrapper = document.querySelector('[data-component-name="Callout"][data-selected="true"]');
-    if (!wrapper) throw new Error('selected component wrapper not found');
+    const wrapper = await waitFor(() => {
+      const selected = document.querySelector(
+        '[data-component-name="Callout"][data-selected="true"]',
+      );
+      if (!selected) throw new Error('selected component wrapper not found');
+      return selected;
+    });
     const replacement = editor.schema
       .nodeFromJSON(manager.parse('<Callout title="Target">\nNew body.\n</Callout>\n'))
       .child(0);

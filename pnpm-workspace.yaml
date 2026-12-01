@@ -92,24 +92,46 @@ overrides:
   # that would not surface on their own.
   # ---
   '@babel/core@7': ~7.29.6
-  '@hono/node-server@1': ~1.19.15
+  '@hono/node-server@1 || 2': ~2.1.6
+  '@modelcontextprotocol/sdk@1': ~1.32.0
   '@opentelemetry/core@2': ~2.8.0
-  'brace-expansion@1': ~1.1.18
-  'brace-expansion@2': ~2.1.4
+  'baseline-browser-mapping@2': ~2.11.0
+  'basic-ftp@5': ~6.2.4
+  'body-parser@2': ~2.4.0
+  'brace-expansion@1': ~1.1.21
+  'brace-expansion@2': ~2.1.7
+  'brace-expansion@5': ~5.0.12
+  'browserslist@4': ~4.29.4
   'builder-util-runtime@9': ~9.7.0
-  'dompurify@3': ~3.4.13
+  'dompurify@3': ~3.4.17
   'esbuild@0.27': ~0.28.1
-  'fast-uri@3': ~3.1.5
-  'fast-xml-parser@5': ~5.10.1
-  'hono@4': ~4.12.34
-  'ip-address@10': ~10.3.1
-  'js-yaml@3': ~3.15.1
-  'js-yaml@4': ~4.3.1
+  '@puppeteer/browsers@2>extract-zip': npm:@electron-internal/extract-zip@1.0.10
+  'fast-copy@4': ~4.1.0
+  'fast-uri@3': ~3.1.9
+  'fast-xml-parser@5': ~5.12.0
+  'fflate@0.4': ~0.4.9
+  'follow-redirects@1': ~1.16.2
+  'happy-dom@20 || 21': ~21.0.4
+  'hono@4': ~4.13.16
+  'image-size@2': ~2.0.3
+  'ip-address@10': ~10.7.4
+  'js-yaml@3': ~3.15.2
+  'js-yaml@4': ~4.3.2
+  'katex@0.16 || 0.18': ~0.18.2
   'lodash-es@4': ~4.18.0
   'mermaid@11': ~11.16.1
+  'minimatch@9 || 10': ~11.0.1
   'nanoid@3': ~3.3.18
   'nanoid@4': ~5.1.16
   'nanoid@5': ~5.1.16
+  'postcss-selector-parser@7': ~7.1.6
+  'proxy-addr@2': ~2.0.8
+  'qs@6': ~6.16.1
+  'shell-quote@1': ~1.11.0
+  'smol-toml@1': ~1.9.0
+  'source-map-js@1': ~1.2.2
+  'systeminformation@5': ~5.33.16
+  'zod@3 || 4': ~4.6.7
   # `next` must stay on 16.3 or later, the first line on which Next type-checks
   # through the project-local `tsc` CLI instead of the JavaScript compiler API
   # that TypeScript 7 no longer ships. A 16.2.x build under TypeScript 7 does not
@@ -122,8 +144,11 @@ overrides:
   'postcss@8': ~8.5.23
   'sharp@0.34': ~0.35.0
   'tar@7': ~7.5.21
-  'undici@6': ~6.28.0
-  'undici@7': ~7.29.0
+  # One type-fest only: `mermaid` imports it undeclared, and the hoisted 0.13 copy
+  # gives the app the esnext library types. `@shadcn/registry` uses types only.
+  '@shadcn/registry>type-fest': ~0.13.1
+  'undici@6': ~6.29.1
+  'undici@7': ~7.30.1
   # `vite` is deliberately absent. 8.0.16 pulls rolldown 1.0.0-rc.15 -> 1.0.3,
   # which re-partitions chunks and moves ~253 kB gzipped into the app's main
   # entry (423.8 kB -> 676.8 kB, over the 487 kB size-limit). Its two advisories
@@ -222,54 +247,46 @@ overrides:
   '@radix-ui/react-use-size': 1.1.2
   '@radix-ui/react-visually-hidden': 1.2.3
   '@radix-ui/rect': 1.1.2
-  # Editor stack pinned to the versions the bun lockfile resolved. The app
-  # declares the TipTap suite at `^3.22.3`; a fresh pnpm resolution floats the
-  # whole suite to 3.27.3 (and its bundled ProseMirror to model 1.25.11 / view
-  # 1.42.1), and the newer `@tiptap/extension-list-keymap` join logic changes
-  # editor merge behavior (regresses list-boundary-merge and sibling suites).
-  # This toolchain cutover must be behavior-preserving, so the runtime editor
-  # graph is held at the bun baseline. Revisit as a deliberate, separately-tested
-  # upgrade — not as a side effect of the package-manager swap. The
-  # `prosemirror-*` pins below are the same decision; the keys are apart only
-  # because this block is sorted alphabetically.
-  '@tiptap/core': 3.22.3
-  '@tiptap/extension-blockquote': 3.22.3
-  '@tiptap/extension-bold': 3.22.3
-  '@tiptap/extension-bubble-menu': 3.22.3
-  '@tiptap/extension-bullet-list': 3.22.3
-  '@tiptap/extension-code': 3.22.3
-  '@tiptap/extension-code-block': 3.22.3
-  '@tiptap/extension-collaboration': 3.22.3
-  '@tiptap/extension-document': 3.22.3
-  '@tiptap/extension-drag-handle': 3.22.3
-  '@tiptap/extension-dropcursor': 3.22.3
-  '@tiptap/extension-file-handler': 3.22.3
-  '@tiptap/extension-floating-menu': 3.22.3
-  '@tiptap/extension-gapcursor': 3.22.3
-  '@tiptap/extension-hard-break': 3.22.3
-  '@tiptap/extension-heading': 3.22.3
-  '@tiptap/extension-highlight': 3.22.3
-  '@tiptap/extension-horizontal-rule': 3.22.3
-  '@tiptap/extension-image': 3.22.3
-  '@tiptap/extension-italic': 3.22.3
-  '@tiptap/extension-link': 3.22.3
-  '@tiptap/extension-list': 3.22.3
-  '@tiptap/extension-list-item': 3.22.3
-  '@tiptap/extension-list-keymap': 3.22.3
-  '@tiptap/extension-node-range': 3.22.3
-  '@tiptap/extension-ordered-list': 3.22.3
-  '@tiptap/extension-paragraph': 3.22.3
-  '@tiptap/extension-placeholder': 3.22.3
-  '@tiptap/extension-strike': 3.22.3
-  '@tiptap/extension-table': 3.22.3
-  '@tiptap/extension-text': 3.22.3
-  '@tiptap/extension-text-style': 3.22.3
-  '@tiptap/extension-underline': 3.22.3
-  '@tiptap/extensions': 3.22.3
-  '@tiptap/pm': 3.22.4
-  '@tiptap/react': 3.22.3
-  '@tiptap/starter-kit': 3.22.3
-  '@tiptap/suggestion': 3.22.3
+  # TipTap suite pinned as one set, raised for the security floors, and must move
+  # together with the `prosemirror-*` pins below.
+  '@tiptap/core': 3.30.5
+  '@tiptap/extension-blockquote': 3.30.5
+  '@tiptap/extension-bold': 3.30.5
+  '@tiptap/extension-bubble-menu': 3.30.5
+  '@tiptap/extension-bullet-list': 3.30.5
+  '@tiptap/extension-code': 3.30.5
+  '@tiptap/extension-code-block': 3.30.5
+  '@tiptap/extension-collaboration': 3.30.5
+  '@tiptap/extension-document': 3.30.5
+  '@tiptap/extension-drag-handle': 3.30.5
+  '@tiptap/extension-dropcursor': 3.30.5
+  '@tiptap/extension-file-handler': 3.30.5
+  '@tiptap/extension-floating-menu': 3.30.5
+  '@tiptap/extension-gapcursor': 3.30.5
+  '@tiptap/extension-hard-break': 3.30.5
+  '@tiptap/extension-heading': 3.30.5
+  '@tiptap/extension-highlight': 3.30.5
+  '@tiptap/extension-horizontal-rule': 3.30.5
+  '@tiptap/extension-image': 3.30.5
+  '@tiptap/extension-italic': 3.30.5
+  '@tiptap/extension-link': 3.30.5
+  '@tiptap/extension-list': 3.30.5
+  '@tiptap/extension-list-item': 3.30.5
+  '@tiptap/extension-list-keymap': 3.30.5
+  '@tiptap/extension-node-range': 3.30.5
+  '@tiptap/extension-ordered-list': 3.30.5
+  '@tiptap/extension-paragraph': 3.30.5
+  '@tiptap/extension-placeholder': 3.30.5
+  '@tiptap/extension-strike': 3.30.5
+  '@tiptap/extension-table': 3.30.5
+  '@tiptap/extension-text': 3.30.5
+  '@tiptap/extension-text-style': 3.30.5
+  '@tiptap/extension-underline': 3.30.5
+  '@tiptap/extensions': 3.30.5
+  '@tiptap/pm': 3.30.5
+  '@tiptap/react': 3.30.5
+  '@tiptap/starter-kit': 3.30.5
+  '@tiptap/suggestion': 3.30.5
   # Dedup @types/node to a single major so a frozen install resolves node's
   # ambient types consistently. Workspace packages declare @types/node at both
   # ^24.7.0 and ^25.6.0; a fresh frozen resolution otherwise lands a skew where
@@ -279,11 +296,10 @@ overrides:
   # flat dedup, red under pnpm's strict tree). Pin to the 24.x line the CLI ships.
   "@types/node": ^24.7.0
   mdast-util-mdx-jsx: 3.2.0
-  # The ProseMirror runtime the pinned TipTap suite above binds to — same
-  # decision, same bun baseline. Floating these independently reintroduces the
-  # merge-behavior regression the `@tiptap/*` pins exist to avoid.
-  prosemirror-model: 1.25.4
-  prosemirror-view: 1.41.8
+  # ProseMirror runtime pinned as one set with the TipTap suite above, raised for
+  # the security floors, and must move together.
+  prosemirror-model: 1.25.13
+  prosemirror-view: 1.42.3
   'radix-ui': 1.4.3
   # React + the lite-YouTube facade also floated past the bun baseline; the
   # newer React patch shifts effect/polling scheduling (breaking timing-sensitive
@@ -298,8 +314,9 @@ patchedDependencies:
   '@pierre/diffs@1.3.6': patches/@pierre%2Fdiffs@1.3.6.patch
   '@pierre/trees@1.0.0-beta.4': patches/@pierre%2Ftrees@1.0.0-beta.4.patch
   '@radix-ui/react-tooltip@1.2.8': patches/@radix-ui__react-tooltip@1.2.8.patch
-  '@tiptap/extension-drag-handle@3.22.3': patches/@tiptap%2Fextension-drag-handle@3.22.3.patch
-  '@tiptap/y-tiptap@3.0.3': patches/@tiptap%2Fy-tiptap@3.0.3.patch
+  '@tiptap/core@3.30.5': patches/@tiptap%2Fcore@3.30.5.patch
+  '@tiptap/extension-drag-handle@3.30.5': patches/@tiptap%2Fextension-drag-handle@3.30.5.patch
+  '@tiptap/y-tiptap@3.0.7': patches/@tiptap%2Fy-tiptap@3.0.7.patch
   '@xterm/xterm@6.0.0': patches/@xterm%2Fxterm@6.0.0.patch
   'cmdk@1.1.1': patches/cmdk@1.1.1.patch
   just-bash@2.14.5: patches/just-bash@2.14.5.patch
@@ -307,6 +324,7 @@ patchedDependencies:
   'react-resizable-panels@4.12.1': patches/react-resizable-panels@4.12.1.patch
   signal-exit@3.0.7: patches/signal-exit@3.0.7.patch
   signal-exit@4.1.0: patches/signal-exit@4.1.0.patch
+  simple-git@4.0.2: patches/simple-git@4.0.2.patch
   sirv@3.0.2: patches/sirv@3.0.2.patch
   'y-indexeddb@9.0.12': patches/y-indexeddb@9.0.12.patch
   'y-prosemirror@1.3.7': patches/y-prosemirror@1.3.7.patch

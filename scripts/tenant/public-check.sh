@@ -177,7 +177,9 @@ awk -F '\t' '
   }
 ' "$tmp/development" "$tmp/allow" > "$tmp/allow-keys" || cannot_run "invalid exact-line allow list"
 awk -F '\t' -v separator="$separator" '{ print $1 separator $2 separator "" separator $3 }' "$tmp/generic" > "$tmp/rules" || cannot_run "generic rules cannot be read"
-host_file=$(git config --type=path --get ok.hostRules || true)
+host_status=0
+host_file=$(git config --type=path --get ok.hostRules 2>/dev/null) || host_status=$?
+[ "$host_status" -le 1 ] || cannot_run "Git cannot read ok.hostRules"
 if [ -n "$host_file" ] && [ "$host_file" != none ]; then
   case $host_file in /*) ;; *) cannot_run "ok.hostRules needs an absolute ignored file" ;; esac
   [ -f "$host_file" ] && [ -r "$host_file" ] || cannot_run "ok.hostRules file cannot be read"
@@ -265,6 +267,16 @@ while IFS= read -r file; do
     [ "$(git cat-file -t "$object")" = blob ] || cannot_run "fork path is not a blob"
     git cat-file blob "$object" > "$tmp/content" || cannot_run "file blob cannot be read"
   fi
+  : > "$tmp/upstream-content"
+  if upstream_object=$(git rev-parse --verify --quiet "$upstream:$file"); then
+    upstream_type=$(git cat-file -t "$upstream_object") || cannot_run "upstream file cannot be read"
+    if [ "$upstream_type" = blob ]; then
+      git cat-file blob "$upstream_object" > "$tmp/upstream-content" || cannot_run "upstream file cannot be read"
+    fi
+  fi
+  cat "$tmp/content" "$tmp/upstream-content" > "$tmp/bytes" || cannot_run "file bytes cannot be checked"
+  tr -d '\000' < "$tmp/bytes" > "$tmp/text" || cannot_run "file bytes cannot be checked"
+  cmp -s "$tmp/bytes" "$tmp/text" || : > "$tmp/upstream-content"
   while IFS=$separator read -r class rule path regex; do
     path_status=0
     if [ -n "$path" ]; then
@@ -278,7 +290,12 @@ while IFS= read -r file; do
       match_status=0
       grep -anP -e "$regex" "$tmp/content" > "$tmp/matched-content" 2>/dev/null || match_status=$?
       [ "$match_status" -le 1 ] || cannot_run "content filter failed"
-      awk '{ n = index($0, ":"); line = substr($0, 1, n-1); if (!n || line !~ /^[0-9]+$/) exit 2; print line }' "$tmp/matched-content" > "$tmp/matches" || cannot_run "match output cannot be split"
+      case $rule in host-*) known=/dev/null ;; *) known=$tmp/upstream-content ;; esac
+      awk '
+        FILENAME == ARGV[1] { upstream[$0] = 1; next }
+        { n = index($0, ":"); line = substr($0, 1, n-1); if (!n || line !~ /^[0-9]+$/) exit 2 }
+        !(substr($0, n+1) in upstream) { print line }
+      ' "$known" "$tmp/matched-content" > "$tmp/matches" || cannot_run "match output cannot be split"
     fi
     while IFS= read -r line; do
       awk -v number="$line" 'NR == number { print; exit }' "$tmp/content" > "$tmp/line" || cannot_run "matched line cannot be read"

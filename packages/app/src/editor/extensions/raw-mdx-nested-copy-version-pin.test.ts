@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, test } from 'vitest';
 
 const VERIFIED_FLOOR = {
-  'prosemirror-view': '1.41.8',
+  'prosemirror-view': '1.42.3',
   '@codemirror/view': '6.41.0',
 } as const;
 

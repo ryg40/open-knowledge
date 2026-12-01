@@ -631,6 +631,7 @@ describe('buildCloneGitOptions', () => {
       allowUnsafeAskPass: true,
       allowUnsafeEditor: true,
       allowUnsafeConfigEnvCount: true,
+      allowUnsafeUrlRewrite: true,
     });
   });
 

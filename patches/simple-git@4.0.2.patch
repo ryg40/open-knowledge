@@ -1,0 +1,61 @@
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 55c3749..2dc45f7 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -1,5 +1,5 @@
+ export { pathspec } from '@simple-git/args-pathspec';
+ export * from './src/lib/api';
+-export { simpleGit } from './src/lib/git-factory';
++export { simpleGit, simpleGit as default } from './src/lib/git-factory';
+ export type * from './src/typings';
+ //# sourceMappingURL=index.d.ts.map
+\ No newline at end of file
+diff --git a/dist/index.mjs b/dist/index.mjs
+index f434ec5..2548d73 100644
+--- a/dist/index.mjs
++++ b/dist/index.mjs
+@@ -2550,6 +2550,27 @@ function Is(t) {
+ }
+ const Us = $("", "plugin:allowEnvironment");
+ function Fs(t, e = !1) {
++  if (t == null)
++    return {
++      type: "spawn.options",
++      action(r) {
++        return {
++          ...r,
++          env: r.env ? Object.create(Object.getPrototypeOf(r.env), {
++            ...Object.getOwnPropertyDescriptors(r.env),
++            GIT_TEST_DISALLOW_ABBREVIATED_OPTIONS: {
++              value: String(!e),
++              enumerable: !0,
++              writable: !0,
++              configurable: !0
++            }
++          }) : {
++            ...process.env,
++            GIT_TEST_DISALLOW_ABBREVIATED_OPTIONS: String(!e)
++          }
++        };
++      }
++    };
+   const n = new Set(t.map((r) => r.toLowerCase().trim()));
+   return {
+     type: "spawn.options",
+@@ -2874,7 +2895,7 @@ const wo = (t, e) => {
+       "Cannot use simple-git on a directory that does not exist"
+     );
+   return Array.isArray(r.config) && n.add(qs(r.config)), n.add(zs(r.unsafe)), n.add(Ws(r.completion)), r.abort && n.add(Is(r.abort)), r.progress && n.add(so(r.progress)), r.timeout && n.add(uo(r.timeout)), r.spawnOptions && n.add(io(r.spawnOptions)), n.add(ao()), n.add(no(r.input)), n.add(Mt(to(!0))), r.errors && n.add(Mt(r.errors)), Xs(n, r.binary, r.unsafe?.allowUnsafeCustomBinary), n.add(
+-    Fs(r.allowEnvironment ?? [], r.unsafe?.allowAbbreviatedOptions)
++    Fs(r.allowEnvironment, r.unsafe?.allowAbbreviatedOptions)
+   ), new f(r, n);
+ };
+ export {
+@@ -2889,6 +2910,7 @@ export {
+   Vt as ResetMode,
+   xe as TaskConfigurationError,
+   Sn as grepQueryBuilder,
++  wo as default,
+   ko as pathspec,
+   wo as simpleGit
+ };

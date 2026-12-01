@@ -177,8 +177,9 @@ The allowlist paths in `.gitleaks.toml` start with `^`. They match the path from
 ## Check public content
 
 Run `scripts/tenant/public-check.sh` before committing changes to the installer kit.
-The command checks complete fork files, not only changed lines.
 A fork file differs from the upstream release commit; unchanged upstream files stay outside the check.
+The command reads complete fork files. A generic rule skips a line that the upstream version of the same file already has.
+Host rules, files with NUL bytes and files that upstream does not have get no skip.
 The command reads `OK_VERSION` from `deploy/Dockerfile` and tries matching release tags, then `main`.
 Each candidate must declare that version in `packages/cli/package.json`.
 A missing upstream commit stops the check; it never treats the entire source as fork content.
@@ -186,7 +187,7 @@ A missing upstream commit stops the check; it never treats the entire source as 
 | Command | Content checked |
 |---|---|
 | `scripts/tenant/public-check.sh` | Working files, including new files that Git does not ignore |
-| `scripts/tenant/public-check.sh --staged` | Complete staged fork files; unstaged changes do not affect content, policy or the version pin |
+| `scripts/tenant/public-check.sh --staged` | Staged fork files; unstaged changes do not affect content, policy or the version pin |
 | `scripts/tenant/public-check.sh --tree <rev>` | Fork blobs and policy files from the selected Git commit |
 | `scripts/tenant/public-check.sh --development-only <rev>` | Lists development-only paths present in the complete selected release tree |
 | `scripts/tenant/public-check.sh --identities <source> <portable>` | Publication identities in both histories and their reachable release tags |
@@ -211,7 +212,7 @@ A public host outside this short list needs an exact-line exception, not a whole
 Host-specific values and patterns belong only in the ignored file named by `ok.hostRules`.
 An unset key or `none` uses generic patterns only and prints `host rules: none`.
 A configured file must pass `scan.sh --validate-only` and use the single-line forms required by promotion.
-Path-only host rules flag matching fork paths; content rules check every matching line.
+Path-only host rules flag matching fork paths; host content rules check every matching line, including unchanged upstream lines.
 Host-rule allowlists do not exempt this check. The tracked exact-line list rejects every `host-*` rule ID.
 A malformed rule, missing file or failed filter exits with 2 without printing private patterns.
 
@@ -252,9 +253,9 @@ The public line holds no commit of the fork development history, so no identity 
 ## Upstream documents that the fork corrects
 
 This table lists each upstream document that the fork changes on purpose, and the reason.
-Each file in the table is a fork file, so the public-content check reads the whole file.
-Each unchanged upstream line of such a file that matches a rule of `scripts/tenant/public-check.rules` needs an exact-line row in `scripts/tenant/public-check.allow`.
-Each upstream sync must refresh these rows: add a row for each new or changed matching line, and remove each row that the check names as stale.
+Each file in the table is a fork file, so the public-content check reads it.
+An unchanged upstream line of such a file needs no row in `scripts/tenant/public-check.allow`.
+A changed or added line that matches a generic rule needs an exact-line row.
 
 | File | Change | Reason |
 |---|---|---|
@@ -263,8 +264,8 @@ Each upstream sync must refresh these rows: add a row for each new or changed ma
 Each upstream sync must keep these corrections:
 
 1. When upstream changes the corrected line or a line next to it, the merge stops with a conflict, and `update.sh qualify` fails. Resolve the conflict by hand and keep the correction.
-2. When upstream changes only lines further away, the merge keeps the correction. `update.sh qualify` runs `scripts/tenant/public-check.sh`, so a matching line without a row fails the run.
-3. When the upstream file gets the same text as the fork file, the file is not a fork file any more. Remove its row from this table and its rows from `scripts/tenant/public-check.allow`. `scripts/tenant/public-check.sh` without an option names each of these rows as stale.
+2. When upstream changes only lines further away, the merge keeps the correction. `update.sh qualify` runs `scripts/tenant/public-check.sh`, so a matching line of the fork without a row fails the run.
+3. When the upstream file gets the same text as the fork file, the file is not a fork file any more. Remove its row from this table and any remaining row for it from `scripts/tenant/public-check.allow`. `scripts/tenant/public-check.sh` without an option names each stale row.
 
 ## Host rules
 
@@ -305,7 +306,7 @@ A non-origin push needs `ok.hostRules` set to an absolute host file or `none`.
 | The key is not set | It uses the rules of `.gitleaks.toml` only, with one notice. A CI job is in this state. The non-origin push hook and promotion refuse this state. |
 | The key is `none` | It uses tracked rules only, with one notice. Promotion refuses this value. |
 | The key names a readable, valid host file | It adds the host rules and prints their count. Unsupported forms or keys, duplicate IDs and foreign tables exit with 2. |
-| The key names an absent or unreadable file | It exits with 2 and names the path. A relative path also exits with 2. |
+| The key names an absent or unreadable file | It exits with 2 and names the path. A relative path also exits with 2. A Git error for this key, for example an unknown user in `~user/`, exits with 2 too. |
 
 The scan combines `.gitleaks.toml` and the host file in a temporary configuration file for Betterleaks.
 The first nonblank, non-comment line of the host file must be `[[rules]]`.

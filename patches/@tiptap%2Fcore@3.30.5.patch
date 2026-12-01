@@ -1,0 +1,32 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 76e34aed8..80e825232 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -4771,11 +4771,6 @@ function run$1(config) {
+ 		if (matched) return;
+ 		const match = inputRuleMatcherHandler(textBefore, rule.find);
+ 		if (!match) return;
+-		const matchedDocLength = match[0].length - text.length;
+-		if (matchedDocLength > 0) {
+-			const matchStartOffset = $from.parentOffset - matchedDocLength;
+-			if (matchStartOffset < 0 || $from.parent.textBetween(matchStartOffset, $from.parentOffset) !== match[0].slice(0, matchedDocLength)) return;
+-		}
+ 		const tr = view.state.tr;
+ 		const state = createChainableState({
+ 			state: view.state,
+diff --git a/dist/index.js b/dist/index.js
+index 8329cc761..d41a720e0 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -4759,11 +4759,6 @@ function run$1(config) {
+ 		if (matched) return;
+ 		const match = inputRuleMatcherHandler(textBefore, rule.find);
+ 		if (!match) return;
+-		const matchedDocLength = match[0].length - text.length;
+-		if (matchedDocLength > 0) {
+-			const matchStartOffset = $from.parentOffset - matchedDocLength;
+-			if (matchStartOffset < 0 || $from.parent.textBetween(matchStartOffset, $from.parentOffset) !== match[0].slice(0, matchedDocLength)) return;
+-		}
+ 		const tr = view.state.tr;
+ 		const state = createChainableState({
+ 			state: view.state,

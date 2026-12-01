@@ -361,14 +361,14 @@ export function focusInsertedComponent(
   if (hasEditableProps) {
     setPendingAutoOpen(insertPos);
     requestAnimationFrame(() => {
-      editor.commands.setNodeSelection(insertPos);
+      if (!editor.isDestroyed) editor.commands.setNodeSelection(insertPos);
     });
   } else if (descriptor.hasChildren) {
     editor.commands.setTextSelection(insertPos + 2);
   } else {
     setPendingAutoOpen(insertPos);
     requestAnimationFrame(() => {
-      editor.commands.setNodeSelection(insertPos);
+      if (!editor.isDestroyed) editor.commands.setNodeSelection(insertPos);
     });
   }
 }

@@ -861,11 +861,6 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 ````
 
-### `baseline-browser-mapping@2.10.43`
-Homepage: https://github.com/web-platform-dx/baseline-browser-mapping
-
-_(LICENSE template present but no copyright line filled in; refer to the package source for canonical attribution.)_
-
 ### `baseline-browser-mapping@2.11.32`
 Homepage: https://github.com/web-platform-dx/baseline-browser-mapping
 
@@ -906,7 +901,7 @@ Homepage: https://github.com/JackuB/diff-match-patch
 
 _(LICENSE template present but no copyright line filled in; refer to the package source for canonical attribution.)_
 
-### `dompurify@3.4.13`
+### `dompurify@3.4.18`
 Homepage: https://github.com/cure53/DOMPurify
 
 _(LICENSE template present but no copyright line filled in; refer to the package source for canonical attribution.)_
@@ -1445,7 +1440,7 @@ Copyright 2020-2024 LXGW (https://github.com/lxgw/kose-font)
 Copyright 2014 Nozomi Seto (https://ja.osdn.net/projects/setofont/)
 ```
 
-### Fonts in `katex` 0.16.47
+### Fonts in `katex` 0.18.10
 
 **KaTeX fonts** — SIL Open Font License, Version 1.1; the license text is reproduced at the end of this section.
 
@@ -5872,12 +5867,7 @@ Homepage: https://hocuspocus.dev
 
 Copyright (c) 2023, Tiptap GmbH
 
-### `@hono/node-server@2.0.12`
-Homepage: https://github.com/honojs/node-server
-
-Copyright (c) 2022 - present, Yusuke Wada and Hono contributors
-
-### `@hono/node-server@1.19.17`
+### `@hono/node-server@2.1.11`
 Homepage: https://github.com/honojs/node-server
 
 Copyright (c) 2022 - present, Yusuke Wada and Hono contributors
@@ -6112,7 +6102,7 @@ Homepage: http://messageformat.github.io/messageformat/api/parser/
 
 Copyright OpenJS Foundation and contributors, https://openjsf.org/
 
-### `@modelcontextprotocol/sdk@1.29.0`
+### `@modelcontextprotocol/sdk@1.32.2`
 Homepage: https://modelcontextprotocol.io
 
 Copyright (c) 2024 Anthropic, PBC
@@ -6127,7 +6117,7 @@ Homepage: https://github.com/Brooooooklyn/keyring-node
 
 Copyright (c) 2020 N-API for Rust
 
-### `@nodable/entities@3.0.0`
+### `@nodable/entities@3.1.0`
 Homepage: https://github.com/nodable/val-parsers
 
 _(No LICENSE file in package; SPDX identifier in `package.json` is the sole declared grant.)_
@@ -6552,6 +6542,11 @@ Homepage: https://ui.shadcn.com
 
 Copyright (c) 2023 shadcn
 
+### `@shadcn/registry@0.2.1`
+Homepage: https://ui.shadcn.com/docs/registry
+
+Copyright (c) 2023 shadcn
+
 ### `@shikijs/core@3.23.0`
 Homepage: https://github.com/shikijs/shiki#readme
 
@@ -6592,15 +6587,15 @@ Homepage: https://github.com/shikijs/vscode-textmate
 
 Copyright (c) Microsoft Corporation
 
-### `@simple-git/args-pathspec@1.0.3`
+### `@simple-git/args-pathspec@1.0.4`
 Homepage: https://github.com/steveukx/git-js
 
-_(No LICENSE file in package; SPDX identifier in `package.json` is the sole declared grant.)_
+Copyright (c) 2025 Steve King
 
-### `@simple-git/argv-parser@1.1.1`
+### `@simple-git/argv-parser@2.0.1`
 Homepage: https://github.com/steveukx/git-js
 
-_(No LICENSE file in package; SPDX identifier in `package.json` is the sole declared grant.)_
+Copyright (c) 2025 Steve King
 
 ### `@sinclair/typebox@0.27.10`
 Homepage: https://github.com/sinclairzx81/typebox-legacy
@@ -6631,42 +6626,42 @@ Homepage: https://tanstack.com/query
 
 Copyright (c) 2021-present Tanner Linsley
 
-### `@tiptap/core@3.22.3`
+### `@tiptap/core@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-blockquote@3.22.3`
+### `@tiptap/extension-blockquote@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-bold@3.22.3`
+### `@tiptap/extension-bold@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-bubble-menu@3.22.3`
+### `@tiptap/extension-bubble-menu@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-bullet-list@3.22.3`
+### `@tiptap/extension-bullet-list@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-code@3.22.3`
+### `@tiptap/extension-code@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-code-block@3.22.3`
+### `@tiptap/extension-code-block@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-collaboration@3.22.3`
+### `@tiptap/extension-collaboration@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
@@ -6676,157 +6671,157 @@ Homepage: https://tiptap.dev
 
 _(No LICENSE file in package; SPDX identifier in `package.json` is the sole declared grant.)_
 
-### `@tiptap/extension-document@3.22.3`
+### `@tiptap/extension-document@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-drag-handle@3.22.3`
+### `@tiptap/extension-drag-handle@3.30.5`
 Homepage: https://tiptap.dev/docs/editor/extensions/functionality/drag-handle
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-dropcursor@3.22.3`
+### `@tiptap/extension-dropcursor@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-file-handler@3.22.3`
+### `@tiptap/extension-file-handler@3.30.5`
 Homepage: https://tiptap.dev/docs/editor/extensions/functionality/filehandler
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-floating-menu@3.22.3`
+### `@tiptap/extension-floating-menu@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-gapcursor@3.22.3`
+### `@tiptap/extension-gapcursor@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-hard-break@3.22.3`
+### `@tiptap/extension-hard-break@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-heading@3.22.3`
+### `@tiptap/extension-heading@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-highlight@3.22.3`
+### `@tiptap/extension-highlight@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-horizontal-rule@3.22.3`
+### `@tiptap/extension-horizontal-rule@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-image@3.22.3`
+### `@tiptap/extension-image@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-italic@3.22.3`
+### `@tiptap/extension-italic@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-link@3.22.3`
+### `@tiptap/extension-link@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-list@3.22.3`
+### `@tiptap/extension-list@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-list-item@3.22.3`
+### `@tiptap/extension-list-item@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-list-keymap@3.22.3`
+### `@tiptap/extension-list-keymap@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-node-range@3.22.3`
+### `@tiptap/extension-node-range@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-ordered-list@3.22.3`
+### `@tiptap/extension-ordered-list@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-paragraph@3.22.3`
+### `@tiptap/extension-paragraph@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-placeholder@3.22.3`
+### `@tiptap/extension-placeholder@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-strike@3.22.3`
+### `@tiptap/extension-strike@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-table@3.22.3`
+### `@tiptap/extension-table@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-text@3.22.3`
+### `@tiptap/extension-text@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-text-style@3.22.3`
+### `@tiptap/extension-text-style@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extension-underline@3.22.3`
+### `@tiptap/extension-underline@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/extensions@3.22.3`
+### `@tiptap/extensions@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/pm@3.22.4`
+### `@tiptap/pm@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/react@3.22.3`
+### `@tiptap/react@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/starter-kit@3.22.3`
+### `@tiptap/starter-kit@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/suggestion@3.22.3`
+### `@tiptap/suggestion@3.30.5`
 Homepage: https://tiptap.dev
 
 Copyright (c) 2025, Tiptap GmbH
 
-### `@tiptap/y-tiptap@3.0.3`
+### `@tiptap/y-tiptap@3.0.7`
 Homepage: https://github.com/ueberdosis/y-tiptap
 
 Copyright (c) 2019 Kevin Jahns <kevin.jahns@protonmail.com>. Copyright (c) 2025 Tiptap GmbH.
@@ -7296,12 +7291,12 @@ Homepage: https://github.com/rvagg/bl
 
 Copyright (c) 2013-2019 bl contributors ----------------------------------
 
-### `body-parser@2.3.0`
+### `body-parser@2.4.0`
 Homepage: https://github.com/expressjs/body-parser
 
 Copyright (c) 2014 Jonathan Ong <me@jongleberry.com> Copyright (c) 2014-2015 Douglas Christopher Wilson <doug@somethingdoug.com>
 
-### `brace-expansion@5.0.7`
+### `brace-expansion@5.0.13`
 Homepage: https://github.com/juliangruber/brace-expansion
 
 Copyright Julian Gruber <julian@juliangruber.com>
@@ -7310,11 +7305,6 @@ Copyright Julian Gruber <julian@juliangruber.com>
 Homepage: https://github.com/micromatch/braces
 
 Copyright (c) 2014-present, Jon Schlinkert.
-
-### `browserslist@4.28.6`
-Homepage: https://github.com/browserslist/browserslist
-
-Copyright 2014 Andrey Sitnik <andrey@sitnik.es> and other contributors
 
 ### `browserslist@4.29.4`
 Homepage: https://github.com/browserslist/browserslist
@@ -7365,11 +7355,6 @@ Copyright (c) 2024 Jordan Harband
 Homepage: https://github.com/ljharb/call-bound#readme
 
 Copyright (c) 2024 Jordan Harband
-
-### `callsites@3.1.0`
-Homepage: https://github.com/sindresorhus/callsites
-
-Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
 
 ### `camelcase@6.3.0`
 Homepage: https://github.com/sindresorhus/camelcase
@@ -7471,6 +7456,11 @@ Homepage: https://github.com/pacocoursey/cmdk#readme
 
 Copyright (c) 2022 Paco Coursey
 
+### `cn@0.2.6`
+Homepage: https://github.com/shadcn-ui/cn
+
+Copyright (c) 2026 shadcn
+
 ### `code-block-writer@13.0.3`
 Homepage: https://github.com/dsherret/code-block-writer#readme
 
@@ -7511,7 +7501,7 @@ Homepage: https://github.com/tj/commander.js
 
 Copyright (c) 2011 TJ Holowaychuk <tj@vision-media.ca>
 
-### `commander@8.3.0`
+### `commander@15.1.0`
 Homepage: https://github.com/tj/commander.js
 
 Copyright (c) 2011 TJ Holowaychuk <tj@vision-media.ca>
@@ -7551,6 +7541,11 @@ Homepage: https://github.com/jshttp/content-type
 
 Copyright (c) 2015 Douglas Christopher Wilson
 
+### `content-type@2.1.0`
+Homepage: https://github.com/jshttp/content-type
+
+Copyright (c) 2015 Douglas Christopher Wilson
+
 ### `convert-source-map@2.0.0`
 Homepage: https://github.com/thlorenz/convert-source-map
 
@@ -7581,11 +7576,6 @@ Homepage: https://github.com/iVis-at-Bilkent/cose-base#readme
 
 Copyright (c) 2019 - present, iVis@Bilkent.
 
-### `cosmiconfig@9.0.2`
-Homepage: https://github.com/cosmiconfig/cosmiconfig#readme
-
-Copyright (c) 2015 David Clark
-
 ### `crelt@1.0.7`
 Homepage: https://code.haverbeke.berlin/marijn/crelt
 
@@ -7606,11 +7596,6 @@ Homepage: https://crossws.h3.dev
 
 Copyright (c) Pooya Parsa <pooya@pi0.io>
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com> Copyright (c) 2013 Arnout Kazemier and contributors Copyright (c) 2016 Luigi Pinca and contributors
-
-### `cssesc@3.0.0`
-Homepage: https://mths.be/cssesc
-
-_(No LICENSE file in package; SPDX identifier in `package.json` is the sole declared grant.)_
 
 ### `csstype@3.2.3`
 Homepage: https://github.com/frenic/csstype
@@ -7707,7 +7692,7 @@ Homepage: https://github.com/TehShrike/deepmerge
 
 Copyright (c) 2012 James Halliday, Josh Duff, and other contributors
 
-### `default-browser@5.5.0`
+### `default-browser@5.5.1`
 Homepage: https://github.com/sindresorhus/default-browser
 
 Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
@@ -7791,11 +7776,6 @@ Copyright (c) 2016-present, Jon Schlinkert.
 Homepage: https://github.com/sindresorhus/env-paths
 
 Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
-
-### `error-ex@1.3.4`
-Homepage: https://github.com/qix-/node-error-ex
-
-Copyright (c) 2015 JD Ballard
 
 ### `es-define-property@1.0.1`
 Homepage: https://github.com/ljharb/es-define-property#readme
@@ -7892,7 +7872,7 @@ Homepage: https://github.com/justmoon/node-extend
 
 Copyright (c) 2014 Stefan Thomas
 
-### `fast-copy@4.0.4`
+### `fast-copy@4.1.2`
 Homepage: https://github.com/planttheidea/fast-copy#readme
 
 Copyright (c) 2025 Tony Quetano
@@ -7933,12 +7913,12 @@ Homepage: https://github.com/43081j/fast-wrap-ansi#readme
 Copyright (c) 2025 James Garbutt
 Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
-### `fast-xml-builder@1.3.0`
+### `fast-xml-builder@1.3.2`
 Homepage: https://github.com/NaturalIntelligence/fast-xml-builder
 
 Copyright (c) 2026 Natural Intelligence
 
-### `fast-xml-parser@5.10.1`
+### `fast-xml-parser@5.12.1`
 Homepage: https://github.com/NaturalIntelligence/fast-xml-parser
 
 Copyright (c) 2017 Amit Kumar Gupta
@@ -8103,7 +8083,7 @@ Homepage: https://github.com/pshihn/hachure-fill#readme
 
 Copyright (c) 2023 Preet Shihn
 
-### `happy-dom@20.10.6`
+### `happy-dom@21.0.4`
 Homepage: https://github.com/capricorn86/happy-dom
 
 Copyright (c) 2019 David Ortner (capricorn86)
@@ -8218,7 +8198,7 @@ Homepage: https://github.com/mcollina/help-me
 
 Copyright (c) 2014-2022 Matteo Collina
 
-### `hono@4.12.34`
+### `hono@4.13.23`
 Homepage: https://hono.dev
 
 Copyright (c) 2021 - present, Yusuke Wada and Hono contributors
@@ -8263,11 +8243,6 @@ Homepage: https://immutable-js.com
 
 Copyright (c) 2014-present, Lee Byron and other contributors.
 
-### `import-fresh@3.3.1`
-Homepage: https://github.com/sindresorhus/import-fresh
-
-Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
-
 ### `import-meta-resolve@4.2.0`
 Homepage: https://github.com/wooorm/import-meta-resolve
 
@@ -8285,7 +8260,7 @@ Homepage: https://github.com/remarkablemark/inline-style-parser
 
 Copyright (c) 2012 TJ Holowaychuk <tj@vision-media.ca>
 
-### `ip-address@10.3.1`
+### `ip-address@10.7.6`
 Homepage: https://github.com/beaugunderson/ip-address
 
 Copyright (C) 2011 by Beau Gunderson
@@ -8309,11 +8284,6 @@ Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>
 Homepage: https://github.com/wooorm/is-alphanumerical
 
 Copyright (c) 2016 Titus Wormer <tituswormer@gmail.com>
-
-### `is-arrayish@0.2.1`
-Homepage: https://github.com/qix-/node-is-arrayish
-
-Copyright (c) 2015 JD Ballard
 
 ### `is-binary-path@2.1.0`
 Homepage: https://github.com/sindresorhus/is-binary-path
@@ -8420,7 +8390,7 @@ Homepage: https://github.com/sindresorhus/is-unicode-supported
 
 Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
-### `is-unsafe@2.0.0`
+### `is-unsafe@2.0.3`
 Homepage: https://github.com/NaturalIntelligence/is-unsafe
 
 Copyright (c) 2026 Natural Intelligence
@@ -8490,7 +8460,7 @@ Homepage: https://github.com/lydell/js-tokens
 
 Copyright (c) 2014, 2015, 2016, 2017, 2018 Simon Lydell
 
-### `js-yaml@4.3.1`
+### `js-yaml@4.3.2`
 Homepage: https://github.com/nodeca/js-yaml
 
 Copyright (C) 2011-2015 by Vitaly Puzrin
@@ -8499,11 +8469,6 @@ Copyright (C) 2011-2015 by Vitaly Puzrin
 Homepage: https://mths.be/jsesc
 
 _(No LICENSE file in package; SPDX identifier in `package.json` is the sole declared grant.)_
-
-### `json-parse-even-better-errors@2.3.1`
-Homepage: https://github.com/npm/json-parse-even-better-errors
-
-Copyright 2017 Kat Marchán Copyright npm, Inc.
 
 ### `json-schema-traverse@1.0.0`
 Homepage: https://github.com/epoberezkin/json-schema-traverse#readme
@@ -8535,7 +8500,7 @@ Homepage: https://github.com/vasturiano/kapsule
 
 Copyright (c) 2017 Vasco Asturiano
 
-### `katex@0.16.47`
+### `katex@0.18.10`
 Homepage: https://katex.org
 
 Copyright (c) 2013-2020 Khan Academy and other contributors
@@ -8589,11 +8554,6 @@ Copyright (c) 2019 Kevin Jahns <kevin.jahns@protonmail.com>.
 Homepage: https://github.com/antonk52/lilconfig
 
 Copyright (c) 2022 Anton Kastritskiy
-
-### `lines-and-columns@1.2.4`
-Homepage: https://github.com/eventualbuddha/lines-and-columns#readme
-
-Copyright (c) 2015 Brian Donovan
 
 ### `linkifyjs@4.3.3`
 Homepage: https://linkify.js.org
@@ -9114,11 +9074,6 @@ Copyright (c) 2012-2015, Christopher Jeffrey (https://github.com/chjj/)
 Copyright (c) 2016, Daniel Imms (http://www.growingwiththeweb.com)
 Copyright (c) 2018 - present Microsoft Corporation
 
-### `node-releases@2.0.51`
-Homepage: https://github.com/chicoxyzzy/node-releases
-
-Copyright (c) 2017 Sergey Rubanov (https://github.com/chicoxyzzy)
-
 ### `node-releases@2.0.60`
 Homepage: https://github.com/chicoxyzzy/node-releases
 
@@ -9184,7 +9139,7 @@ Homepage: https://github.com/slevithan/oniguruma-to-es
 
 Copyright (c) 2024-2026 Steven Levithan
 
-### `open@11.0.0`
+### `open@11.0.4`
 Homepage: https://github.com/sindresorhus/open
 
 Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
@@ -9234,20 +9189,10 @@ Homepage: https://www.papaparse.com/
 
 Copyright (c) 2015 Matthew Holt
 
-### `parent-module@1.0.1`
-Homepage: https://github.com/sindresorhus/parent-module
-
-Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
-
 ### `parse-entities@4.0.2`
 Homepage: https://github.com/wooorm/parse-entities
 
 Copyright (c) Titus Wormer <mailto:tituswormer@gmail.com>
-
-### `parse-json@5.2.0`
-Homepage: https://github.com/sindresorhus/parse-json
-
-Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
 ### `parse-ms@4.0.0`
 Homepage: https://github.com/sindresorhus/parse-ms
@@ -9399,12 +9344,12 @@ Homepage: https://postcss.org/
 
 Copyright 2013 Andrey Sitnik <andrey@sitnik.es>
 
-### `postcss-selector-parser@7.1.4`
+### `postcss-selector-parser@7.1.8`
 Homepage: https://github.com/postcss/postcss-selector-parser
 
 Copyright (c) Ben Briggs <beneb.info@gmail.com> (http://beneb.info)
 
-### `powershell-utils@0.1.0`
+### `powershell-utils@0.2.1`
 Homepage: https://github.com/sindresorhus/powershell-utils
 
 Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
@@ -9494,13 +9439,18 @@ Homepage: https://github.com/prosemirror/prosemirror-history
 
 Copyright (C) 2015-2017 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
 
+### `prosemirror-inputrules@1.7.0`
+Homepage: https://code.haverbeke.berlin/prosemirror/prosemirror-inputrules
+
+Copyright (C) 2015-2017 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
+
 ### `prosemirror-keymap@1.2.3`
 Homepage: https://github.com/prosemirror/prosemirror-keymap
 
 Copyright (C) 2015-2017 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
 
-### `prosemirror-model@1.25.4`
-Homepage: https://github.com/prosemirror/prosemirror-model
+### `prosemirror-model@1.25.13`
+Homepage: https://code.haverbeke.berlin/prosemirror/prosemirror-model
 
 Copyright (C) 2015-2017 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
 
@@ -9524,12 +9474,12 @@ Homepage: https://github.com/prosemirror/prosemirror-transform
 
 Copyright (C) 2015-2017 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
 
-### `prosemirror-view@1.41.8`
+### `prosemirror-view@1.42.3`
 Homepage: https://code.haverbeke.berlin/prosemirror/prosemirror-view
 
 Copyright (C) 2015-2017 by Marijn Haverbeke <marijn@haverbeke.berlin> and others
 
-### `proxy-addr@2.0.7`
+### `proxy-addr@2.0.8`
 Homepage: https://github.com/jshttp/proxy-addr
 
 Copyright (c) 2014-2016 Douglas Christopher Wilson
@@ -9785,11 +9735,6 @@ Homepage: ssh://github.com/browserify/resolve
 
 Copyright (c) 2012 James Halliday
 
-### `resolve-from@4.0.0`
-Homepage: https://github.com/sindresorhus/resolve-from
-
-Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
-
 ### `restore-cursor@5.1.0`
 Homepage: https://github.com/sindresorhus/restore-cursor
 
@@ -9883,8 +9828,8 @@ Homepage: https://github.com/expressjs/serve-static
 
 Copyright (c) 2010 Sencha Inc. Copyright (c) 2011 LearnBoost Copyright (c) 2011 TJ Holowaychuk Copyright (c) 2014-2016 Douglas Christopher Wilson
 
-### `shadcn@4.13.0`
-Homepage: https://github.com/shadcn-ui/ui
+### `shadcn@4.22.2`
+Homepage: https://ui.shadcn.com
 
 Copyright (c) 2023 shadcn
 
@@ -9898,7 +9843,7 @@ Homepage: https://github.com/sindresorhus/shebang-regex
 
 Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
 
-### `shell-quote@1.10.0`
+### `shell-quote@1.11.0`
 Homepage: https://github.com/ljharb/shell-quote
 
 Copyright (c) 2013 James Halliday (mail@substack.net)
@@ -9938,10 +9883,10 @@ Homepage: https://github.com/feross/simple-get
 
 Copyright (c) Feross Aboukhadijeh
 
-### `simple-git@3.36.0`
+### `simple-git@4.0.2`
 Homepage: https://github.com/steveukx/git-js
 
-_(No LICENSE file in package; SPDX identifier in `package.json` is the sole declared grant.)_
+Copyright (c) 2025 Steve King
 
 ### `sirv@3.0.2`
 Homepage: https://github.com/lukeed/sirv
@@ -9957,6 +9902,16 @@ Copyright (c) 2018 Terkel Gjervig Nielsen
 Homepage: https://github.com/aheckmann/sliced
 
 Copyright (c) 2012 [Aaron Heckmann](aaron.heckmann+github@gmail.com)
+
+### `smart-buffer@4.2.0`
+Homepage: https://github.com/JoshGlazebrook/smart-buffer/
+
+Copyright (c) 2013-2017 Josh Glazebrook
+
+### `socks@2.8.9`
+Homepage: https://github.com/JoshGlazebrook/socks/
+
+Copyright (c) 2013 Josh Glazebrook
 
 ### `sonic-boom@4.2.1`
 Homepage: https://github.com/pinojs/sonic-boom#readme
@@ -10050,7 +10005,7 @@ Homepage: https://github.com/sindresorhus/strip-json-comments
 
 Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (sindresorhus.com)
 
-### `strnum@2.4.2`
+### `strnum@2.5.1`
 Homepage: https://github.com/NaturalIntelligence/strnum
 
 Copyright (c) 2021 Natural Intelligence
@@ -10205,6 +10160,11 @@ Homepage: https://github.com/Wombosvideo/tw-animate-css#readme
 
 Copyright (c) 2025 Wombosvideo
 
+### `type-fest@0.13.1`
+Homepage: https://github.com/sindresorhus/type-fest
+
+Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https:/sindresorhus.com)
+
 ### `type-is@2.1.0`
 Homepage: https://github.com/jshttp/type-is
 
@@ -10215,7 +10175,7 @@ Homepage: https://github.com/sindresorhus/uint8array-extras
 
 Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
-### `undici@7.29.0`
+### `undici@7.30.2`
 Homepage: https://undici.nodejs.org
 
 Copyright (c) Matteo Collina and Undici contributors
@@ -10289,11 +10249,6 @@ Copyright (c) 2017, Ryan Zimmerman <opensrc@ryanzim.com>
 Homepage: https://github.com/stream-utils/unpipe
 
 Copyright (c) 2015 Douglas Christopher Wilson <doug@somethingdoug.com>
-
-### `update-browserslist-db@1.2.3`
-Homepage: https://github.com/browserslist/update-db
-
-Copyright 2022 Andrey Sitnik <andrey@sitnik.ru> and other contributors
 
 ### `update-browserslist-db@1.3.4`
 Homepage: https://github.com/browserslist/update-db
@@ -10405,7 +10360,7 @@ Homepage: https://github.com/websockets/ws
 
 Copyright (c) 2011 Einar Otto Stangvik <einaros@gmail.com> Copyright (c) 2013 Arnout Kazemier and contributors Copyright (c) 2016 Luigi Pinca and contributors
 
-### `wsl-utils@0.3.1`
+### `wsl-utils@1.0.1`
 Homepage: https://github.com/sindresorhus/wsl-utils
 
 Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
@@ -10461,11 +10416,6 @@ Homepage: https://github.com/sindresorhus/yoctocolors
 Copyright (c) Sindre Sorhus <sindresorhus@gmail.com> (https://sindresorhus.com)
 
 ### `zod@4.6.7`
-Homepage: https://zod.dev
-
-Copyright (c) 2025 Colin McDonnell
-
-### `zod@3.25.76`
 Homepage: https://zod.dev
 
 Copyright (c) 2025 Colin McDonnell
@@ -10683,11 +10633,6 @@ Copyright 2010-2021 Mike Bostock
 Homepage: https://github.com/mapbox/delaunator
 
 Copyright (c) 2026, Mapbox
-
-### `electron-to-chromium@1.5.389`
-Homepage: https://github.com/Kilian/electron-to-chromium
-
-Copyright 2018 Kilian Valkhof
 
 ### `electron-to-chromium@1.5.464`
 Homepage: https://github.com/Kilian/electron-to-chromium
@@ -10971,7 +10916,7 @@ Homepage: https://github.com/kpdecker/jsdiff
 
 Copyright (c) 2009-2015, Kevin Decker <kpdecker@gmail.com>
 
-### `fast-uri@3.1.5`
+### `fast-uri@3.1.9`
 Homepage: https://github.com/fastify/fast-uri
 
 Copyright (c) 2011-2021, Gary Court until https://github.com/garycourt/uri-js/commit/a1acf730b4bba3f1097c9f52e7d9d3aba8cdcaae Copyright (c) 2021-present The Fastify team <https://github.com/fastify/fastify#team>
@@ -10996,7 +10941,7 @@ Homepage: https://protobufjs.github.io/protobuf.js/
 
 Copyright (c) 2016, Daniel Wirtz  All rights reserved.
 
-### `qs@6.15.3`
+### `qs@6.16.2`
 Homepage: https://github.com/ljharb/qs
 
 Copyright (c) 2014, Nathan LaFreniere and other [contributors](https://github.com/ljharb/qs/graphs/contributors)
@@ -11016,7 +10961,7 @@ Homepage: https://github.com/fastify/secure-json-parse#readme
 
 Copyright (c) 2019, Sideway Inc, and project contributors Copyright (c) 2019-present The Fastify team
 
-### `smol-toml@1.7.0`
+### `smol-toml@1.9.1`
 Homepage: https://github.com/squirrelchat/smol-toml
 
 Copyright (c) Squirrel Chat et al., All rights reserved.
@@ -11026,7 +10971,7 @@ Homepage: https://github.com/mozilla/source-map
 
 Copyright (c) 2009-2011, Mozilla Foundation and contributors
 
-### `source-map-js@1.2.1`
+### `source-map-js@1.2.4`
 Homepage: https://github.com/7rulnik/source-map-js
 
 Copyright (c) 2009-2011, Mozilla Foundation and contributors
@@ -11120,8 +11065,9 @@ Copyright (c) 2015, Yeoman team
 The following packages are under licenses that do not require attribution (BlueOak-1.0.0, 0BSD, WTFPL, Unlicense, CC0-1.0). Listed for completeness and traceability.
 
 - `@excalidraw/fractional-indexing@0.18.0-abeeaeb` — CC0-1.0
+- `@isaacs/nonrecursive-glob-match@1.1.0` — BlueOak-1.0.0
 - `isexe@3.1.5` — BlueOak-1.0.0
-- `minimatch@10.2.5` — BlueOak-1.0.0
+- `minimatch@11.0.9` — BlueOak-1.0.0
 - `robust-predicates@3.0.3` — Unlicense
 - `sax@1.6.0` — BlueOak-1.0.0
 - `tslib@2.8.1` — 0BSD
@@ -11131,11 +11077,6 @@ The following packages are under licenses that do not require attribution (BlueO
 ## Creative Commons Attribution 4.0 International (CC-BY-4.0)
 
 The data files below are licensed under CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/legalcode). Each entry preserves its copyright and license URI per §3(a)(1). Note: CC-BY-4.0 §5 disclaims warranties; the licensor offers the work as-is.
-
-### `caniuse-lite@1.0.30001805`
-Homepage: https://github.com/browserslist/caniuse-lite
-
-_(LICENSE file present but no auto-extractable copyright line; refer to the package source for canonical attribution.)_
 
 ### `caniuse-lite@1.0.30001819`
 Homepage: https://github.com/browserslist/caniuse-lite
@@ -11183,8 +11124,9 @@ The following packages are patched in this repository via pnpm's `patchedDepende
 | `@pierre/diffs@1.3.6` | `patches/@pierre%2Fdiffs@1.3.6.patch` |
 | `@pierre/trees@1.0.0-beta.4` | `patches/@pierre%2Ftrees@1.0.0-beta.4.patch` |
 | `@radix-ui/react-tooltip@1.2.8` | `patches/@radix-ui__react-tooltip@1.2.8.patch` |
-| `@tiptap/extension-drag-handle@3.22.3` | `patches/@tiptap%2Fextension-drag-handle@3.22.3.patch` |
-| `@tiptap/y-tiptap@3.0.3` | `patches/@tiptap%2Fy-tiptap@3.0.3.patch` |
+| `@tiptap/core@3.30.5` | `patches/@tiptap%2Fcore@3.30.5.patch` |
+| `@tiptap/extension-drag-handle@3.30.5` | `patches/@tiptap%2Fextension-drag-handle@3.30.5.patch` |
+| `@tiptap/y-tiptap@3.0.7` | `patches/@tiptap%2Fy-tiptap@3.0.7.patch` |
 | `@xterm/xterm@6.0.0` | `patches/@xterm%2Fxterm@6.0.0.patch` |
 | `cmdk@1.1.1` | `patches/cmdk@1.1.1.patch` |
 | `just-bash@2.14.5` | `patches/just-bash@2.14.5.patch` |
@@ -11192,6 +11134,7 @@ The following packages are patched in this repository via pnpm's `patchedDepende
 | `react-resizable-panels@4.12.1` | `patches/react-resizable-panels@4.12.1.patch` |
 | `signal-exit@3.0.7` | `patches/signal-exit@3.0.7.patch` |
 | `signal-exit@4.1.0` | `patches/signal-exit@4.1.0.patch` |
+| `simple-git@4.0.2` | `patches/simple-git@4.0.2.patch` |
 | `sirv@3.0.2` | `patches/sirv@3.0.2.patch` |
 | `y-indexeddb@9.0.12` | `patches/y-indexeddb@9.0.12.patch` |
 | `y-prosemirror@1.3.7` | `patches/y-prosemirror@1.3.7.patch` |

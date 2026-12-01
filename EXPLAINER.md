@@ -8,7 +8,7 @@ tags:
   - portable-release
 generated:
   by: process:claude-code
-  at: 2026-11-30T19:17:25Z
+  at: 2026-12-01T02:34:45Z
 ---
 
 # OpenKnowledge portable release: install explainer
@@ -117,8 +117,8 @@ Port, user ID and project name examples repeat values from the table. Review the
 
 | Fact | Value | Source |
 |---|---|---|
-| Portable release tag | `portable-v0.3.8` | Target release for this file. The release repository holds this tag. `git ls-remote --tags https://github.com/<organization>/<repository>.git 'portable-v*'` lists the tags of the release repository, with or without a clone. Without a network path, `git ls-remote --tags <bundle> 'portable-v*'` lists the tags of the bundle file. |
-| Portable version | `0.3.8` | The release tag without `portable-v` |
+| Portable release tag | `portable-v0.3.9` | Target release for this file. The release repository holds this tag. `git ls-remote --tags https://github.com/<organization>/<repository>.git 'portable-v*'` lists the tags of the release repository, with or without a clone. Without a network path, `git ls-remote --tags <bundle> 'portable-v*'` lists the tags of the bundle file. |
+| Portable version | `0.3.9` | The release tag without `portable-v` |
 | Upstream version | `0.89.19` | `ARG OK_VERSION` in `deploy/Dockerfile` |
 | Image tag | `open-knowledge:<upstream version>-p<portable version>` | The "Release identity" format in `deploy/docs/deployment.md`, with this release's versions |
 | Base image | `node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54` | `ARG NODE_IMAGE` in `deploy/Dockerfile` |
@@ -176,7 +176,7 @@ These commands give you a running container with the fewest steps. They skip ste
 1. Get the source and build the image.
 
    ```sh
-   RELEASE_TAG=portable-v0.3.8
+   RELEASE_TAG=portable-v0.3.9
    git clone --branch "$RELEASE_TAG" https://github.com/<organization>/<repository>.git open-knowledge
    cd open-knowledge
    UPSTREAM_VERSION=$(awk -F= '/^ARG OK_VERSION=/ { print $2; exit }' deploy/Dockerfile)
@@ -323,7 +323,7 @@ This step changes nothing on the machine.
 Clone the release repository at the release tag. The tag gives you one fixed commit of the branch `portable`.
 
 ```sh
-RELEASE_TAG=portable-v0.3.8
+RELEASE_TAG=portable-v0.3.9
 git clone --branch "$RELEASE_TAG" https://github.com/<organization>/<repository>.git open-knowledge
 cd open-knowledge
 git describe --tags
@@ -671,6 +671,7 @@ scripts/tenant/public-check.sh --staged
 
 The first command checks complete working files, including new files that Git does not ignore.
 The second checks complete staged fork files and reads staged policy and version files.
+Both skip a generic-rule match on a line that the upstream version of the same file already has.
 It respects a temporary `GIT_INDEX_FILE`, so a partial commit checks its own content.
 The installed `pre-commit` hook runs the second command before the secret scan.
 Reinstall generated hooks only in a clone where you approve that change.

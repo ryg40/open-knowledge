@@ -4,7 +4,7 @@
  * one-transaction insertion pin (precedent #58).
  */
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { act, createRef } from 'react';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
@@ -334,9 +334,11 @@ describe('picker lifecycle', () => {
     const menu = screen.getByTestId('composer-slash-menu');
     expect(menu.textContent).toContain('/review');
     expect(menu.textContent).toContain('/create_plan');
-    expect(
-      screen.getByTestId('composer-slash-option-create_plan').getAttribute('aria-selected'),
-    ).toBe('true');
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('composer-slash-option-create_plan').getAttribute('aria-selected'),
+      ).toBe('true');
+    });
   });
 
   test('Enter while the picker is open never submits the prompt', async () => {

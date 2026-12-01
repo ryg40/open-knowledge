@@ -6,7 +6,7 @@
 
 import { Extension } from '@tiptap/core';
 import { joinTextblockBackward, joinTextblockForward } from '@tiptap/pm/commands';
-import type { Node as PmNode, ResolvedPos } from '@tiptap/pm/model';
+import type { ResolvedPos } from '@tiptap/pm/model';
 import { type EditorState, TextSelection } from '@tiptap/pm/state';
 
 function listItemDepth($pos: ResolvedPos): number | null {
@@ -16,31 +16,18 @@ function listItemDepth($pos: ResolvedPos): number | null {
   return null;
 }
 
-function itemContainsSublist(item: PmNode): boolean {
-  let found = false;
-  item.descendants((child) => {
-    if (found) return false;
-    if (child.type.name === 'list') found = true;
-    return !found;
-  });
-  return found;
-}
-
 function cursorOf(state: EditorState): ResolvedPos | null {
   const { selection } = state;
   return selection instanceof TextSelection ? selection.$cursor : null;
 }
 
-function isNestedBoundaryBackspace(state: EditorState): boolean {
+function isSiblingBoundaryBackspace(state: EditorState): boolean {
   const $cursor = cursorOf(state);
   if ($cursor?.parentOffset !== 0) return false;
   const li = listItemDepth($cursor);
   if (li === null) return false;
   if ($cursor.depth !== li + 1 || $cursor.index(li) !== 0) return false;
-  const itemIndex = $cursor.index(li - 1);
-  if (itemIndex === 0) return false;
-  const prevItem = $cursor.node(li - 1).child(itemIndex - 1);
-  return itemContainsSublist(prevItem);
+  return $cursor.index(li - 1) > 0;
 }
 
 function nextListItemDepthAfter($cursor: ResolvedPos, li: number): number | null {
@@ -78,7 +65,7 @@ export const ListBoundaryMerge = Extension.create({
   addKeyboardShortcuts() {
     const backspace = () => {
       const { editor } = this;
-      if (!isNestedBoundaryBackspace(editor.state)) return false;
+      if (!isSiblingBoundaryBackspace(editor.state)) return false;
       if (editor.commands.undoInputRule()) return true;
       const { state, view } = editor;
       return joinTextblockBackward(state, view.dispatch, view);

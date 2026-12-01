@@ -117,7 +117,7 @@
     {"id": "explainer", "label": "EXPLAINER.md", "group": "data", "kind": "core", "status": "built", "views": ["repository", "install"],
      "summary": "The install walk-through for a developer. Its table of release facts holds each pin value one time. Each part names the files that a command changes."},
     {"id": "public-check", "label": "public-check.sh", "group": "check", "kind": "core", "status": "built", "views": ["repository", "ci", "install"],
-     "summary": "It checks complete fork files for private content in four classes: account paths and hosts, numbered references, dates and session words, and product names. It also checks the identities of the public line. A finding prints only the file, the line and the class."},
+     "summary": "It checks fork files for private content in four classes: account paths and hosts, numbered references, dates and session words, and product names. Generic rules skip unchanged upstream lines of the same path; host rules check every line. It also checks the identities of the public line. A finding prints only the file, the line and the class."},
     {"id": "pc-rules", "label": "public-check.rules", "group": "data", "kind": "core", "status": "built", "views": ["repository"],
      "summary": "The generic patterns of the public-content check. Each line has a class, a rule ID and a PCRE pattern. Host values never go in this file."},
     {"id": "pc-allow", "label": "public-check.allow", "group": "data", "kind": "core", "status": "built", "views": ["repository"],

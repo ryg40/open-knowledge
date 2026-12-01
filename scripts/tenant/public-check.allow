@@ -1,6 +1,3 @@
-.gitignore	setup-product	15b2d135a4f1b3498e29653228b2373cbe08c4a0	Upstream runtime feature, editor exclusion or egress restriction; not a setup choice.
-.gitignore	setup-product	4c5f2067e39fc25d9553143dacc5f4c1aacac23c	Upstream runtime feature, editor exclusion or egress restriction; not a setup choice.
-.gitignore	setup-product	28531ab9a0773e2f39c34d3275c84bf6beb55431	Upstream runtime feature, editor exclusion or egress restriction; not a setup choice.
 .gitleaks.toml	url-host	2e9eb10c83eb8c184c12d865ca2db549c36c28fa	Generic URL recognizer; literal pattern text, not a destination host.
 .gitleaks.toml	session-wording	5f74db734689b5e246d25122914cb73db57ae6ec	Public product terminology, runtime reload mode or generic detector; not a session record.
 .gitleaks.toml	url-host	aa0ef91236a9e0af2e41d6d90b4e49c131b2e8d0	Public article link in the header of the gitleaks rule file; not a private host.
@@ -172,38 +169,21 @@ scripts/tenant/telemetry.baseline	setup-product	e6879dae5a35eb8e494d4a514dc66b62
 scripts/tenant/telemetry.baseline	setup-product	34f9c3a691d56b89a5d0298ceeae43a811198609	Reviewed upstream source host count; the telemetry check records it without enabling that provider.
 scripts/tenant/telemetry.baseline	setup-product	f16d22fdc683927596a3604fae3ccd4fff124b99	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
 scripts/tenant/telemetry.baseline	setup-product	f5b39e5fed832fee1e47b52360bc37b0aa104311	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
-packages/app/src/editor/source-polish/view-plugin.test.ts	setup-product	11824a7d022d3bb68ca43b8046f1d2ffb710b89a	Upstream test code; a CodeMirror range iterator variable, not a product choice.
-packages/app/src/editor/source-polish/view-plugin.test.ts	setup-product	1268083f505cc2604753a78401fe1fdfb6b08ed5	Upstream test code; a CodeMirror range iterator variable, not a product choice.
-packages/app/src/editor/source-polish/view-plugin.test.ts	setup-product	1879978e471a87a9ce4a0e3b5f31a9e26029649f	Upstream test code; a CodeMirror range iterator variable, not a product choice.
-packages/app/src/editor/source-polish/view-plugin.test.ts	setup-product	4b0edb91b014f7ccc6a6757688b5158831e604f6	Upstream test code; a CodeMirror range iterator variable, not a product choice.
-packages/app/src/editor/source-polish/view-plugin.test.ts	setup-product	828b564e5862a185b9b85f673ec22fd89b668b67	Upstream test code; a CodeMirror range iterator variable, not a product choice.
-packages/app/src/editor/source-polish/view-plugin.test.ts	setup-product	e6d87c1ef9b0ea7af5c2eb88882804b50e8ab07f	Upstream test code; a CodeMirror range iterator variable, not a product choice.
-packages/app/src/editor/source-polish/view-plugin.test.ts	setup-product	f350724fa34d2f25dae8776f7ad54a09ef4ed210	Upstream test code; a CodeMirror range iterator variable, not a product choice.
-packages/cli/src/commands/sync.ts	url-host	36ceb31471dd1442f89d128a88b79b7d061095e3	Upstream CLI message template at 0.89.1; the host is a variable, not a destination host.
-packages/cli/src/commands/sync.ts	session-wording	d1130c2aec2e2fc8bdf1a80f757800b8bd807960	Upstream CLI status wording; not a session record.
-packages/core/src/config/write-config-patch.test.ts	account-path	2cd4a219a9eb584b7893529a59fbec1f5ef19f2e	Upstream test fixture; a placeholder home directory, not an account path.
-packages/core/src/config/write-config-patch.test.ts	account-path	2e13989d3fa31ce2fbbc348f30206468bfbde853	Upstream test fixture; a placeholder home directory, not an account path.
-packages/core/src/config/write-config-patch.test.ts	account-path	c23385c6524a223ca6faa1c45f950fe0ee308adf	Upstream test fixture; a placeholder home directory, not an account path.
-packages/desktop/src/main/main-thread-watchdog.test.ts	session-wording	040b64bc05b69a3b9843b09648539ef293d5bd78	Upstream test wording about a background thread of the watchdog; not a session record.
-packages/desktop/src/main/main-thread-watchdog.test.ts	session-wording	54f0028d5fd8c05de78cc2ca6ac5d80d217cab61	Upstream test wording about a background thread of the watchdog; not a session record.
-packages/desktop/src/main/main-thread-watchdog.test.ts	session-wording	caca8b25b65e057754088a6c64d73bda6bef55c3	Upstream test wording about a background thread of the watchdog; not a session record.
-packages/desktop/src/main/main-thread-watchdog.test.ts	session-wording	ccfbe253f8c79d0ff86b0a19078e4589d0e6f4fe	Upstream test wording about a background thread of the watchdog; not a session record.
-packages/desktop/src/main/main-thread-watchdog.test.ts	session-wording	d225dce52953f0fca08e6ca9f3d1b8f64a73bf2b	Upstream test wording about a background thread of the watchdog; not a session record.
-packages/desktop/src/main/main-thread-watchdog.test.ts	session-wording	e3c8e862da90791e63ab5ff43ac0016e4c8d5ef1	Upstream test wording about a background thread of the watchdog; not a session record.
-README.md	url-host	4a966d7f1da96dc91dcdf991228426c312491ced	Upstream README link to a public project or community page; not a private host.
-README.md	setup-product	a40762c4b9015b9c0a59bab8b86d445f87acd70a	Upstream README list of supported editors and harnesses; not a setup choice.
-README.md	url-host	57b812f473d153e7a7851f986379d3e538d00a28	Upstream README link to a public project or community page; not a private host.
-README.md	url-host	9d815ddfb639fd59829edf668758d66a147f63a0	Upstream README link to a public project or community page; not a private host.
-README.md	url-host	907782eaea7aa3f14d0d5a0b66209b3e08cd1a0b	Upstream README link to a public project or community page; not a private host.
-README.md	url-host	553df77394e62659353831bb1f0cae4305593193	Upstream README link to a public project or community page; not a private host.
-README.md	url-host	51498c31aeb4568c7626be10634cfe811537510a	Upstream README link to a public project or community page; not a private host.
-README.md	session-wording	9febfbb94c4f4dce6031ebd6d8e1ad886b3014b8	Upstream README product description; not a session record.
-README.md	session-wording	115e33dc3c9aa34b29a943d1d60ad6f47fcc3c88	Upstream README product description; not a session record.
-README.md	setup-product	115e33dc3c9aa34b29a943d1d60ad6f47fcc3c88	Upstream README list of supported editors and harnesses; not a setup choice.
-README.md	url-host	ac8136c1511480fb49567fcb1c57b4fb0d3193b3	Upstream README link to a public project or community page; not a private host.
-README.md	url-host	cc887a267e72e36e5c71905540d8204c9cf5a52f	Upstream README link to a public project or community page; not a private host.
-README.md	setup-product	973964252c0524cd9fda348989c8e4c03d66e70c	Upstream README list of supported editors and harnesses; not a setup choice.
-README.md	session-wording	4766e820a747407558918ac119f102bb6730b608	Upstream README product description; not a session record.
-README.md	url-host	bfa6a30e29161fe736712e212113ab8329236e1a	Upstream README link to a public project or community page; not a private host.
-README.md	url-host	9fd4d43cc1aa25ae639c7b77556242938a71b50f	Upstream README link to a public project or community page; not a private host.
-README.md	url-host	0e5d2104153d30a82af738bfa3eccf6155d87adb	Upstream README link to a public project or community page; not a private host.
+THIRD_PARTY_NOTICES.md	email	042e715da614edf2900d5721ecd0250134f94886	Package name and version of a patch in the generated notices; not an email address.
+THIRD_PARTY_NOTICES.md	email	7afb241c8543e561723d893800db1a63f4751e64	Package name and version of a patch in the generated notices; not an email address.
+THIRD_PARTY_NOTICES.md	email	9c8aa418033e409d18cb31b94c6d2446f6ffd352	Package name and version of a patch in the generated notices; not an email address.
+THIRD_PARTY_NOTICES.md	email	a946385c137f7a99eaf61dd492528325b3f83804	Copyright line of a third-party license in the generated notices; not a deployment account.
+THIRD_PARTY_NOTICES.md	email	c2d51f83d12c22e75d31513ba103881364d19876	Package name and version of a patch in the generated notices; not an email address.
+THIRD_PARTY_NOTICES.md	url-host	49e5173bf8996407784b64f4284aed85fe62d638	Public homepage of a third-party package in the generated notices; not a private host.
+THIRD_PARTY_NOTICES.md	url-host	4c096ebc69db9ab07f6754686455ddd49fdb00c3	Public homepage of a third-party package in the generated notices; not a private host.
+THIRD_PARTY_NOTICES.md	url-host	e587505969360f56abe01651d3b6550d7ffd50ed	Public homepage of a third-party package in the generated notices; not a private host.
+packages/core/src/extensions/list-boundary-merge.ts	setup-product	f7b31900ea23863bb1cf3238580cb4e03ea50ba4	List item depth arithmetic of the editor; not a setup choice.
+packages/core/src/y-prosemirror-patch.test.ts	email	88e4f51ae0a80cfbf22f9b906afda5830dc9ed1d	Package name and version of a patch file; not an email address.
+patches/@tiptap%2Fy-tiptap@3.0.7.patch	session-wording	5cae978d1a2a61986194d71d34261006cb54deae	Comment of the carried upstream patch; not a session record.
+pnpm-lock.yaml	setup-product	e07520dd017492493d4894c509823e8c6ff3e34d	Generated package key with a patch hash; not a setup choice.
+pnpm-lock.yaml	url-host	3be8fbde3e0e3ad4cf6ca22bf3e2932e3ed4ff94	Deprecation notice of a registry package; not a private host.
+pnpm-workspace.yaml	email	7db0f0c26de29aa0e7e054114e8a4a4f75e1127f	Package name and version of a patch file; not an email address.
+pnpm-workspace.yaml	email	8260691bbd31036eff0bda62b2f27c5470ef3165	Package name and version of a patch file; not an email address.
+pnpm-workspace.yaml	email	d6f19a6d3a673c7b6bf5cfa794aa1b2e97c7e09f	Package name and version of a patch file; not an email address.
+pnpm-workspace.yaml	email	f8805e051ff46e89c6c49751b7761c159dfe1ee9	Package name and version of a patch file; not an email address.
+scripts/tenant/public-check.allow	email	f391eba544b700b077e9dd78a6db009f14633957	Path of a patch file with a package version; not an email address.

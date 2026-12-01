@@ -139,6 +139,7 @@ export function buildCloneGitOptions(cwd: string, gitConfig: string[]): Partial<
       allowUnsafeAskPass: true,
       allowUnsafeEditor: true,
       allowUnsafeConfigEnvCount: true,
+      allowUnsafeUrlRewrite: true,
     },
   };
 }

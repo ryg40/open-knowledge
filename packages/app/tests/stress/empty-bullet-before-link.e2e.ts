@@ -15,6 +15,7 @@ const MINIMAL_SOURCE =
 const EDITOR = '.ProseMirror:not(.composer-prosemirror):visible';
 
 interface ResidualFallbackCounters {
+  serverObserverFiresA: number;
   observerAResidualMergeSpliceLanded: number;
   observerAResidualMergeSpliceBlockedLossy: number;
   observerAResidualMergeSpliceUnavailable: Record<string, number>;
@@ -58,6 +59,20 @@ test('deleting an empty item before a link survives peer sync, persistence, and 
     await Promise.all([waitForActiveProviderSynced(first), waitForActiveProviderSynced(second)]);
     await expect(first.locator(`${EDITOR} li`)).toHaveCount(4);
     await expect(second.locator(`${EDITOR} li`)).toHaveCount(4);
+    const { serverObserverFiresA } = await readFallbackCounters(workerServer.baseURL);
+    await first.evaluate(() => {
+      const view = window.__activeEditor?.view;
+      if (!view) throw new Error('no active editor');
+      view.state.doc.descendants((node, pos) => {
+        const link = node.marks.find((mark) => mark.type.name === 'link');
+        if (!link) return;
+        const restyled = link.type.create({ ...link.attrs, class: 'restyled' });
+        view.dispatch(view.state.tr.addMark(pos, pos + node.nodeSize, restyled));
+      });
+    });
+    await expect
+      .poll(async () => (await readFallbackCounters(workerServer.baseURL)).serverObserverFiresA)
+      .toBeGreaterThan(serverObserverFiresA);
     const before = await readFallbackCounters(workerServer.baseURL);
 
     await first.locator(`${EDITOR} li p`).first().click();

@@ -91,7 +91,12 @@ EOF_TEMPLATE
 }
 
 load_rules() {
-  host_rules=$(git config --type=path --get ok.hostRules || true)
+  host_status=0
+  host_rules=$(git config --type=path --get ok.hostRules 2>/dev/null) || host_status=$?
+  if [ "$host_status" -gt 1 ]; then
+    echo "scan: host rules missing: Git cannot read ok.hostRules" >&2
+    exit 2
+  fi
   if [ -z "$host_rules" ]; then
     echo "scan: no host rules, because the Git config key ok.hostRules is not set; the scan uses the rules of .gitleaks.toml only"
     return 0
