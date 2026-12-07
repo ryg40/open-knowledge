@@ -8,7 +8,7 @@ tags:
   - portable-release
 generated:
   by: process:claude-code
-  at: 2026-12-01T02:34:45Z
+  at: 2026-12-07T22:11:21Z
 ---
 
 # OpenKnowledge portable release: install explainer
@@ -117,9 +117,9 @@ Port, user ID and project name examples repeat values from the table. Review the
 
 | Fact | Value | Source |
 |---|---|---|
-| Portable release tag | `portable-v0.3.9` | Target release for this file. The release repository holds this tag. `git ls-remote --tags https://github.com/<organization>/<repository>.git 'portable-v*'` lists the tags of the release repository, with or without a clone. Without a network path, `git ls-remote --tags <bundle> 'portable-v*'` lists the tags of the bundle file. |
-| Portable version | `0.3.9` | The release tag without `portable-v` |
-| Upstream version | `0.89.19` | `ARG OK_VERSION` in `deploy/Dockerfile` |
+| Portable release tag | `portable-v0.3.10` | Target release for this file. The release repository holds this tag. `git ls-remote --tags https://github.com/<organization>/<repository>.git 'portable-v*'` lists the tags of the release repository, with or without a clone. Without a network path, `git ls-remote --tags <bundle> 'portable-v*'` lists the tags of the bundle file. |
+| Portable version | `0.3.10` | The release tag without `portable-v` |
+| Upstream version | `0.89.21` | `ARG OK_VERSION` in `deploy/Dockerfile` |
 | Image tag | `open-knowledge:<upstream version>-p<portable version>` | The "Release identity" format in `deploy/docs/deployment.md`, with this release's versions |
 | Base image | `node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54` | `ARG NODE_IMAGE` in `deploy/Dockerfile` |
 | Node.js in the base image | `v24.22.3` | `node --version` in the image |
@@ -131,7 +131,7 @@ Port, user ID and project name examples repeat values from the table. Review the
 | Dockerfile frontend image | `docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e` | The `# syntax=` line of `deploy/Dockerfile` |
 | Scanner version | `1.9.0` | `BETTERLEAKS_VERSION=` in `scripts/tenant/scan.sh` |
 | npm tarball of the native addons | `open-knowledge-<upstream version>.tgz` from `registry.npmjs.org` | Stage `native` of `deploy/Dockerfile` |
-| Tarball sha512 | `sha512-ewE2BKXMWtH6ix1BwoCKBa7o3fvK0EoQDDwSim7SGJYtvt9VcOY5MmNOQDXL4hfk7YgXzsrKFgAYp62DjqMafw==` | `ARG OK_NPM_INTEGRITY` in `deploy/Dockerfile` |
+| Tarball sha512 | `sha512-JxxFMn1Kl6Vqk9bHFRIqgfo4Oe/pCIyuqpCvaL34a1ZW0lQRHjTnNVT9iCJQSZyRNoWARBxxpLvP1wvJLt9v3g==` | `ARG OK_NPM_INTEGRITY` in `deploy/Dockerfile` |
 | pnpm version | `12.8.1` | `packageManager` in `package.json` |
 | Port in the container | `8080` | `PORT` in `deploy/compose.yaml`, `EXPOSE` in `deploy/Dockerfile` |
 | Default published address and port | `127.0.0.1:8080` | `OK_PUBLISH_ADDRESS` and `OK_PUBLISH_PORT` in `deploy/compose.yaml` |
@@ -176,7 +176,7 @@ These commands give you a running container with the fewest steps. They skip ste
 1. Get the source and build the image.
 
    ```sh
-   RELEASE_TAG=portable-v0.3.9
+   RELEASE_TAG=portable-v0.3.10
    git clone --branch "$RELEASE_TAG" https://github.com/<organization>/<repository>.git open-knowledge
    cd open-knowledge
    UPSTREAM_VERSION=$(awk -F= '/^ARG OK_VERSION=/ { print $2; exit }' deploy/Dockerfile)
@@ -323,7 +323,7 @@ This step changes nothing on the machine.
 Clone the release repository at the release tag. The tag gives you one fixed commit of the branch `portable`.
 
 ```sh
-RELEASE_TAG=portable-v0.3.9
+RELEASE_TAG=portable-v0.3.10
 git clone --branch "$RELEASE_TAG" https://github.com/<organization>/<repository>.git open-knowledge
 cd open-knowledge
 git describe --tags
