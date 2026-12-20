@@ -2,7 +2,7 @@
 
 This guide builds and runs OpenKnowledge in a container from this repository. The generic files are in `deploy/` and `scripts/tenant/`. Values of a specific host go in files outside the repository or under an ignored path.
 
-Warning: this release follows the v1 line of upstream OpenKnowledge, and the container kit is not yet ported to it. Upstream 1.x serves only the local machine and has no Git sync, so the container in this guide does not give a working server. Use the last portable release of the v0 line for a container. [desktop-mac.md](desktop-mac.md) builds the desktop app on a Mac.
+Warning: this release follows the v1 line of upstream OpenKnowledge, and the container kit is not yet ported to it. Upstream 1.x serves only the local machine and has no Git sync, and `scripts/tenant/build.sh` fails at `pnpm fetch`. The container in this guide does not work with this release. Use `portable-v0.3.10`, the last portable release of the v0 line, for a container. [desktop-mac.md](desktop-mac.md) builds the desktop app on a Mac.
 
 [EXPLAINER.md](../../EXPLAINER.md) is the install walk-through for a developer. It gives each command in order, and it names each thing that a command changes on the machine.
 

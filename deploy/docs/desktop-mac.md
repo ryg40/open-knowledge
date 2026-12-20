@@ -90,7 +90,7 @@ Run the commands in zsh. Replace `<release tag>` with the tag of the release.
    pnpm exec turbo run build --filter='@inkeep/open-knowledge-desktop^...'
    ```
 
-4. Build the app. `OK_CLOUD_ORIGIN` sets the origin of the cloud server that the app signs in to. Replace `https://cloud.example.com` with that origin. The section "Package OpenKnowledge-OSS" of [`CONTRIBUTING.md`](../../CONTRIBUTING.md#package-openknowledge-oss) and the section after it give the address of the official cloud. Without the variable, you choose a server at launch, as that section describes.
+4. Build the app. `OK_CLOUD_ORIGIN` sets the origin of the cloud server that the app signs in to. Replace `https://cloud.example.com` with that origin. The sections "Use the packaged app" and "Test an official build" of [`CONTRIBUTING.md`](../../CONTRIBUTING.md#use-the-packaged-app) give the address of the official cloud. Without the variable, you choose a server at launch, as the section ["Package OpenKnowledge-OSS"](../../CONTRIBUTING.md#package-openknowledge-oss) describes.
 
    ```sh
    OK_CLOUD_ORIGIN=https://cloud.example.com pnpm --dir packages/desktop run build:mac:unsigned
@@ -111,7 +111,7 @@ Run the commands in zsh. Replace `<release tag>` with the tag of the release.
    - The command item adds a block to `~/.zshrc` and `~/.zprofile`, and creates `~/.openknowledge-oss/env.sh` and `~/.openknowledge-oss/bin/openknowledge-oss`.
    - The skill item copies the skill into the skill folders that the dialog lists.
    - The MCP item adds an entry to the configuration of each AI tool that the app finds.
-   - The background item turns on the menu bar icon and start at login. A background process then keeps running after you quit the window. The menu bar app starts it again when it ends.
+   - The background item turns on the menu bar icon and start at login. A background process then keeps running after you quit the window, while the menu bar app runs. The menu bar app starts it again when it ends.
 
    Clear an item that you do not want, or click **Skip for now**.
 

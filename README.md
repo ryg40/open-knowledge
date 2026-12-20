@@ -10,6 +10,8 @@
 
 </p>
 
+> **This repository is a fork of OpenKnowledge.** It removes the telemetry from the Mac desktop app that you build yourself with [deploy/docs/desktop-mac.md](deploy/docs/desktop-mac.md). That build does not update itself. It still contacts a server when you use a feature that needs one, such as cloud sync. The guide lists these requests. The container kit ([EXPLAINER.md](EXPLAINER.md), [deploy/docs/deployment.md](deploy/docs/deployment.md)) does not work with this release. Use `portable-v0.3.10` for a container. The rest of this page is the text of the upstream project, and its download links lead to the official app.
+
 <div >
   <a href="https://openknowledge.com">website</a>
   <span>&nbsp;&nbsp;•&nbsp;&nbsp;</span>

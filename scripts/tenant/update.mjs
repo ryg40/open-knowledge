@@ -158,7 +158,7 @@ function npmValue(spec, field) {
   );
 }
 function latest() {
-  const versions = npmValue('@inkeep/open-knowledge', 'versions');
+  const versions = npmValue('@inkeep/openknowledge', 'versions');
   if (!Array.isArray(versions)) throw new Error('registry versions must be an array');
   const stable = versions.filter((entry) => /^\d+\.\d+\.\d+$/.test(entry)).sort(compare);
   if (!stable.length) throw new Error('registry has no stable release');
@@ -398,7 +398,7 @@ async function qualify() {
   const pinned = await step(
     'pins',
     async (_, log) => {
-      const integrity = npmValue(`@inkeep/open-knowledge@${options.version}`, 'dist.integrity');
+      const integrity = npmValue(`@inkeep/openknowledge@${options.version}`, 'dist.integrity');
       if (typeof integrity !== 'string' || !/^sha512-[A-Za-z0-9+/]{86}==$/.test(integrity))
         throw new Error('invalid registry sha512');
       const file = join(scratch, 'deploy/Dockerfile');

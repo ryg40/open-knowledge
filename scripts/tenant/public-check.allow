@@ -175,21 +175,16 @@ scripts/tenant/telemetry.baseline	setup-product	f16d22fdc683927596a3604fae3ccd4f
 scripts/tenant/telemetry.baseline	setup-product	f5b39e5fed832fee1e47b52360bc37b0aa104311	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
 THIRD_PARTY_NOTICES.md	email	042e715da614edf2900d5721ecd0250134f94886	Package name and version of a patch in the generated notices; not an email address.
 THIRD_PARTY_NOTICES.md	email	7afb241c8543e561723d893800db1a63f4751e64	Package name and version of a patch in the generated notices; not an email address.
-THIRD_PARTY_NOTICES.md	email	9c8aa418033e409d18cb31b94c6d2446f6ffd352	Package name and version of a patch in the generated notices; not an email address.
-THIRD_PARTY_NOTICES.md	email	a946385c137f7a99eaf61dd492528325b3f83804	Copyright line of a third-party license in the generated notices; not a deployment account.
 THIRD_PARTY_NOTICES.md	email	c2d51f83d12c22e75d31513ba103881364d19876	Package name and version of a patch in the generated notices; not an email address.
 THIRD_PARTY_NOTICES.md	url-host	49e5173bf8996407784b64f4284aed85fe62d638	Public homepage of a third-party package in the generated notices; not a private host.
 THIRD_PARTY_NOTICES.md	url-host	4c096ebc69db9ab07f6754686455ddd49fdb00c3	Public homepage of a third-party package in the generated notices; not a private host.
 THIRD_PARTY_NOTICES.md	url-host	e587505969360f56abe01651d3b6550d7ffd50ed	Public homepage of a third-party package in the generated notices; not a private host.
-packages/core/src/extensions/list-boundary-merge.ts	setup-product	f7b31900ea23863bb1cf3238580cb4e03ea50ba4	List item depth arithmetic of the editor; not a setup choice.
 packages/core/src/y-prosemirror-patch.test.ts	email	88e4f51ae0a80cfbf22f9b906afda5830dc9ed1d	Package name and version of a patch file; not an email address.
 patches/@tiptap%2Fy-tiptap@3.0.7.patch	session-wording	5cae978d1a2a61986194d71d34261006cb54deae	Comment of the carried upstream patch; not a session record.
-pnpm-lock.yaml	setup-product	e07520dd017492493d4894c509823e8c6ff3e34d	Generated package key with a patch hash; not a setup choice.
 pnpm-lock.yaml	url-host	3be8fbde3e0e3ad4cf6ca22bf3e2932e3ed4ff94	Deprecation notice of a registry package; not a private host.
 pnpm-workspace.yaml	email	7db0f0c26de29aa0e7e054114e8a4a4f75e1127f	Package name and version of a patch file; not an email address.
 pnpm-workspace.yaml	email	8260691bbd31036eff0bda62b2f27c5470ef3165	Package name and version of a patch file; not an email address.
 pnpm-workspace.yaml	email	d6f19a6d3a673c7b6bf5cfa794aa1b2e97c7e09f	Package name and version of a patch file; not an email address.
-pnpm-workspace.yaml	email	f8805e051ff46e89c6c49751b7761c159dfe1ee9	Package name and version of a patch file; not an email address.
 scripts/tenant/public-check.allow	email	f391eba544b700b077e9dd78a6db009f14633957	Path of a patch file with a package version; not an email address.
 .changeset/agent-registry-on-demand.md	session-wording	094ef571e3bc6354bf4578c659af5eb22519fab8	Product wording for in-app chat programs and the ACP registry; not a session record.
 deploy/docs/ci.md	session-wording	48343636e3d248e9d20cf242b22e82bc115fafa1	Product wording for in-app chat programs and the ACP registry; not a session record.

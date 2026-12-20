@@ -160,6 +160,7 @@ const config=JSON.parse(readFileSync(join(dir,'config.json')));
 const args=process.argv.slice(2), kind=basename(process.argv[1]);
 const transport=Object.fromEntries(['DOCKER_HOST','HTTP_PROXY','HTTPS_PROXY','ALL_PROXY','NO_PROXY','http_proxy','https_proxy','all_proxy','no_proxy'].map(name=>[name,process.env[name]]));
 appendFileSync(join(dir,'calls.jsonl'),JSON.stringify({kind,args,cwd:process.cwd(),home:process.env.HOME,token:process.env.GITEA_TOKEN,marker:process.env.OK_REGISTRY_TOKEN,transport})+'\\n');
+if(kind==='npm'&&!/^@inkeep\\/openknowledge(@|$)/.test(args[1])) {console.error('unknown package '+args[1]);process.exit(1);}
 if(kind==='npm') { console.log(JSON.stringify(args[2]==='versions'?[config.latest,config.next+'-beta.1']: 'sha512-'+Buffer.alloc(64,1).toString('base64'))); }
 else if(kind==='digest') {console.log(config.baseImage.split('@')[1]);}
 else if(kind==='releases') {console.log(JSON.stringify([{tag_name:'v'+config.next,body:'### Fixes\\n\\n- A normal fix.\\n\\n### Breaking Changes\\n\\n- Replace the old setting.\\n\\n### Improvements\\n\\n- A new option.'}]));}

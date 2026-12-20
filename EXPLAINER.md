@@ -15,7 +15,7 @@ generated:
 
 This file explains how to install OpenKnowledge in a container from a portable release. It gives each command that you type, in order. It also names each thing on your machine that a command reads, writes or creates.
 
-Warning: this release follows the v1 line of upstream OpenKnowledge, and the container kit is not yet ported to it. Upstream 1.x serves only the local machine and has no Git sync, so the container steps below do not give a working server. Use the last portable release of the v0 line for a container. For the desktop app on a Mac, see [deploy/docs/desktop-mac.md](deploy/docs/desktop-mac.md).
+Warning: this release follows the v1 line of upstream OpenKnowledge, and the container kit is not yet ported to it. Upstream 1.x serves only the local machine and has no Git sync, and the image build fails at `pnpm fetch`. The container steps below do not work with this release. Use `portable-v0.3.10`, the last portable release of the v0 line, for a container. For the desktop app on a Mac, see [deploy/docs/desktop-mac.md](deploy/docs/desktop-mac.md).
 
 The installer kit is the two directories `deploy/` and `scripts/tenant/`. [deploy/docs/deployment.md](deploy/docs/deployment.md) is the reference for the kit. This file is the walk-through for a developer who wants to know the footprint and the components.
 
@@ -119,8 +119,8 @@ Port, user ID and project name examples repeat values from the table. Review the
 
 | Fact | Value | Source |
 |---|---|---|
-| Portable release tag | `portable-v0.4.0` | Target release for this file. The release repository holds this tag. `git ls-remote --tags https://github.com/<organization>/<repository>.git 'portable-v*'` lists the tags of the release repository, with or without a clone. Without a network path, `git ls-remote --tags <bundle> 'portable-v*'` lists the tags of the bundle file. |
-| Portable version | `0.4.0` | The release tag without `portable-v` |
+| Portable release tag | `portable-v0.4.1` | Target release for this file. The release repository holds this tag. `git ls-remote --tags https://github.com/<organization>/<repository>.git 'portable-v*'` lists the tags of the release repository, with or without a clone. Without a network path, `git ls-remote --tags <bundle> 'portable-v*'` lists the tags of the bundle file. |
+| Portable version | `0.4.1` | The release tag without `portable-v` |
 | Upstream version | `1.1.0` | `ARG OK_VERSION` in `deploy/Dockerfile` |
 | Image tag | `open-knowledge:<upstream version>-p<portable version>` | The "Release identity" format in `deploy/docs/deployment.md`, with this release's versions |
 | Base image | `node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202` | `ARG NODE_IMAGE` in `deploy/Dockerfile` |
@@ -157,6 +157,8 @@ The image is verified on `linux/amd64` only. The section "Target runtime" of [de
 
 ## Mac specifics
 
+This section is about the container on a Mac. For the desktop app, see [deploy/docs/desktop-mac.md](deploy/docs/desktop-mac.md).
+
 Not verified: these steps on a Mac. The section "Target runtime" of [deploy/docs/deployment.md](deploy/docs/deployment.md) has the checklist for the first run.
 The steps are the same as on Linux. The table gives the differences.
 
@@ -178,7 +180,7 @@ These commands give you a running container with the fewest steps. They skip ste
 1. Get the source and build the image.
 
    ```sh
-   RELEASE_TAG=portable-v0.4.0
+   RELEASE_TAG=portable-v0.4.1
    git clone --branch "$RELEASE_TAG" https://github.com/<organization>/<repository>.git open-knowledge
    cd open-knowledge
    UPSTREAM_VERSION=$(awk -F= '/^ARG OK_VERSION=/ { print $2; exit }' deploy/Dockerfile)
@@ -325,7 +327,7 @@ This step changes nothing on the machine.
 Clone the release repository at the release tag. The tag gives you one fixed commit of the branch `portable`.
 
 ```sh
-RELEASE_TAG=portable-v0.4.0
+RELEASE_TAG=portable-v0.4.1
 git clone --branch "$RELEASE_TAG" https://github.com/<organization>/<repository>.git open-knowledge
 cd open-knowledge
 git describe --tags
