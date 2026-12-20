@@ -1,4 +1,4 @@
-import { MarkdownManager, sharedExtensions } from '@inkeep/open-knowledge-core';
+import { MarkdownManager, sharedExtensions } from '@inkeep/openknowledge-core';
 import type { JSONContent } from '@tiptap/core';
 import { getSchema } from '@tiptap/core';
 import type { Fragment } from '@tiptap/pm/model';
@@ -515,14 +515,14 @@ describe('serializeCellSelectionAsText — spreadsheet clipboard convention', ()
     const state = tableStateWithSelection(
       [
         ['Col X', 'Col Y'],
-        ['Andrew', 'Sarah'],
+        ['Alex', 'Sarah'],
         ['Robert', 'Miles'],
       ],
       [1, 0],
       [2, 1],
     );
     const text = serializeCellSelectionAsText(state.selection as CellSelection);
-    expect(text).toBe('Andrew\tSarah\nRobert\tMiles');
+    expect(text).toBe('Alex\tSarah\nRobert\tMiles');
   });
 
   test('single-row multi-cell selection → one tab-separated row, no newline', () => {

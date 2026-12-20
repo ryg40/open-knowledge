@@ -1,5 +1,5 @@
 import { useLingui } from '@lingui/react/macro';
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useReducedMotion } from '@/hooks/use-reduced-motion';
 import { cn } from '@/lib/utils';
 import { subscribeToMorphClock } from './working-avatar-driver';
@@ -10,6 +10,7 @@ import {
   FALLBACK_SKIN_PATH,
   FALLBACK_STROKE_WIDTH,
   getShapeLibrary,
+  MORPH_CYCLE_SECONDS,
   morphFrameAt,
   POSE_SEQUENCE,
   toMorphSource,
@@ -17,15 +18,23 @@ import {
 
 const MARK_SIZE = 20;
 
-const DURATION_SECONDS = 8.4;
-
 interface WorkingAvatarProps {
   status: string;
+  statusVerbatim?: boolean;
+  detail?: string;
   className?: string;
   testId?: string;
+  children?: ReactNode;
 }
 
-export function WorkingAvatar({ status, className, testId }: WorkingAvatarProps) {
+export function WorkingAvatar({
+  status,
+  statusVerbatim,
+  detail,
+  className,
+  testId,
+  children,
+}: WorkingAvatarProps) {
   const { t } = useLingui();
   const skinRef = useRef<SVGPathElement>(null);
   const eyesRef = useRef<SVGGElement>(null);
@@ -49,7 +58,12 @@ export function WorkingAvatar({ status, className, testId }: WorkingAvatarProps)
     let lastPath = '';
 
     return subscribeToMorphClock((elapsed) => {
-      const { from, to, t } = morphFrameAt(elapsed, POSE_SEQUENCE.length, DURATION_SECONDS, true);
+      const { from, to, t } = morphFrameAt(
+        elapsed,
+        POSE_SEQUENCE.length,
+        MORPH_CYCLE_SECONDS,
+        true,
+      );
       const a = source.numbers[POSE_SEQUENCE[from]];
       const b = source.numbers[POSE_SEQUENCE[to]];
       const values = a.map((n, i) => n + (b[i] - n) * t);
@@ -120,9 +134,23 @@ export function WorkingAvatar({ status, className, testId }: WorkingAvatarProps)
           </g>
         </svg>
       </span>
-      <span key={status} className="ok-working-status text-sm">
-        <span className="shimmer">{status}</span>
+      <span
+        key={detail === undefined ? status : `${status}\n${detail}`}
+        className="ok-working-status flex min-w-0 items-baseline gap-1.5 text-sm"
+      >
+        <bdi
+          translate={statusVerbatim ? 'no' : undefined}
+          className="shimmer min-w-0 max-w-max flex-1 truncate"
+        >
+          {status}
+        </bdi>
+        {detail === undefined ? null : (
+          <bdi translate="no" className="min-w-0 max-w-max flex-1 truncate text-muted-foreground">
+            {detail}
+          </bdi>
+        )}
       </span>
+      {children}
     </div>
   );
 }

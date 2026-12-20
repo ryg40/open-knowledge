@@ -4,13 +4,16 @@ import {
   type BrokenLinkReason,
   classifyMarkdownHref,
   classifyWikiLinkTarget,
-  type ForwardLinkLocalTarget,
+  type ForwardLinkAssetSchema,
   type LocalTargetDiagnosticEvidence,
   type LocalTargetSourceForm,
-  resolveAssetProjectPath,
+  resolveAssetBrainPath,
   toWikiLinkSlug,
-} from '@inkeep/open-knowledge-core';
-import { linkNamesDocumentFile } from './doc-extensions.ts';
+  type UnresolvedAssetReason,
+} from '@inkeep/openknowledge-core';
+import { compareSpellings } from '@inkeep/openknowledge-core/utils/target-identity';
+import type { z } from 'zod';
+import { linkNamesDocumentFile, wikiLinkStem } from './doc-extensions.ts';
 import {
   extractLocalTargetOccurrences,
   type LocalTargetOccurrence,
@@ -21,8 +24,6 @@ type LocalTargetKind = 'document' | 'file' | 'unknown';
 
 type LocalTargetStatus = 'exact' | 'fallback' | 'missing' | 'unresolvable';
 
-type LocalTargetReason = 'no-such-doc' | 'no-such-file' | 'unresolvable' | 'excluded';
-
 type LocalTargetResolutionMethod =
   | 'source-relative'
   | 'root-relative'
@@ -31,40 +32,44 @@ type LocalTargetResolutionMethod =
   | 'none';
 
 export interface LocalTargetInventory {
-  resolveDocument(docName: string): string | undefined;
+  resolveDocument(documentPath: string): string | undefined;
   resolveFile(contentRootRelativePath: string): string | undefined;
-  resolveFileByBasename: ((basename: string, sourceDocName: string) => string | undefined) | null;
+  resolveFileByBasename:
+    | ((basename: string, sourceDocumentPath: string) => string | undefined)
+    | null;
   resolveWikiFile?(contentRootRelativePath: string): string | undefined;
   isExcludedFile?(contentRootRelativePath: string): boolean;
-  resolveTolerantDocument?(docName: string, sourceDocName: string): string | null;
+  resolveTolerantDocument?(documentPath: string, sourceDocumentPath: string): string | null;
   resolveFolder?(folderPath: string): string | undefined;
 }
 
 export function createTolerantDocumentResolver(
   documentNames: Iterable<string>,
-): (docName: string) => string | null {
+): (documentPath: string) => string | null {
   const documents = asTargetNamespace('document', documentNames);
+  const sorted = [...documents].sort(compareSpellings);
   const bySlug = new Map<string, string>();
-  for (const docName of documents) {
-    const slug = toWikiLinkSlug(docName);
-    if (slug && !bySlug.has(slug)) bySlug.set(slug, docName);
+  for (const path of sorted) {
+    const slug = toWikiLinkSlug(wikiLinkStem(path));
+    if (slug && !bySlug.has(slug)) bySlug.set(slug, path);
   }
   const byBasename = new Map<string, string>();
-  for (const docName of [...documents].sort((a, b) => a.localeCompare(b))) {
-    const leaf = docName.slice(docName.lastIndexOf('/') + 1);
-    const slug = toWikiLinkSlug(leaf);
-    if (slug && !byBasename.has(slug)) byBasename.set(slug, docName);
+  for (const path of sorted) {
+    const stem = wikiLinkStem(path);
+    const slug = toWikiLinkSlug(stem.slice(stem.lastIndexOf('/') + 1));
+    if (slug && !byBasename.has(slug)) byBasename.set(slug, path);
   }
-  return (docName) => {
-    const slug = toWikiLinkSlug(docName);
+  return (documentPath) => {
+    const stem = wikiLinkStem(documentPath);
+    const slug = toWikiLinkSlug(stem);
     const slugMatch = slug ? bySlug.get(slug) : undefined;
     if (slugMatch) return slugMatch;
-    const canonicalIndex = documents.resolve(`${docName}/index`);
+    const canonicalIndex = documents.resolve(`${stem}/index`);
     if (canonicalIndex !== undefined) return canonicalIndex;
-    const leaf = docName.slice(docName.lastIndexOf('/') + 1);
-    const legacyFolderNote = documents.resolve(`${docName}/${leaf}`);
+    const leaf = stem.slice(stem.lastIndexOf('/') + 1);
+    const legacyFolderNote = documents.resolve(`${stem}/${leaf}`);
     if (legacyFolderNote !== undefined) return legacyFolderNote;
-    if (!docName.includes('/') && slug) return byBasename.get(slug) ?? null;
+    if (!stem.includes('/') && slug) return byBasename.get(slug) ?? null;
     return null;
   };
 }
@@ -74,7 +79,7 @@ export interface LocalTargetAssessment {
   targetKind: LocalTargetKind;
   resolvedTarget: string | null;
   status: LocalTargetStatus;
-  reason: LocalTargetReason | null;
+  reason: BrokenLinkReason | null;
   resolutionMethod: LocalTargetResolutionMethod;
   fallbackTarget: string | null;
 }
@@ -95,9 +100,9 @@ const UNRESOLVABLE: SharedAssessment = {
 };
 
 function assessDocument(
-  docName: string,
+  documentPath: string,
   href: string,
-  sourceDocName: string,
+  sourceDocumentPath: string,
   inventory: LocalTargetInventory,
   existingDocument: string | undefined,
 ): SharedAssessment {
@@ -111,7 +116,7 @@ function assessDocument(
       fallbackTarget: null,
     };
   }
-  const existingFolder = inventory.resolveFolder?.(docName);
+  const existingFolder = inventory.resolveFolder?.(documentPath);
   if (existingFolder !== undefined) {
     return {
       targetKind: 'document',
@@ -122,22 +127,22 @@ function assessDocument(
       fallbackTarget: null,
     };
   }
-  const fallback = inventory.resolveTolerantDocument?.(docName, sourceDocName) ?? null;
+  const fallback = inventory.resolveTolerantDocument?.(documentPath, sourceDocumentPath) ?? null;
   if (fallback) {
     return {
       targetKind: 'document',
-      resolvedTarget: docName,
+      resolvedTarget: documentPath,
       status: 'fallback',
-      reason: 'no-such-doc',
+      reason: 'no_such_document',
       resolutionMethod: 'tolerant',
       fallbackTarget: fallback,
     };
   }
   return {
     targetKind: 'document',
-    resolvedTarget: docName,
+    resolvedTarget: documentPath,
     status: 'missing',
-    reason: 'no-such-doc',
+    reason: 'no_such_document',
     resolutionMethod: methodForHref(href),
     fallbackTarget: null,
   };
@@ -146,11 +151,11 @@ function assessDocument(
 function assessFile(
   assetUrl: string,
   href: string,
-  sourceDocName: string,
+  sourceDocumentPath: string,
   inventory: LocalTargetInventory,
   literal: boolean,
 ): SharedAssessment {
-  const filePath = resolveAssetProjectPath(assetUrl, sourceDocName, { literal });
+  const filePath = resolveAssetBrainPath(assetUrl, sourceDocumentPath, { literal });
   if (filePath === null) {
     return { ...UNRESOLVABLE, targetKind: 'file' };
   }
@@ -169,7 +174,7 @@ function assessFile(
     targetKind: 'file',
     resolvedTarget: filePath,
     status: 'missing',
-    reason: inventory.isExcludedFile?.(filePath) === true ? 'excluded' : 'no-such-file',
+    reason: inventory.isExcludedFile?.(filePath) === true ? 'excluded' : 'no_such_asset',
     resolutionMethod: methodForHref(href),
     fallbackTarget: null,
   };
@@ -177,10 +182,10 @@ function assessFile(
 
 function assessWikiFile(
   assetUrl: string,
-  sourceDocName: string,
+  sourceDocumentPath: string,
   inventory: LocalTargetInventory,
 ): SharedAssessment | null {
-  const filePath = resolveAssetProjectPath(assetUrl, '', { literal: true });
+  const filePath = resolveAssetBrainPath(assetUrl, '', { literal: true });
   if (filePath === null) {
     return { ...UNRESOLVABLE, targetKind: 'file' };
   }
@@ -197,7 +202,7 @@ function assessWikiFile(
   }
   if (!filePath.includes('/')) {
     if (inventory.resolveFileByBasename === null) return null;
-    const byBasename = inventory.resolveFileByBasename(filePath, sourceDocName);
+    const byBasename = inventory.resolveFileByBasename(filePath, sourceDocumentPath);
     if (byBasename !== undefined) {
       return {
         targetKind: 'file',
@@ -209,11 +214,11 @@ function assessWikiFile(
       };
     }
   }
-  if (inventory.resolveTolerantDocument?.(assetUrl, sourceDocName) != null) {
+  if (inventory.resolveTolerantDocument?.(assetUrl, sourceDocumentPath) != null) {
     return assessDocument(
       assetUrl,
       assetUrl,
-      sourceDocName,
+      sourceDocumentPath,
       inventory,
       inventory.resolveDocument(assetUrl),
     );
@@ -222,14 +227,14 @@ function assessWikiFile(
     targetKind: 'file',
     resolvedTarget: filePath,
     status: 'missing',
-    reason: inventory.isExcludedFile?.(filePath) === true ? 'excluded' : 'no-such-file',
+    reason: inventory.isExcludedFile?.(filePath) === true ? 'excluded' : 'no_such_asset',
     resolutionMethod: 'root-relative',
     fallbackTarget: null,
   };
 }
 
 export function wikiFilePath(href: string): string | null {
-  return resolveAssetProjectPath(href, '', { literal: true });
+  return resolveAssetBrainPath(href, '', { literal: true });
 }
 
 export function wikiAssetName(occurrence: LocalTargetOccurrence): string | null {
@@ -258,32 +263,39 @@ function assessHref(
   href: string,
   role: LocalTargetOccurrence['role'],
   sourceForm: OccurrenceSourceForm,
-  sourceDocName: string,
+  sourceDocumentPath: string,
   inventory: LocalTargetInventory,
 ): SharedAssessment | null {
   const classified = isWikiForm(sourceForm)
     ? classifyWikiLinkTarget(href, null)
-    : classifyMarkdownHref(href, sourceDocName);
+    : classifyMarkdownHref(href, sourceDocumentPath);
   if (!classified) {
     return UNRESOLVABLE;
   }
   switch (classified.kind) {
     case 'doc': {
       if (role === 'image' && !isWikiForm(sourceForm)) {
-        return assessFile(href, href, sourceDocName, inventory, false);
+        return assessFile(href, href, sourceDocumentPath, inventory, false);
       }
-      const existingDocument = inventory.resolveDocument(classified.docName);
+      const existingDocument = inventory.resolveDocument(classified.documentPath);
       if (existingDocument === undefined && !isWikiForm(sourceForm)) {
-        const file = assessFile(href, href, sourceDocName, inventory, false);
+        const file = assessFile(href, href, sourceDocumentPath, inventory, false);
         if (file.reason === 'excluded') return file;
-        if (file.status === 'exact' && !linkNamesDocumentFile(href, sourceDocName)) return file;
+        if (file.status === 'exact' && !linkNamesDocumentFile(href, sourceDocumentPath))
+          return file;
       }
-      return assessDocument(classified.docName, href, sourceDocName, inventory, existingDocument);
+      return assessDocument(
+        classified.documentPath,
+        href,
+        sourceDocumentPath,
+        inventory,
+        existingDocument,
+      );
     }
     case 'asset':
       return isWikiForm(sourceForm)
-        ? assessWikiFile(classified.url, sourceDocName, inventory)
-        : assessFile(classified.url, href, sourceDocName, inventory, classified.literal);
+        ? assessWikiFile(classified.url, sourceDocumentPath, inventory)
+        : assessFile(classified.url, href, sourceDocumentPath, inventory, classified.literal);
     case 'external':
     case 'anchor':
       return null;
@@ -294,7 +306,7 @@ function assessHref(
 
 export function assessLocalTargetOccurrences(
   occurrences: readonly LocalTargetOccurrence[],
-  sourceDocName: string,
+  sourceDocumentPath: string,
   inventory: LocalTargetInventory,
 ): LocalTargetAssessment[] {
   const sharedByHrefAndRole = new Map<string, SharedAssessment | null>();
@@ -307,7 +319,7 @@ export function assessLocalTargetOccurrences(
         occurrence.href,
         occurrence.role,
         occurrence.sourceForm,
-        sourceDocName,
+        sourceDocumentPath,
         inventory,
       );
       sharedByHrefAndRole.set(cacheKey, shared);
@@ -320,12 +332,12 @@ export function assessLocalTargetOccurrences(
 
 export function assessLocalTargets(
   markdown: string,
-  sourceDocName: string,
+  sourceDocumentPath: string,
   inventory: LocalTargetInventory,
 ): LocalTargetAssessment[] {
   return assessLocalTargetOccurrences(
     extractLocalTargetOccurrences(markdown),
-    sourceDocName,
+    sourceDocumentPath,
     inventory,
   );
 }
@@ -368,7 +380,7 @@ export function buildLocalTargetEvidence(
     resolvedTarget: assessment.resolvedTarget,
     reason,
     resolutionMethod: assessment.resolutionMethod,
-    ...(assessment.fallbackTarget === null ? {} : { fallbackTarget: assessment.fallbackTarget }),
+    fallbackTarget: assessment.fallbackTarget,
     ...(occurrence.reference
       ? {
           definition: {
@@ -380,35 +392,68 @@ export function buildLocalTargetEvidence(
   };
 }
 
-export function toForwardLinkLocalTargets(
+type ForwardLinkAssetRow = z.input<typeof ForwardLinkAssetSchema>;
+
+function unresolvedAssetReason(reason: BrokenLinkReason | null): UnresolvedAssetReason | null {
+  switch (reason) {
+    case 'no_such_asset':
+    case 'excluded':
+    case 'unresolvable':
+      return reason;
+    case 'no_such_document':
+    case null:
+      return null;
+  }
+}
+
+function forwardAssetRow(
+  assessment: LocalTargetAssessment,
+  idOf: (path: string) => string | undefined,
+): ForwardLinkAssetRow | null {
+  const target = assessment.resolvedTarget ?? assessment.occurrence.href;
+  switch (assessment.status) {
+    case 'exact': {
+      const path = assessment.resolvedTarget;
+      if (path === null) return null;
+      const id = idOf(path);
+      return id === undefined
+        ? { kind: 'untracked', target, path, references: [] }
+        : { kind: 'resolved', target, id, path, references: [] };
+    }
+    case 'missing':
+    case 'unresolvable': {
+      const reason = unresolvedAssetReason(assessment.reason);
+      if (reason === null) return null;
+      return assessment.status === 'missing'
+        ? { kind: 'missing', target, reason, references: [] }
+        : { kind: 'unresolvable', target, reason, references: [] };
+    }
+    case 'fallback':
+      return null;
+  }
+}
+
+export function toForwardLinkAssets(
   assessments: readonly LocalTargetAssessment[],
-): ForwardLinkLocalTarget[] {
-  const rows: ForwardLinkLocalTarget[] = [];
+  idOf: (path: string) => string | undefined,
+): ForwardLinkAssetRow[] {
+  const rows = new Map<string, ForwardLinkAssetRow>();
   for (const assessment of assessments) {
     const { occurrence } = assessment;
-    if (assessment.targetKind !== 'file' && occurrence.role !== 'image') continue;
-    const sourceForm = projectedSourceForm(assessment);
-    if (sourceForm === null) continue;
-    rows.push({
+    const isAsset =
+      assessment.targetKind === 'file' ||
+      (assessment.targetKind === 'unknown' && occurrence.role === 'image');
+    if (!isAsset || projectedSourceForm(assessment) === null) continue;
+    const row = forwardAssetRow(assessment, idOf);
+    if (row === null) continue;
+    const key = `${row.kind}\0${row.target}`;
+    const grouped = rows.get(key) ?? row;
+    rows.set(key, grouped);
+    grouped.references.push({
       role: occurrence.role,
-      sourceForm,
-      targetKind: assessment.targetKind,
-      href: occurrence.href,
-      resolvedTarget: assessment.resolvedTarget,
-      status: assessment.status,
-      reason: assessment.reason,
-      resolutionMethod: assessment.resolutionMethod,
-      fallbackTarget: assessment.fallbackTarget,
-      range: { start: occurrence.range.start, end: occurrence.range.end },
       line: occurrence.line,
       column: occurrence.column,
-      definition: occurrence.reference
-        ? {
-            line: occurrence.reference.definition.line,
-            label: occurrence.reference.definition.label,
-          }
-        : null,
     });
   }
-  return rows;
+  return [...rows.values()];
 }

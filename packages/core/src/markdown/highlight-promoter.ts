@@ -1,8 +1,8 @@
 import type { Nodes, Parent, PhrasingContent, Root, Text } from 'mdast';
 import type { MdxJsxTextElement } from 'mdast-util-mdx';
-import { SKIP, visit } from 'unist-util-visit';
 import type { VFile } from 'vfile';
 import type { MarkMdast } from './mdast-augmentation.ts';
+import { SKIP, visitMdast } from './mdast-visit.ts';
 import {
   deriveFragmentPosition,
   escapedValueOffsets,
@@ -10,7 +10,46 @@ import {
   sliceTextWithProvenance,
 } from './promoter-position.ts';
 
-const HIGHLIGHT_RE = /(?<!=)==(?=\S)([^\n]*?[^\s=])==(?!=)/g;
+const WHITESPACE_RE = /\s/;
+
+function highlightMatches(
+  value: string,
+  escaped: ReadonlySet<number> | null,
+): { start: number; end: number }[] {
+  const matches: { start: number; end: number }[] = [];
+  let closer = -1;
+  let lineEnd = -1;
+  for (let start = value.indexOf('=='); start !== -1; ) {
+    let next = start + 1;
+    const first = value.charAt(start + 2);
+    if (value[start - 1] !== '=' && first !== '' && !WHITESPACE_RE.test(first)) {
+      if (closer < start + 3) closer = highlightCloserFrom(value, start + 3);
+      if (lineEnd < start + 2) lineEnd = lineEndFrom(value, start + 2);
+      if (closer < lineEnd) {
+        const end = closer + 2;
+        if (!isEscapeDerivedRun(escaped, start, 2) && !isEscapeDerivedRun(escaped, closer, 2)) {
+          next = end;
+          matches.push({ start, end });
+        }
+      }
+    }
+    start = value.indexOf('==', next);
+  }
+  return matches;
+}
+
+function highlightCloserFrom(value: string, from: number): number {
+  for (let at = value.indexOf('==', from); at !== -1; at = value.indexOf('==', at + 1)) {
+    const last = value[at - 1];
+    if (last !== '=' && !WHITESPACE_RE.test(last) && value[at + 2] !== '=') return at;
+  }
+  return Number.POSITIVE_INFINITY;
+}
+
+function lineEndFrom(value: string, from: number): number {
+  const at = value.indexOf('\n', from);
+  return at === -1 ? Number.POSITIVE_INFINITY : at;
+}
 
 type FlankableInline =
   | { type: 'strong'; children: PhrasingContent[] }
@@ -48,6 +87,7 @@ function getLastChar(node: PhrasingContent): string | null {
 
 function promoteCrossChildren(parent: Parent, source: string): void {
   const children = parent.children as PhrasingContent[];
+  if (!children.some((child) => child.type === 'text' && child.value.includes('=='))) return;
   const escapeSets = new Map<Text, ReadonlySet<number> | null>();
   const escapesOf = (node: Text): ReadonlySet<number> | null => {
     const cached = escapeSets.get(node);
@@ -56,6 +96,7 @@ function promoteCrossChildren(parent: Parent, source: string): void {
     escapeSets.set(node, set);
     return set;
   };
+  let siblingsWithoutCloserEnd = -1;
   let outerI = 0;
   while (outerI < children.length) {
     const openChild = children[outerI];
@@ -107,12 +148,13 @@ function promoteCrossChildren(parent: Parent, source: string): void {
       closeChildIdx = -2;
       break;
     }
-    if (closeChildIdx === -2) {
+    if (closeChildIdx === -2 || outerI < siblingsWithoutCloserEnd) {
       outerI++;
       continue;
     }
 
-    for (let j = outerI + 1; j < children.length; j++) {
+    let j = outerI + 1;
+    for (; j < children.length; j++) {
       const sib = children[j];
       if (sib.type === 'text') {
         for (let n2 = 0; n2 <= sib.value.length - 2; n2++) {
@@ -151,6 +193,7 @@ function promoteCrossChildren(parent: Parent, source: string): void {
     }
 
     if (closeChildIdx < 0) {
+      siblingsWithoutCloserEnd = j;
       outerI++;
       continue;
     }
@@ -192,6 +235,7 @@ function promoteCrossChildren(parent: Parent, source: string): void {
     }
 
     children.splice(outerI, closeChildIdx - outerI + 1, ...replacement);
+    siblingsWithoutCloserEnd = -1;
     outerI += (leadValue.length > 0 ? 1 : 0) + 1;
   }
 }
@@ -208,33 +252,18 @@ function walkPromote(node: Nodes, source: string): void {
 export function highlightPromoterPlugin() {
   return (tree: Root, file: VFile) => {
     const source = typeof file.value === 'string' ? file.value : '';
-    visit(tree, 'text', (node: Text, index, parent) => {
+    visitMdast(tree, 'text', (node: Text, index, parent) => {
       if (parent === undefined || index === undefined || index === null) return;
 
       const value = node.value;
       if (value.indexOf('==') === -1) return;
 
-      const escaped = escapedValueOffsets(node);
-      HIGHLIGHT_RE.lastIndex = 0;
-      const matches: RegExpExecArray[] = [];
-      let m: RegExpExecArray | null;
-      // biome-ignore lint/suspicious/noAssignInExpressions: idiomatic regex iteration
-      while ((m = HIGHLIGHT_RE.exec(value)) !== null) {
-        const start = m.index;
-        const end = start + m[0].length;
-        if (isEscapeDerivedRun(escaped, start, 2) || isEscapeDerivedRun(escaped, end - 2, 2)) {
-          HIGHLIGHT_RE.lastIndex = start + 1;
-          continue;
-        }
-        matches.push(m);
-      }
+      const matches = highlightMatches(value, escapedValueOffsets(node));
       if (matches.length === 0) return;
 
       const replacements: PhrasingContent[] = [];
       let cursor = 0;
-      for (const match of matches) {
-        const start = match.index;
-        const end = start + match[0].length;
+      for (const { start, end } of matches) {
         if (start > cursor) {
           replacements.push(sliceTextWithProvenance(source, node, cursor, start));
         }
@@ -259,7 +288,7 @@ export function highlightPromoterPlugin() {
 
     walkPromote(tree, source);
 
-    visit(tree, 'mdxJsxTextElement', (node: MdxJsxTextElement, index, parent) => {
+    visitMdast(tree, 'mdxJsxTextElement', (node: MdxJsxTextElement, index, parent) => {
       if (parent === undefined || index === undefined || index === null) return;
       if (node.name !== 'mark') return;
 

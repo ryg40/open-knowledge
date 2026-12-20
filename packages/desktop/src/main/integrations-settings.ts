@@ -3,7 +3,7 @@ import {
   EMPTY_DETECTION_SNAPSHOT,
   EMPTY_PROBE_SNAPSHOT,
   TERMINAL_CLI_IDS,
-} from '@inkeep/open-knowledge-core';
+} from '@inkeep/openknowledge-core';
 import type { IpcMain, IpcMainInvokeEvent } from 'electron';
 import type {
   AgentIntegrationsApplyRequest,
@@ -14,7 +14,6 @@ import type {
   IntegrationsPathStatus,
   IntegrationsSetRequest,
   IntegrationsSetResult,
-  IntegrationsSkillStatus,
   IntegrationsStatus,
   McpWiringEditorId,
 } from '../shared/ipc-channels.ts';
@@ -37,20 +36,10 @@ export interface IntegrationsCliSurface {
   classifyExistingMcpEntry(
     editorId: McpWiringEditorId,
     home: string,
-  ): { kind: 'absent' | 'no-entry' | 'decline' } | { kind: 'present'; entry: unknown };
+  ): { kind: 'absent' | 'no-entry' | 'decline' | 'foreign' } | { kind: 'present'; entry: unknown };
   isOwnEntry(entry: unknown): boolean;
   editorConfigPath(editorId: McpWiringEditorId): string | null;
   editorEntryLocator(editorId: McpWiringEditorId): string;
-  recordUserSkillDecision?(enabled: boolean): void;
-  userSkillPresentAnywhere(): boolean;
-  writeUserSkill(editorId: McpWiringEditorId): {
-    action: 'written' | 'overwritten' | 'skipped-unsupported' | 'failed';
-    error?: string;
-  };
-  removeUserSkill(editorId: McpWiringEditorId): {
-    action: 'removed' | 'not-present' | 'skipped-unsupported' | 'failed';
-    error?: string;
-  };
   writeUserMcpConfigs(opts: { editors: McpWiringEditorId[]; home?: string }): Promise<
     Array<{
       editorId: McpWiringEditorId;
@@ -68,17 +57,9 @@ export interface IntegrationsCliSurface {
 }
 
 export interface IntegrationsPathSurface {
-  computeStatus(): IntegrationsPathStatus;
+  computeStatus(): IntegrationsPathStatus | Promise<IntegrationsPathStatus>;
   install(): Promise<{ ok: true } | { ok: false; error: string }>;
   uninstall(): Promise<{ ok: true } | { ok: false; error: string }>;
-}
-
-export interface IntegrationsSkillsSurface {
-  computeStatuses(): IntegrationsSkillStatus[];
-  setEnabled(
-    bundleId: string,
-    enabled: boolean,
-  ): Promise<{ ok: true } | { ok: false; error: string }>;
 }
 
 interface IntegrationsLogger {
@@ -102,7 +83,6 @@ export interface RegisterIntegrationsSettingsOpts {
   cli: IntegrationsCliSurface;
   probeEditorPresence: () => Promise<EditorPresenceProbes>;
   path: IntegrationsPathSurface;
-  skills: IntegrationsSkillsSurface;
   fs?: McpWiringFsOps;
   now?: () => Date;
   logger?: IntegrationsLogger;
@@ -126,6 +106,8 @@ export function classifyEditorState(
       return 'not-installed';
     case 'decline':
       return 'unmanageable';
+    case 'foreign':
+      return 'foreign';
     case 'present':
       return isOwnEntry(classification.entry) ? 'installed' : 'foreign';
   }
@@ -150,6 +132,7 @@ export function detectedEditorsFromProbes(probes: EditorPresenceProbes): Set<Mcp
   if (scheme('codex')) detected.add('codex' as McpWiringEditorId);
   if (scheme('cursor')) detected.add('cursor' as McpWiringEditorId);
   if (scheme('lm-studio')) detected.add('lm-studio' as McpWiringEditorId);
+  if (scheme('copilot')) detected.add('copilot' as McpWiringEditorId);
   return detected;
 }
 
@@ -187,7 +170,6 @@ export function registerIntegrationsSettings(
     cli,
     probeEditorPresence,
     path,
-    skills,
     fs,
     now,
     applyBatch,
@@ -227,28 +209,18 @@ export function registerIntegrationsSettings(
   async function computeStatus(): Promise<IntegrationsStatus> {
     let pathStatus: IntegrationsPathStatus;
     try {
-      pathStatus = path.computeStatus();
+      pathStatus = await path.computeStatus();
     } catch (err) {
       logger.warn('path status failed', {
         err,
       });
-      pathStatus = { shellDetected: false, rcFilesToTouch: [], installed: false };
-    }
-    let skillStatuses: IntegrationsSkillStatus[];
-    try {
-      skillStatuses = skills.computeStatuses();
-    } catch (err) {
-      logger.warn('skill statuses failed', {
-        err,
-      });
-      skillStatuses = [];
+      pathStatus = { shellDetected: false, rcFilesToTouch: [], state: 'not-installed' };
     }
     const detected = await computeDetectedEditors();
     return {
       available,
       editors: await computeEditorStatuses(detected),
       path: pathStatus,
-      skills: skillStatuses,
       detectedEditorIds: [...detected],
     };
   }
@@ -256,14 +228,27 @@ export function registerIntegrationsSettings(
   async function refreshMarkerEditors(): Promise<void> {
     const marker = readMcpStatusMarker(home, fs);
     if (marker === null) return;
-    const installed = (await computeEditorStatuses())
-      .filter((e) => e.state === 'installed')
-      .map((e) => e.id);
-    const next: McpStatusMarker = {
-      configured: true,
-      configuredAt: marker.configured === true ? marker.configuredAt : nowDate().toISOString(),
-      editors: installed,
-    };
+    const statuses = await computeEditorStatuses();
+    const installed = statuses
+      .filter(
+        (editor) =>
+          editor.state === 'installed' ||
+          (editor.state === 'unmanageable' &&
+            marker.configured &&
+            marker.editors.includes(editor.id)),
+      )
+      .map((editor) => editor.id);
+    const stamp =
+      marker.firstRunVersion === undefined ? {} : { firstRunVersion: marker.firstRunVersion };
+    const next: McpStatusMarker =
+      installed.length === 0
+        ? { configured: false, skippedAt: nowDate().toISOString(), ...stamp }
+        : {
+            configured: true,
+            configuredAt: marker.configured ? marker.configuredAt : nowDate().toISOString(),
+            editors: installed,
+            ...stamp,
+          };
     try {
       writeMcpStatusMarker(home, next, fs);
     } catch (err) {
@@ -352,11 +337,6 @@ export function registerIntegrationsSettings(
     if (component?.kind === 'path') {
       return enabled ? path.install() : path.uninstall();
     }
-    if (component?.kind === 'skill') {
-      const known = skills.computeStatuses().some((s) => s.id === component.id);
-      if (!known) return { ok: false, error: 'Unknown skill.' };
-      return skills.setEnabled(component.id, enabled);
-    }
     return { ok: false, error: 'Unknown component.' };
   }
 
@@ -405,7 +385,14 @@ export function registerIntegrationsSettings(
           snapshot: { probes: EMPTY_PROBE_SNAPSHOT, detection: EMPTY_DETECTION_SNAPSHOT },
         };
       }
-      return applyBatch(event, request);
+      const result = await applyBatch(event, request);
+      if (
+        result.report.actions.some(
+          (action) => action.piece === 'mcp' && action.scope === 'user' && !action.errorId,
+        )
+      )
+        await refreshMarkerEditors();
+      return result;
     });
     mutationChain = run.catch(() => {});
     return run;

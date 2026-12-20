@@ -2,15 +2,11 @@ import type { ContextMenuItem, FileTreeDropTarget } from '@pierre/trees';
 import { describe, expect, test } from 'vitest';
 import { OK_SIDEBAR_DRAG_MIME } from '@/lib/sidebar-drag';
 import {
-  appendSidebarUploadFields,
   collectTreeFolderPathsFromDocuments,
   computeTreeAncestorPaths,
   computeTreeDropDestinationPath,
-  createPagePathFromTreeDestination,
   createTreePlaceholder,
-  docNameToTreePath,
   documentsToTreePaths,
-  fileEntryFromUploadedPath,
   fileEntryToTreePath,
   filesFromExternalDrop,
   folderPathToTreeDirectoryPath,
@@ -18,18 +14,14 @@ import {
   parentFolderPathForTreeItemDropTarget,
   relativePathForTreeItem,
   treeDirectoryPathToFolderPath,
-  treeFilePathToDocName,
-  treeFilePathToDocumentDocName,
   treeItemToTarget,
-  treePathToAppPath,
   uploadedPathForSidebarDrop,
-  uploadParentDocNameForFolderDrop,
+  uploadParentPathForFolderDrop,
 } from './file-tree-adapter';
-import { buildTrashAbsPath } from './file-tree-operations';
 import type { DocEntry, FileEntry } from './file-tree-utils';
 
-function doc(docName: string): DocEntry {
-  return { kind: 'document', docName, size: 100, modified: '2026-01-01T00:00:00Z' };
+function doc(path: string): DocEntry {
+  return { kind: 'document', documentPath: path, size: 100, modified: '2026-01-01T00:00:00Z' };
 }
 
 function menuItem(path: string, kind: ContextMenuItem['kind']): ContextMenuItem {
@@ -51,25 +43,24 @@ function dropTarget(target: Partial<FileTreeDropTarget>): FileTreeDropTarget {
 }
 
 describe('file-tree-adapter', () => {
-  test('converts document names into Trees file paths', () => {
-    expect(docNameToTreePath('README')).toBe('README.md');
-    expect(documentsToTreePaths([doc('README'), doc('docs/guide')])).toEqual([
+  test('a document row sits at its document path', () => {
+    expect(documentsToTreePaths([doc('README.md'), doc('docs/guide.mdx')])).toEqual([
       'README.md',
-      'docs/guide.md',
+      'docs/guide.mdx',
     ]);
   });
 
   test('de-dupes entries that map to the same tree path', () => {
     const stale: FileEntry = {
       kind: 'document',
-      docName: 'note',
+      documentPath: 'note.mdx',
       docExt: '.mdx',
       size: 0,
       modified: '2026-01-01T00:00:00Z',
     };
     const fresh: FileEntry = {
       kind: 'document',
-      docName: 'note',
+      documentPath: 'note.mdx',
       docExt: '.mdx',
       size: 40,
       modified: '2026-01-01T00:00:01Z',
@@ -80,14 +71,14 @@ describe('file-tree-adapter', () => {
   test('a doubled markdown extension keeps its own row next to the base file', () => {
     const base: FileEntry = {
       kind: 'document',
-      docName: 'name',
+      documentPath: 'name.md',
       docExt: '.md',
       size: 10,
       modified: '2026-01-01T00:00:00Z',
     };
     const doubled: FileEntry = {
       kind: 'document',
-      docName: 'name.md',
+      documentPath: 'name.md.md',
       docExt: '.md',
       size: 20,
       modified: '2026-01-01T00:00:01Z',
@@ -96,66 +87,58 @@ describe('file-tree-adapter', () => {
     expect(documentsToTreePaths([doubled, base])).toEqual(['name.md.md', 'name.md']);
   });
 
-  test('the relocated doubled-extension row still resolves to its real docName', () => {
+  test('the menu target of a row is the document that row displays, in either listing order', () => {
     const base: FileEntry = {
       kind: 'document',
-      docName: 'name',
+      documentPath: 'name.md',
       docExt: '.md',
       size: 10,
       modified: '2026-01-01T00:00:00Z',
     };
     const doubled: FileEntry = {
       kind: 'document',
-      docName: 'name.md',
+      documentPath: 'name.md.md',
       docExt: '.md',
       size: 20,
       modified: '2026-01-01T00:00:01Z',
     };
-    expect(treeFilePathToDocumentDocName('name.md.md', [base, doubled])).toBe('name.md');
-    expect(treeFilePathToDocumentDocName('name.md', [base, doubled])).toBe('name');
-    expect(treeFilePathToDocumentDocName('name.md.md', [doubled, base])).toBe('name.md');
-    expect(treeFilePathToDocumentDocName('name.md', [doubled, base])).toBe('name');
+    const row = menuItem('name.md', 'file');
+    const relocated = menuItem('name.md.md', 'file');
+    expect(treeItemToTarget(row, [base, doubled]).path).toBe('name.md');
+    expect(treeItemToTarget(row, [doubled, base]).path).toBe('name.md');
+    expect(treeItemToTarget(relocated, [base, doubled]).path).toBe('name.md.md');
+    expect(treeItemToTarget(relocated, [doubled, base]).path).toBe('name.md.md');
   });
 
-  test('server-qualified same-stem siblings keep their own paths and fabricate nothing', () => {
-    const qualifiedMd: FileEntry = {
+  test('same-stem siblings keep their own rows', () => {
+    const md: FileEntry = {
       kind: 'document',
-      docName: 'note.md',
+      documentPath: 'note.md',
       docExt: '.md',
       size: 10,
       modified: '2026-01-01T00:00:00Z',
     };
-    const qualifiedMdx: FileEntry = {
+    const mdx: FileEntry = {
       kind: 'document',
-      docName: 'note.mdx',
+      documentPath: 'note.mdx',
       docExt: '.mdx',
       size: 20,
       modified: '2026-01-01T00:00:00Z',
     };
-    const unqualified: FileEntry = {
-      kind: 'document',
-      docName: 'note',
-      docExt: '.mdx',
-      size: 20,
-      modified: '2026-01-01T00:00:00Z',
-    };
-    expect(documentsToTreePaths([qualifiedMd, qualifiedMdx, unqualified])).toEqual([
-      'note.md',
-      'note.mdx',
-    ]);
+    expect(documentsToTreePaths([md, mdx])).toEqual(['note.md', 'note.mdx']);
   });
 
   test('server-qualified case-variant siblings keep their verbatim filenames', () => {
     const lower: FileEntry = {
       kind: 'document',
-      docName: 'name.md',
+      documentPath: 'name.md',
       docExt: '.md',
       size: 1,
       modified: '',
     };
     const upper: FileEntry = {
       kind: 'document',
-      docName: 'name.MD',
+      documentPath: 'name.MD',
       docExt: '.MD',
       size: 2,
       modified: '',
@@ -163,92 +146,52 @@ describe('file-tree-adapter', () => {
     expect(documentsToTreePaths([lower, upper])).toEqual(['name.md', 'name.MD']);
   });
 
-  test('a lone doubled extension with no sibling still gets its real filename', () => {
-    expect(
-      documentsToTreePaths([
-        { kind: 'document', docName: 'notes.md', docExt: '.md', size: 1, modified: '' },
-      ]),
-    ).toEqual(['notes.md.md']);
-    expect(
-      documentsToTreePaths([
-        { kind: 'document', docName: 'docs/guide.md', docExt: '.md', size: 1, modified: '' },
-      ]),
-    ).toEqual(['docs/guide.md.md']);
-  });
-
-  test('every returned tree path is unique for adversarial collision input', () => {
-    const entries: FileEntry[] = [
-      { kind: 'document', docName: 'a', docExt: '.md', size: 1, modified: '' },
-      { kind: 'document', docName: 'a.md', docExt: '.md', size: 1, modified: '' },
-      { kind: 'document', docName: 'a.md.md', docExt: '.md', size: 1, modified: '' },
-      { kind: 'document', docName: 'a.md', docExt: '.md', size: 2, modified: '' },
-      { kind: 'document', docName: 'a', docExt: '.md', size: 3, modified: '' },
-      { kind: 'document', docName: 'b.mdx', docExt: '.mdx', size: 1, modified: '' },
-      { kind: 'document', docName: 'b', docExt: '.mdx', size: 1, modified: '' },
-    ];
-    const paths = documentsToTreePaths(entries);
-    expect(new Set(paths).size).toBe(paths.length);
-    expect(paths).toEqual(['a.md', 'a.md.md', 'a.md.md.md', 'b.mdx.mdx', 'b.mdx']);
-  });
-
   test('a doubled extension sharing a stem with an .md/.mdx pair stays collapsed but never duplicates', () => {
     const entries: FileEntry[] = [
-      { kind: 'document', docName: 'a.md', docExt: '.md', size: 1, modified: '' },
-      { kind: 'document', docName: 'a.mdx', docExt: '.mdx', size: 2, modified: '' },
-      { kind: 'document', docName: 'a.md', docExt: '.md', size: 3, modified: '' },
+      { kind: 'document', documentPath: 'a.md', docExt: '.md', size: 1, modified: '' },
+      { kind: 'document', documentPath: 'a.mdx', docExt: '.mdx', size: 2, modified: '' },
+      { kind: 'document', documentPath: 'a.md', docExt: '.md', size: 3, modified: '' },
     ];
     const paths = documentsToTreePaths(entries);
     expect(new Set(paths).size).toBe(paths.length);
     expect(paths).toEqual(['a.md', 'a.mdx']);
   });
 
-  test('converts Trees file and directory paths back to app paths', () => {
-    expect(treeFilePathToDocName('docs/guide.md')).toBe('docs/guide');
-    expect(treeFilePathToDocName('docs/guide')).toBe('docs/guide');
+  test('converts Trees directory paths to folder paths and back', () => {
     expect(treeDirectoryPathToFolderPath('docs/')).toBe('docs');
     expect(folderPathToTreeDirectoryPath('docs')).toBe('docs/');
-    expect(treePathToAppPath('docs/guide.md')).toBe('docs/guide');
-    expect(treePathToAppPath('docs/')).toBe('docs');
   });
 
   test('collects canonical folder paths from flat documents', () => {
     expect(
       collectTreeFolderPathsFromDocuments([
-        doc('docs/guide'),
-        doc('docs/nested/page'),
+        doc('docs/guide.md'),
+        doc('docs/nested/page.md'),
         { kind: 'folder', path: 'empty/child', size: 0, modified: '2026-01-01T00:00:00Z' },
-        doc('README'),
+        doc('README.md'),
       ]),
     ).toEqual(['docs/', 'docs/nested/', 'empty/', 'empty/child/']);
   });
 
-  test('excludes .ok/** from collected folder paths (skills are not tree folders)', () => {
+  test('excludes .openknowledge/** from collected folder paths (skills are not tree folders)', () => {
     expect(
       collectTreeFolderPathsFromDocuments([
-        doc('docs/guide'),
-        doc('.ok/skills/my-skill/SKILL'),
-        { kind: 'folder', path: '.ok/skills/my-skill', size: 0, modified: '' },
-        doc('notes/.ok/templates/daily'),
+        doc('docs/guide.md'),
+        doc('.openknowledge/skills/my-skill/SKILL.md'),
+        { kind: 'folder', path: '.openknowledge/skills/my-skill', size: 0, modified: '' },
+        doc('notes/.openknowledge/templates/daily.md'),
       ]),
     ).toEqual(['docs/']);
   });
 
-  test('includeOkFolders admits .ok folder paths for the revealed tree', () => {
+  test('treats the retired .ok name and case variants as config folders', () => {
     const entries = [
-      doc('docs/guide'),
-      doc('.ok/skills/my-skill/SKILL'),
-      { kind: 'folder' as const, path: '.ok/skills/my-skill', size: 0, modified: '' },
-      doc('notes/.ok/templates/daily'),
+      doc('docs/guide.md'),
+      doc('.ok/skills/my-skill/SKILL.md'),
+      { kind: 'folder' as const, path: '.OPEN-KNOWLEDGE/skills', size: 0, modified: '' },
+      doc('notes/.ok/templates/daily.md'),
+      doc('notes/.Open-Knowledge/templates/weekly.md'),
     ];
-    expect(collectTreeFolderPathsFromDocuments(entries, { includeOkFolders: true })).toEqual([
-      '.ok/',
-      '.ok/skills/',
-      '.ok/skills/my-skill/',
-      'docs/',
-      'notes/',
-      'notes/.ok/',
-      'notes/.ok/templates/',
-    ]);
     expect(collectTreeFolderPathsFromDocuments(entries)).toEqual(['docs/']);
   });
 
@@ -269,11 +212,11 @@ describe('file-tree-adapter', () => {
     });
   });
 
-  test('converts create destinations to create-page paths', () => {
-    expect(createPagePathFromTreeDestination('file', 'docs/new-note')).toBe('docs/new-note.md');
-    expect(createPagePathFromTreeDestination('folder', 'docs/new-folder/')).toBe(
-      'docs/new-folder/index.md',
-    );
+  test('names a new file past a page whose name differs only by letter case, which the server would refuse', () => {
+    expect(createTreePlaceholder('file', '', ['untitled.md', 'notes/'])).toEqual({
+      addPath: 'Untitled 2.md',
+      renamePath: 'Untitled 2.md',
+    });
   });
 
   test('computes server move destinations from Trees drop targets', () => {
@@ -311,49 +254,15 @@ describe('file-tree-adapter', () => {
     expect(parentFolderPathForTreeItemDropTarget('assets/cat.png', false)).toBe('assets');
     expect(parentFolderPathForTreeItemDropTarget('README.md', false)).toBe('');
 
-    expect(uploadParentDocNameForFolderDrop('docs', 'clip.pdf')).toBe('docs/clip.pdf');
-    expect(uploadParentDocNameForFolderDrop('docs/', 'clip.pdf')).toBe('docs/clip.pdf');
-    expect(uploadParentDocNameForFolderDrop('', 'clip.pdf')).toBe('clip.pdf');
-
-    const formData = new FormData();
-    appendSidebarUploadFields(formData, 'docs', 'clip.pdf');
-    expect(formData.get('parentDocName')).toBe('docs/clip.pdf');
-    expect(formData.get('placement')).toBe('parent-dir');
+    expect(uploadParentPathForFolderDrop('docs', 'clip.pdf')).toBe('docs/clip.pdf');
+    expect(uploadParentPathForFolderDrop('docs/', 'clip.pdf')).toBe('docs/clip.pdf');
+    expect(uploadParentPathForFolderDrop('', 'clip.pdf')).toBe('clip.pdf');
 
     expect(uploadedPathForSidebarDrop('docs', { src: 'clip.pdf' })).toBe('docs/clip.pdf');
     expect(
       uploadedPathForSidebarDrop('docs', { src: 'ignored.pdf', path: '/assets/clip.pdf' }),
     ).toBe('assets/clip.pdf');
     expect(uploadedPathForSidebarDrop('', { src: 'clip.pdf', deduped: true })).toBe('clip.pdf');
-  });
-
-  test('classifies uploaded sidebar files for optimistic entries', () => {
-    const md = fileEntryFromUploadedPath('docs/notes.md', new File(['hello'], 'notes.md'));
-    expect(md).toMatchObject({
-      kind: 'document',
-      docName: 'docs/notes',
-      docExt: '.md',
-      size: 5,
-    });
-
-    const mdx = fileEntryFromUploadedPath('docs/card.mdx', new File(['x'], 'card.mdx'));
-    expect(mdx).toMatchObject({
-      kind: 'document',
-      docName: 'docs/card',
-      docExt: '.mdx',
-      size: 1,
-    });
-
-    const asset = fileEntryFromUploadedPath('img/photo.png', new File(['image'], 'photo.png'));
-    expect(asset).toMatchObject({
-      kind: 'asset',
-      path: 'img/photo.png',
-      assetExt: 'png',
-      mediaKind: 'image',
-      size: 5,
-    });
-
-    expect(fileEntryFromUploadedPath('Makefile', new File(['build'], 'Makefile'))).toBeNull();
   });
 
   test('detects external file drags without swallowing sidebar drags', () => {
@@ -381,10 +290,9 @@ describe('file-tree-adapter', () => {
 
     expect(treeItemToTarget(file, [])).toEqual({
       kind: 'file',
-      name: 'guide',
-      path: 'docs/guide',
+      name: 'guide.md',
+      path: 'docs/guide.md',
       treePath: 'docs/guide.md',
-      docExt: '.md',
     });
     expect(treeItemToTarget(folder, [])).toEqual({
       kind: 'folder',
@@ -396,95 +304,12 @@ describe('file-tree-adapter', () => {
     expect(relativePathForTreeItem(folder)).toBe('docs');
   });
 
-  test('treeItemToTarget detects .mdx and surfaces it via docExt', () => {
-    const mdxFile = menuItem('docs/guide.mdx', 'file');
-    expect(treeItemToTarget(mdxFile, [])).toEqual({
-      kind: 'file',
-      name: 'guide',
-      path: 'docs/guide',
-      treePath: 'docs/guide.mdx',
-      docExt: '.mdx',
-    });
-  });
-
-  test('docNameToTreePath honors a per-doc extension; defaults to .md', () => {
-    expect(docNameToTreePath('README')).toBe('README.md');
-    expect(docNameToTreePath('README', '.md')).toBe('README.md');
-    expect(docNameToTreePath('docs/guide', '.mdx')).toBe('docs/guide.mdx');
-    expect(docNameToTreePath('docs/guide.mdx', '.mdx')).toBe('docs/guide.mdx');
-  });
-
-  test('treeFilePathToDocName strips both .md and .mdx suffixes', () => {
-    expect(treeFilePathToDocName('docs/guide.md')).toBe('docs/guide');
-    expect(treeFilePathToDocName('docs/guide.mdx')).toBe('docs/guide');
-  });
-
-  test('treeFilePathToDocumentDocName preserves exact document identities', () => {
-    const documents: FileEntry[] = [
-      {
-        kind: 'document',
-        docName: 'docs/guide.mdx',
-        docExt: '.mdx',
-        size: 0,
-        modified: '',
-      },
-    ];
-
-    expect(treeFilePathToDocumentDocName('docs/guide.mdx', documents)).toBe('docs/guide.mdx');
-    expect(treeFilePathToDocumentDocName('docs/missing.mdx', documents)).toBe('docs/missing');
-  });
-
-  test('treeFilePathToDocumentDocName preserves an extension row beside the opposite document extension', () => {
-    const documents: FileEntry[] = [
-      {
-        kind: 'document',
-        docName: 'docs/guide',
-        docExt: '.mdx',
-        size: 0,
-        modified: '',
-      },
-      {
-        kind: 'asset',
-        path: 'docs/guide.md',
-        assetExt: 'md',
-        mediaKind: null,
-        size: 0,
-        modified: '',
-      },
-    ];
-
-    expect(treeFilePathToDocumentDocName('docs/guide.md', documents)).toBe('docs/guide.md');
-  });
-
-  test('treeFilePathToDocumentDocName preserves extension rows when both variants are generic entries', () => {
-    const documents: FileEntry[] = [
-      {
-        kind: 'asset',
-        path: 'docs/guide.md',
-        assetExt: 'md',
-        mediaKind: null,
-        size: 0,
-        modified: '',
-      },
-      {
-        kind: 'asset',
-        path: 'docs/guide.mdx',
-        assetExt: 'mdx',
-        mediaKind: null,
-        size: 0,
-        modified: '',
-      },
-    ];
-
-    expect(treeFilePathToDocumentDocName('docs/guide.md', documents)).toBe('docs/guide.md');
-  });
-
   test('treeItemToTarget preserves exact document identities when present', () => {
     const mdxFile = menuItem('docs/guide.mdx', 'file');
     const documents: FileEntry[] = [
       {
         kind: 'document',
-        docName: 'docs/guide.mdx',
+        documentPath: 'docs/guide.mdx',
         docExt: '.mdx',
         size: 0,
         modified: '',
@@ -493,23 +318,27 @@ describe('file-tree-adapter', () => {
 
     expect(treeItemToTarget(mdxFile, documents)).toEqual({
       kind: 'file',
-      name: 'guide',
+      name: 'guide.mdx',
       path: 'docs/guide.mdx',
       treePath: 'docs/guide.mdx',
-      docExt: '.mdx',
     });
   });
 
-  test('documentsToTreePaths uses each doc.docExt; absent docExt defaults to .md', () => {
-    expect(
-      documentsToTreePaths([
-        { kind: 'document', docName: 'README', size: 0, modified: '' },
-        { kind: 'document', docName: 'docs/guide', docExt: '.mdx', size: 0, modified: '' },
-        { kind: 'document', docName: 'docs/legacy', docExt: '.md', size: 0, modified: '' },
-        { kind: 'folder', path: 'empty', size: 0, modified: '' },
-      ]),
-    ).toEqual(['README.md', 'docs/guide.mdx', 'docs/legacy.md', 'empty/']);
-  });
+  test.each(['report.csv', 'data.json'])(
+    'treeItemToTarget treats the listed text document %s as a document target',
+    (documentPath) => {
+      const documents: FileEntry[] = [
+        { kind: 'document', documentPath, docExt: '', size: 8, modified: '' },
+      ];
+
+      expect(treeItemToTarget(menuItem(documentPath, 'file'), documents)).toEqual({
+        kind: 'file',
+        name: documentPath,
+        path: documentPath,
+        treePath: documentPath,
+      });
+    },
+  );
 
   test('fileEntryToTreePath preserves referenced asset paths', () => {
     expect(
@@ -522,76 +351,6 @@ describe('file-tree-adapter', () => {
         modified: '',
       }),
     ).toBe('docs/photo.png');
-  });
-
-  test('treeItemToTarget(item, documents) returns the entry-authoritative docExt for an extensionless .md tree path', () => {
-    const item: ContextMenuItem = {
-      kind: 'file',
-      name: 'Untitled',
-      path: 'Untitled',
-    };
-    const documents: FileEntry[] = [
-      { kind: 'document', docName: 'Untitled', docExt: '.md', size: 0, modified: '' },
-    ];
-
-    const target = treeItemToTarget(item, documents);
-
-    expect(target.kind).toBe('file');
-    expect(target.path).toBe('Untitled');
-    expect(target.docExt).toBe('.md');
-  });
-
-  test('treeItemToTarget(item, documents) returns .mdx when the entry advertises it for an extensionless tree path', () => {
-    const item: ContextMenuItem = {
-      kind: 'file',
-      name: 'Untitled',
-      path: 'Untitled',
-    };
-    const documents: FileEntry[] = [
-      { kind: 'document', docName: 'Untitled', docExt: '.mdx', size: 0, modified: '' },
-    ];
-
-    const target = treeItemToTarget(item, documents);
-
-    expect(target.kind).toBe('file');
-    expect(target.docExt).toBe('.mdx');
-  });
-
-  test('treeItemToTarget(item, documents) falls back to .md when DocumentEntry has undefined docExt', () => {
-    const item: ContextMenuItem = { kind: 'file', name: 'Untitled', path: 'Untitled' };
-    const documents: FileEntry[] = [
-      { kind: 'document', docName: 'Untitled', docExt: undefined, size: 0, modified: '' },
-    ];
-    expect(treeItemToTarget(item, documents).docExt).toBe('.md');
-  });
-  test('treeItemToTarget(item, documents) falls back to .md when no entry exists for an extensionless tree path', () => {
-    const item: ContextMenuItem = {
-      kind: 'file',
-      name: 'Untitled',
-      path: 'Untitled',
-    };
-    const documents: FileEntry[] = [];
-
-    expect(treeItemToTarget(item, documents).docExt).toBe('.md');
-  });
-
-  test('buildTrashAbsPath(treeItemToTarget(item, documents)) produces a workspace path with the on-disk extension', () => {
-    const item: ContextMenuItem = {
-      kind: 'file',
-      name: 'Untitled',
-      path: 'Untitled',
-    };
-    const documents: FileEntry[] = [
-      { kind: 'document', docName: 'Untitled', docExt: '.md', size: 0, modified: '' },
-    ];
-    const target = treeItemToTarget(item, documents);
-
-    const absPath = buildTrashAbsPath(target, {
-      contentDir: '/workspace',
-      pathSeparator: '/',
-    });
-
-    expect(absPath).toBe('/workspace/Untitled.md');
   });
 
   test('treeItemToTarget(item, documents) classifies asset-shaped paths explicitly', () => {
@@ -609,7 +368,6 @@ describe('file-tree-adapter', () => {
       path: 'docs/photo.png',
       treePath: 'docs/photo.png',
     });
-    expect(target.docExt).toBeUndefined();
   });
 
   test('treeItemToTarget(item, documents) restores an extensionless asset target from documents', () => {
@@ -661,14 +419,6 @@ describe('file-tree-adapter', () => {
     const target = treeItemToTarget(item, documents);
 
     expect(target.kind).toBe('file');
-    expect(target.docExt).toBe('.md');
     expect(target.path).toBe('docs/photo');
-  });
-});
-
-describe('docNameToTreePath — editable text docs', () => {
-  test('maps a text docName to the tree path verbatim (no .md appended)', () => {
-    expect(docNameToTreePath('src/util.ts')).toBe('src/util.ts');
-    expect(docNameToTreePath('config.json')).toBe('config.json');
   });
 });

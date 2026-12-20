@@ -1,5 +1,5 @@
 /**
- * Per precedent #57, an agent-authored byte the human never touched must survive that settlement.
+ * Per precedent #fidelity-bar-at-intake, an agent-authored byte the human never touched must survive that settlement.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
@@ -45,12 +45,12 @@ function findXmlTextContaining(
 }
 
 async function seedThenMaybeEdit(opts: { body: string; editMarker?: string }): Promise<string> {
-  const docName = `nbsp-${crypto.randomUUID()}`;
-  const client: TestClient = await createTestClient(server.port, docName, {
+  const documentPath = `nbsp-${crypto.randomUUID()}.md`;
+  const client: TestClient = await createTestClient(server.port, documentPath, {
     skipInvariantWatcher: true,
   });
   try {
-    await agentWriteMd(server.port, opts.body, { docName, position: 'replace' });
+    await agentWriteMd(server.port, opts.body, { documentPath, position: 'replace' });
     await pollUntil(() => client.ytext.toString().includes('bar'), 5000);
     await awaitDocQuiescence(client.doc);
     expect(client.ytext.toString()).toContain(NBSP);

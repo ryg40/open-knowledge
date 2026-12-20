@@ -1,4 +1,4 @@
-import { toWikiLinkSlug } from '@inkeep/open-knowledge-core';
+import { toWikiLinkSlug } from '@inkeep/openknowledge-core';
 import { beforeEach, describe, expect, test } from 'vitest';
 import {
   resetLinkValidationPolicyForTest,
@@ -48,7 +48,7 @@ describe('markdownSourceLinkClass', () => {
 
   test('existing root-absolute docs keep the normal internal class', () => {
     expect(
-      markdownSourceLinkClass('/docs/page.md', 'README', makeCache({ pages: ['docs/page'] })),
+      markdownSourceLinkClass('/docs/page.md', 'README', makeCache({ pages: ['docs/page.md'] })),
     ).toBe('cm-md-internal-link');
   });
 

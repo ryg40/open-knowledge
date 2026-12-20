@@ -1,11 +1,10 @@
 /**
- * Agent writes are byte-faithful (precedent #38, Y.Text-is-truth): the bytes the agent submits land
+ * Agent writes are byte-faithful (precedent #ytext-is-truth, Y.Text-is-truth): the bytes the agent submits land
  * in `Y.Text('source')` verbatim.
  */
 
 import type { ServerResponse } from 'node:http';
 import { REFUSAL_OUTCOMES } from './agent-write-outcome.ts';
-import { stripDocExtension } from './doc-extensions.ts';
 import { errorResponse } from './http/error-response.ts';
 
 const FIX_HINT =
@@ -61,13 +60,17 @@ export function frontmatterRefusalDetail(err: FrontmatterMalformedError): string
   return `${err.parseError}. ${err.hint ?? FIX_HINT}`;
 }
 
+const loggedRefusals = new WeakSet<FrontmatterMalformedError>();
+
 export function logFrontmatterRefusal(err: FrontmatterMalformedError, handler: string): void {
+  if (loggedRefusals.has(err)) return;
+  loggedRefusals.add(err);
   console.warn(
     JSON.stringify({
       event: 'frontmatter-malformed-write-refused',
       handler,
       class: frontmatterRefusalClass(err),
-      'doc.name': stripDocExtension(err.file),
+      'doc.name': err.file,
       parseError: err.parseError,
     }),
   );
@@ -79,13 +82,19 @@ export function respondFrontmatterMalformed(
   handler: string,
 ): void {
   logFrontmatterRefusal(err, handler);
-  errorResponse(res, 400, 'urn:ok:error:frontmatter-malformed', 'Frontmatter YAML is malformed.', {
-    handler,
-    detail: frontmatterRefusalDetail(err),
-    extensions: {
-      file: err.file,
-      parseError: err.parseError,
-      ...REFUSAL_OUTCOMES['urn:ok:error:frontmatter-malformed'],
+  errorResponse(
+    res,
+    400,
+    'urn:openknowledge:error:frontmatter-malformed',
+    'Frontmatter YAML is malformed.',
+    {
+      handler,
+      detail: frontmatterRefusalDetail(err),
+      extensions: {
+        file: err.file,
+        parseError: err.parseError,
+        ...REFUSAL_OUTCOMES['urn:openknowledge:error:frontmatter-malformed'],
+      },
     },
-  });
+  );
 }

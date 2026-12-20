@@ -1,45 +1,55 @@
 import {
+  parseBrainSkillBundleDoc,
   parseManagedArtifactName,
-  parseProjectSkillBundleDoc,
-} from '@inkeep/open-knowledge-core/constants/cc1';
-import { RESERVED_PROJECT_SKILL_NAME } from '@inkeep/open-knowledge-core/constants/editors';
-import { isSkillRefCandidate, SKILL_REF_RE } from '@inkeep/open-knowledge-core/constants/skills';
-import type { SkillScope } from '@inkeep/open-knowledge-core/schemas/api';
+} from '@inkeep/openknowledge-core/constants/cc1';
+import {
+  hasReservedSkillNamePrefix,
+  isSkillRefCandidate,
+  SKILL_REF_RE,
+} from '@inkeep/openknowledge-core/constants/skills';
+import { artifactLinkHash } from '@inkeep/openknowledge-core/doc-route';
+import { DocumentPathSchema } from '@inkeep/openknowledge-core/document-path';
+import type { SkillScope } from '@inkeep/openknowledge-core/schemas/api';
 import { Extension } from '@tiptap/core';
 import type { Node as PMNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
+import { docNavigationTarget, hashFromDocNavigationTarget } from '@/components/navigation-targets';
 import { requestSkillsDockExpanded } from '@/components/skills-dock-expanded-store';
-import { hashFromDocName, hashFromSkillFile, hashFromSkillPreview } from '@/lib/doc-hash';
-import { skillEntryFileLiveDocName, skillEntryLiveDocName } from '@/lib/managed-artifact-doc-name';
+import { pushRoute } from '@/lib/app-route';
+import { hashFromDocPath, hashFromSkillFile, hashFromSkillPreview } from '@/lib/doc-hash';
+import { skillEntryFileLivePath, skillEntryLivePath } from '@/lib/managed-artifact-doc-name';
 import { getSkillNameSnapshot, skillRefNavHashForHit } from '@/lib/skill-name-set';
 import { resolveSkillRef } from '@/lib/skills-api';
+import { isStudioDoc } from '@/lib/studio-doc-views';
 
 export const BUNDLE_PATH_RE = /^\.?\/?((?:references|scripts)(?:\/[A-Za-z0-9_-][A-Za-z0-9._-]*)+)$/;
 
 export { isSkillRefCandidate, SKILL_REF_RE };
 
-export function skillDocTarget(docName: string): { scope: SkillScope; name: string } | null {
-  const inPlace = parseProjectSkillBundleDoc(docName);
+export function skillDocTarget(documentPath: string): { scope: SkillScope; name: string } | null {
+  const inPlace = parseBrainSkillBundleDoc(documentPath);
   if (inPlace) return { scope: 'project', name: inPlace.name };
-  const managed = parseManagedArtifactName(docName);
+  const managed = parseManagedArtifactName(documentPath);
   if (managed?.kind === 'skill') return { scope: managed.scope, name: managed.name };
   return null;
 }
 
 export function skillBundlePathNavHash(
   target: { scope: SkillScope; name: string },
-  skillDocName: string,
+  skillPath: string,
   path: string,
 ): string {
   const ext = path.slice(path.lastIndexOf('.') + 1).toLowerCase();
-  const editable =
-    (ext === 'md' || ext === 'mdx') && !target.name.startsWith(RESERVED_PROJECT_SKILL_NAME);
+  const editable = (ext === 'md' || ext === 'mdx') && !hasReservedSkillNamePrefix(target.name);
   if (!editable) return hashFromSkillFile({ ...target, path });
-  const skillPath = target.scope === 'project' ? `${skillDocName}.md` : '';
-  return hashFromDocName(
-    skillEntryFileLiveDocName({ scope: target.scope, name: target.name, path: skillPath }, path),
-  );
+  if (target.scope !== 'project') {
+    return artifactLinkHash(
+      skillEntryFileLivePath({ scope: target.scope, name: target.name, path: '' }, path),
+    );
+  }
+  const skillDir = skillPath.replace(/(?:^|\/)SKILL\.mdx?$/i, '');
+  return hashFromDocPath(DocumentPathSchema.parse(skillDir === '' ? path : `${skillDir}/${path}`));
 }
 
 function pathOfCodeSpan(node: PMNode): string | null {
@@ -99,19 +109,19 @@ function buildDecorations(doc: PMNode): DecorationSet {
 const key = new PluginKey<DecorationSet>('okSkillPathLinks');
 
 export const SkillPathLinks = Extension.create<{
-  docName: string;
+  documentPath: string;
   onBundlePathClick?: (path: string) => boolean;
 }>({
   name: 'skillPathLinks',
 
   addOptions() {
-    return { docName: '' };
+    return { documentPath: '' };
   },
 
   addProseMirrorPlugins() {
-    const docName = this.options.docName;
+    const documentPath = this.options.documentPath;
     const onBundlePathClick = this.options.onBundlePathClick;
-    const target = skillDocTarget(docName);
+    const target = skillDocTarget(documentPath);
     if (target === null) return [];
     return [
       new Plugin<DecorationSet>({
@@ -132,27 +142,35 @@ export const SkillPathLinks = Extension.create<{
             if (slug !== undefined) {
               const known = getSkillNameSnapshot();
               const hit = known?.get(slug);
+              const view = isStudioDoc(documentPath) ? 'studio' : 'plain';
               if (hit !== undefined) {
-                window.location.hash = skillRefNavHashForHit(slug, hit);
+                pushRoute(skillRefNavHashForHit(slug, hit, view));
               } else {
                 void resolveSkillRef({ ref: slug, scope: target.scope, from: target.name }).then(
                   (r) => {
                     if (r.ok && r.kind === 'local' && r.scope && r.name) {
-                      window.location.hash = hashFromDocName(
-                        skillEntryLiveDocName({
-                          scope: r.scope,
-                          name: r.name,
-                          path: r.dir !== undefined ? `${r.dir}/SKILL.md` : '',
-                        }),
+                      pushRoute(
+                        hashFromDocNavigationTarget(
+                          docNavigationTarget(
+                            skillEntryLivePath({
+                              scope: r.scope,
+                              name: r.name,
+                              path: r.dir !== undefined ? `${r.dir}/SKILL.md` : '',
+                            }),
+                            view,
+                          ),
+                        ),
                       );
                     } else if (r.ok && r.kind === 'import' && r.source && r.ref) {
-                      window.location.hash = hashFromSkillPreview({
-                        flavor: 'explore',
-                        source: r.source,
-                        name: r.ref,
-                        subtitle: r.source,
-                        level: target.scope,
-                      });
+                      pushRoute(
+                        hashFromSkillPreview({
+                          flavor: 'explore',
+                          source: r.source,
+                          name: r.ref,
+                          subtitle: r.source,
+                          level: target.scope,
+                        }),
+                      );
                     } else {
                       requestSkillsDockExpanded();
                     }
@@ -166,7 +184,7 @@ export const SkillPathLinks = Extension.create<{
             const path = node ? pathOfCodeSpan(node) : null;
             if (path === null) return false;
             if (onBundlePathClick?.(path) === true) return true;
-            window.location.hash = skillBundlePathNavHash(target, docName, path);
+            pushRoute(skillBundlePathNavHash(target, documentPath, path));
             return true;
           },
         },

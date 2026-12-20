@@ -1,13 +1,20 @@
-import { normalizeDocRelativeAssetUrl } from '@inkeep/open-knowledge-core/markdown/resolve-image-url';
-import { resolveAssetProjectPath } from '@inkeep/open-knowledge-core/utils/link-targets';
+import { normalizeDocRelativeAssetUrl } from '@inkeep/openknowledge-core/markdown/resolve-image-url';
+import {
+  htmlAttributeUrl,
+  resolveAssetBrainPath,
+} from '@inkeep/openknowledge-core/utils/link-targets';
 import { type Editor, Extension } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
-import { Plugin, PluginKey } from '@tiptap/pm/state';
+import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { ReactRenderer } from '@tiptap/react';
 import { BareImg, type ImageProps } from '../components/Image';
+import { normalizeDocRelativeSrcset } from './media-render-props.ts';
+import { plainTextInsertion } from './plain-text-insertion';
 
 const pluginKey = new PluginKey<DecorationSet>('bareHtmlImageDecoration');
+
+export const BARE_HTML_IMAGE_RENDER_CLASS = 'ok-bare-html-image-render';
 
 interface BareTagMatch {
   index: number;
@@ -51,19 +58,14 @@ export function findBareHtmlImageTags(text: string): BareTagMatch[] {
   return matches;
 }
 
-function imagePropsFromElement(image: HTMLImageElement, sourceDocName: string): ImageProps | null {
-  const src = image.getAttribute('src');
-  if (src === null || resolveAssetProjectPath(src, sourceDocName, { literal: false }) === null) {
-    return null;
-  }
-
+export function imageElementProps(image: Element): ImageProps {
   const loading = image.getAttribute('loading');
   const decoding = image.getAttribute('decoding');
   const fetchpriority = image.getAttribute('fetchpriority');
   const crossorigin = image.getAttribute('crossorigin');
   const referrerpolicy = image.getAttribute('referrerpolicy');
   return {
-    src: normalizeDocRelativeAssetUrl(src, sourceDocName),
+    src: image.getAttribute('src') ?? undefined,
     alt: image.getAttribute('alt') ?? '',
     width: image.getAttribute('width') ?? undefined,
     height: image.getAttribute('height') ?? undefined,
@@ -96,14 +98,35 @@ function imagePropsFromElement(image: HTMLImageElement, sourceDocName: string): 
   };
 }
 
-export function parseBareHtmlImage(raw: string, sourceDocName: string): ImageProps | null {
+function imagePropsFromElement(
+  image: HTMLImageElement,
+  sourceDocumentPath: string,
+): ImageProps | null {
+  const written = image.getAttribute('src');
+  const src = written === null ? null : htmlAttributeUrl(written);
+  if (src === null || resolveAssetBrainPath(src, sourceDocumentPath, { literal: false }) === null) {
+    return null;
+  }
+
+  const props = imageElementProps(image);
+  return {
+    ...props,
+    src: normalizeDocRelativeAssetUrl(src, sourceDocumentPath),
+    srcset:
+      props.srcset === undefined
+        ? undefined
+        : normalizeDocRelativeSrcset(props.srcset, sourceDocumentPath),
+  };
+}
+
+export function parseBareHtmlImage(raw: string, sourceDocumentPath: string): ImageProps | null {
   if (!raw.startsWith('<img') || raw.endsWith('/>')) return null;
   const template = document.createElement('template');
   template.innerHTML = raw;
   if (template.content.childNodes.length !== 1) return null;
   const image = template.content.firstElementChild;
   if (!(image instanceof HTMLImageElement)) return null;
-  return imagePropsFromElement(image, sourceDocName);
+  return imagePropsFromElement(image, sourceDocumentPath);
 }
 
 function isLiteralOnlyContext(node: ProseMirrorNode, parent: ProseMirrorNode | null): boolean {
@@ -117,13 +140,13 @@ function isLiteralOnlyContext(node: ProseMirrorNode, parent: ProseMirrorNode | n
 
 export function findRenderableBareHtmlImages(
   doc: ProseMirrorNode,
-  sourceDocName: string,
+  sourceDocumentPath: string,
 ): RenderableBareHtmlImage[] {
   const images: RenderableBareHtmlImage[] = [];
   doc.descendants((node, pos, parent) => {
     if (!node.isText || node.text === undefined || isLiteralOnlyContext(node, parent)) return;
     for (const match of findBareHtmlImageTags(node.text)) {
-      const props = parseBareHtmlImage(match.raw, sourceDocName);
+      const props = parseBareHtmlImage(match.raw, sourceDocumentPath);
       if (props === null) continue;
       const from = pos + match.index;
       images.push({ ...match, from, to: from + match.raw.length, props });
@@ -135,10 +158,10 @@ export function findRenderableBareHtmlImages(
 function buildDecorations(
   doc: ProseMirrorNode,
   editor: Editor,
-  sourceDocName: string,
+  sourceDocumentPath: string,
 ): DecorationSet {
   const decorations: Decoration[] = [];
-  for (const match of findRenderableBareHtmlImages(doc, sourceDocName)) {
+  for (const match of findRenderableBareHtmlImages(doc, sourceDocumentPath)) {
     const { from, to, props } = match;
     let renderer: ReactRenderer<typeof BareImg> | null = null;
     decorations.push(
@@ -153,7 +176,7 @@ function buildDecorations(
             editor,
             props,
             as: 'span',
-            className: 'ok-bare-html-image-render',
+            className: BARE_HTML_IMAGE_RENDER_CLASS,
           });
           renderer.element.setAttribute('contenteditable', 'false');
           return renderer.element;
@@ -169,7 +192,16 @@ function buildDecorations(
   return DecorationSet.create(doc, decorations);
 }
 
-export function createBareHtmlImageDecoration(sourceDocName: string): Extension {
+function needsImageScan(transaction: Transaction, previous: DecorationSet): boolean {
+  if (!transaction.docChanged) return false;
+  if (previous !== DecorationSet.empty) return true;
+  const insertion = plainTextInsertion(transaction);
+  if (!insertion) return true;
+  const block = transaction.doc.resolve(insertion.from).parent;
+  return block.textContent.includes('<img');
+}
+
+export function createBareHtmlImageDecoration(sourceDocumentPath: string): Extension {
   return Extension.create({
     name: 'bareHtmlImageDecoration',
     addProseMirrorPlugins() {
@@ -178,11 +210,11 @@ export function createBareHtmlImageDecoration(sourceDocName: string): Extension 
         new Plugin<DecorationSet>({
           key: pluginKey,
           state: {
-            init: (_, state) => buildDecorations(state.doc, editor, sourceDocName),
-            apply: (transaction, previous) =>
-              transaction.docChanged
-                ? buildDecorations(transaction.doc, editor, sourceDocName)
-                : previous.map(transaction.mapping, transaction.doc),
+            init: (_, state) => buildDecorations(state.doc, editor, sourceDocumentPath),
+            apply(transaction, previous) {
+              if (!needsImageScan(transaction, previous)) return previous;
+              return buildDecorations(transaction.doc, editor, sourceDocumentPath);
+            },
           },
           props: {
             decorations: (state) => pluginKey.getState(state) ?? DecorationSet.empty,

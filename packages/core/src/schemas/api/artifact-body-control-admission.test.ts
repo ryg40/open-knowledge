@@ -1,25 +1,10 @@
 import { describe, expect, test } from 'vitest';
-import {
-  SkillMoveRequestSchema,
-  SkillPutRequestSchema,
-  TemplateMoveRequestSchema,
-  TemplatePutRequestSchema,
-} from './tags-search.ts';
+import { SkillMoveRequestSchema, SkillPutRequestSchema } from './tags-search.ts';
 
 const excludedCodePoints = Array.from({ length: 32 }, (_, code) => code).filter(
   (code) => ![9, 10, 13].includes(code),
 );
 const fields = [
-  {
-    label: 'TemplatePutRequestSchema',
-    schema: TemplatePutRequestSchema,
-    request: { folder: '', name: 'meeting' },
-  },
-  {
-    label: 'TemplateMoveRequestSchema',
-    schema: TemplateMoveRequestSchema,
-    request: { fromFolder: '', fromName: 'meeting', toFolder: '', toName: 'renamed' },
-  },
   {
     label: 'SkillPutRequestSchema',
     schema: SkillPutRequestSchema,
@@ -53,8 +38,8 @@ describe.each(fields)('$label incoming body admission', ({ schema, request }) =>
     expect(schema.parse({ ...request, body }).body).toBe(body);
   });
 
-  test('keeps omitted body valid for metadata-only moves and writes', () => {
-    expect(schema.parse(request).body).toBeUndefined();
+  test('only a move can omit the body', () => {
+    expect(schema.safeParse(request).success).toBe(schema === SkillMoveRequestSchema);
   });
 
   test('reports a sole NUL at offset zero and bounds long non-echoing diagnostics', () => {

@@ -1,18 +1,20 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
 import * as Y from 'yjs';
 import { markUserTyping } from '../../src/editor/observers';
 import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
 import {
   agentPatch,
+  agentUndoRequest,
   agentWriteMd,
+  agentWriteMdSession,
   assertBridgeInvariant,
+  awaitConvergedServerText,
   createTestClient,
   createTestServer,
-  getServerState,
   mdManager,
   pollUntil,
   readTestDoc,
@@ -85,7 +87,7 @@ describe('smoke', () => {
   test('server starts, client connects, basic round-trip works', async () => {
     const client = await createTestClient(server.port);
     try {
-      await agentWriteMd(server.port, '# Hello World', { docName: client.docName });
+      await agentWriteMd(server.port, '# Hello World', { documentPath: client.documentPath });
       await pollUntil(() => client.ytext.toString().includes('Hello World'), 5000);
       expect(client.ytext.toString()).toContain('Hello World');
       assertBridgeInvariant(client.ytext, client.fragment);
@@ -118,10 +120,10 @@ describe('wysiwyg-keyboard-typing: WYSIWYG writes', () => {
     try {
       applyMarkdownToFragment(client, '# Disk Test\n\nThis should persist.');
       await pollUntil(
-        () => readTestDoc(server.contentDir, client.docName).includes('Disk Test'),
+        () => readTestDoc(server.contentDir, client.documentPath).includes('Disk Test'),
         5000,
       );
-      const diskContent = readTestDoc(server.contentDir, client.docName);
+      const diskContent = readTestDoc(server.contentDir, client.documentPath);
       expect(diskContent).toContain('Disk Test');
       expect(diskContent).toContain('This should persist');
       assertBridgeInvariant(client.ytext, client.fragment);
@@ -159,10 +161,10 @@ describe('source-codemirror-typing: source mode writes', () => {
         client.ytext.insert(0, '# Source Disk\n\nShould reach disk.');
       });
       await pollUntil(
-        () => readTestDoc(server.contentDir, client.docName).includes('Source Disk'),
+        () => readTestDoc(server.contentDir, client.documentPath).includes('Source Disk'),
         5000,
       );
-      const diskContent = readTestDoc(server.contentDir, client.docName);
+      const diskContent = readTestDoc(server.contentDir, client.documentPath);
       expect(diskContent).toContain('Source Disk');
       assertBridgeInvariant(client.ytext, client.fragment);
     } finally {
@@ -178,7 +180,7 @@ describe('agent-api-write: agent writes', () => {
     const client = await createTestClient(server.port);
     try {
       await agentWriteMd(server.port, '# Agent Heading\n\nAgent wrote this.', {
-        docName: client.docName,
+        documentPath: client.documentPath,
       });
       await pollUntil(() => client.ytext.toString().includes('Agent Heading'), 5000);
       expect(client.ytext.toString()).toContain('Agent Heading');
@@ -195,7 +197,7 @@ describe('agent-api-write: agent writes', () => {
     const client = await createTestClient(server.port);
     try {
       await agentWriteMd(server.port, '# Agent Fragment\n\nVisible in WYSIWYG.', {
-        docName: client.docName,
+        documentPath: client.documentPath,
       });
       await pollUntil(() => serializeFragment(client.fragment).includes('Agent Fragment'), 5000);
       const fragContent = serializeFragment(client.fragment);
@@ -213,13 +215,13 @@ describe('agent-api-write: agent writes', () => {
     const client = await createTestClient(server.port);
     try {
       await agentWriteMd(server.port, '# Agent Disk\n\nPersisted by agent.', {
-        docName: client.docName,
+        documentPath: client.documentPath,
       });
       await pollUntil(
-        () => readTestDoc(server.contentDir, client.docName).includes('Agent Disk'),
+        () => readTestDoc(server.contentDir, client.documentPath).includes('Agent Disk'),
         5000,
       );
-      const diskContent = readTestDoc(server.contentDir, client.docName);
+      const diskContent = readTestDoc(server.contentDir, client.documentPath);
       expect(diskContent).toContain('Agent Disk');
       expect(diskContent).toContain('Persisted by agent');
       assertBridgeInvariant(client.ytext, client.fragment);
@@ -234,7 +236,7 @@ describe('agent-api-write: agent writes', () => {
     const client = await createTestClient(server.port);
     try {
       await agentWriteMd(server.port, '# Header\n\nOriginal body text.', {
-        docName: client.docName,
+        documentPath: client.documentPath,
       });
       await pollUntil(() => client.ytext.toString().includes('Original body text'), 5000);
 
@@ -242,7 +244,7 @@ describe('agent-api-write: agent writes', () => {
         server.port,
         'Original body text',
         'Replaced body text',
-        client.docName,
+        client.documentPath,
       );
       expect(result.ok).toBe(true);
       await pollUntil(() => client.ytext.toString().includes('Replaced body text'), 5000);
@@ -259,10 +261,12 @@ describe('agent-api-write: agent writes', () => {
   }) => {
     const client = await createTestClient(server.port);
     try {
-      await agentWriteMd(server.port, '# Title\n\nFoo bar baz qux.', { docName: client.docName });
+      await agentWriteMd(server.port, '# Title\n\nFoo bar baz qux.', {
+        documentPath: client.documentPath,
+      });
       await pollUntil(() => serializeFragment(client.fragment).includes('Foo bar'), 5000);
 
-      const result = await agentPatch(server.port, 'Foo bar', 'FOO BAR', client.docName);
+      const result = await agentPatch(server.port, 'Foo bar', 'FOO BAR', client.documentPath);
       expect(result.ok).toBe(true);
       await pollUntil(() => serializeFragment(client.fragment).includes('FOO BAR'), 5000);
       const fragContent = serializeFragment(client.fragment);
@@ -280,7 +284,7 @@ describe('agent-api-write: agent writes', () => {
     const client = await createTestClient(server.port);
     try {
       await agentWriteMd(server.port, '# Seed\n\nUntouched content.', {
-        docName: client.docName,
+        documentPath: client.documentPath,
       });
       await pollUntil(() => client.ytext.toString().includes('Untouched content'), 5000);
 
@@ -289,7 +293,7 @@ describe('agent-api-write: agent writes', () => {
         server.port,
         'text-that-is-not-in-the-document',
         'replacement',
-        client.docName,
+        client.documentPath,
       );
       expect(result.ok).toBe(false);
       if (!result.ok) expect(result.status).toBe(404);
@@ -305,10 +309,8 @@ describe('agent-api-write: agent writes', () => {
 describe('file-watcher-disk-to-crdt: disk writes', () => {
   test('file-watcher-disk-to-crdt→Y.Text: disk file change propagates to client Y.Text', async () => {
     await testReset(server.port);
-    await wait(300);
-    const client = await createTestClient(server.port, 'test-doc');
+    const client = await createTestClient(server.port, 'test-doc.md');
     try {
-      await wait(500);
       writeFileSync(
         join(server.contentDir, 'test-doc.md'),
         '# From Disk\n\nWritten externally.',
@@ -324,10 +326,8 @@ describe('file-watcher-disk-to-crdt: disk writes', () => {
 
   test('file-watcher-disk-to-crdt→XmlFragment: disk file change propagates to client XmlFragment', async () => {
     await testReset(server.port);
-    await wait(300);
-    const client = await createTestClient(server.port, 'test-doc');
+    const client = await createTestClient(server.port, 'test-doc.md');
     try {
-      await wait(500);
       writeFileSync(
         join(server.contentDir, 'test-doc.md'),
         '# Disk Fragment\n\nVisible in WYSIWYG from disk.',
@@ -346,14 +346,13 @@ describe('file-watcher-disk-to-crdt: disk writes', () => {
 describe('initial sync and test isolation', () => {
   test('initial sync: server with existing .md file populates client', async () => {
     await testReset(server.port);
-    await wait(300);
     writeFileSync(
       join(server.contentDir, 'test-doc.md'),
       '# Pre-existing\n\nAlready on disk.',
       'utf-8',
     );
 
-    const client = await createTestClient(server.port, 'test-doc');
+    const client = await createTestClient(server.port, 'test-doc.md');
     try {
       await pollUntil(() => client.ytext.toString().includes('Pre-existing'), 5000);
       expect(client.ytext.toString()).toContain('Already on disk');
@@ -364,18 +363,18 @@ describe('initial sync and test isolation', () => {
   });
 
   test('opening a file without edits does not rewrite disk in normalized form', async () => {
-    const docName = `no-op-store-${crypto.randomUUID()}`;
+    const documentPath = `no-op-store-${crypto.randomUUID()}.md`;
     const originalBytes = '# Title\n\n| A | B |\n| - | - |\n| 1 | 22 |\n';
-    const filePath = join(server.contentDir, `${docName}.md`);
+    const filePath = join(server.contentDir, documentPath);
     writeFileSync(filePath, originalBytes, 'utf-8');
-    await wait(500);
+    await server.settleLocalFiles();
 
-    const client = await createTestClient(server.port, docName);
+    const client = await createTestClient(server.port, documentPath);
     try {
       await pollUntil(() => client.ytext.toString().includes('Title'), 5000);
       await wait(800);
 
-      const diskAfter = readTestDoc(server.contentDir, docName);
+      const diskAfter = readTestDoc(server.contentDir, documentPath);
       expect(diskAfter).toBe(originalBytes);
     } finally {
       await client.cleanup();
@@ -383,19 +382,19 @@ describe('initial sync and test isolation', () => {
   });
 
   test('opening a file with frontmatter without edits does not rewrite disk', async () => {
-    const docName = `no-op-fm-${crypto.randomUUID()}`;
+    const documentPath = `no-op-fm-${crypto.randomUUID()}.md`;
     const originalBytes =
       '---\ntitle: Test\ntags: [a, b]\n---\n\n# Content\n\n| A | B |\n| - | - |\n| 1 | 22 |\n';
-    const filePath = join(server.contentDir, `${docName}.md`);
+    const filePath = join(server.contentDir, documentPath);
     writeFileSync(filePath, originalBytes, 'utf-8');
-    await wait(500);
+    await server.settleLocalFiles();
 
-    const client = await createTestClient(server.port, docName);
+    const client = await createTestClient(server.port, documentPath);
     try {
       await pollUntil(() => client.ytext.toString().includes('Content'), 5000);
       await wait(800);
 
-      const diskAfter = readTestDoc(server.contentDir, docName);
+      const diskAfter = readTestDoc(server.contentDir, documentPath);
       expect(diskAfter).toBe(originalBytes);
     } finally {
       await client.cleanup();
@@ -404,50 +403,23 @@ describe('initial sync and test isolation', () => {
 
   test('test-reset isolates state between tests', async () => {
     await testReset(server.port);
-    await wait(300);
-    const client1 = await createTestClient(server.port, 'test-doc');
+    const client1 = await createTestClient(server.port, 'test-doc.md');
     await agentWriteMd(server.port, '# Stale Content\n\nShould be gone after reset.', {
-      docName: 'test-doc',
+      documentPath: 'test-doc.md',
     });
     await pollUntil(() => client1.ytext.toString().includes('Stale Content'), 5000);
     expect(client1.ytext.toString()).toContain('Stale Content');
     await client1.cleanup();
 
     await testReset(server.port);
-    await wait(300);
 
-    const client2 = await createTestClient(server.port, 'test-doc');
+    const client2 = await createTestClient(server.port, 'test-doc.md');
     try {
       await wait(300);
       expect(client2.ytext.toString()).not.toContain('Stale Content');
     } finally {
       await client2.cleanup();
     }
-  });
-
-  test('test-reset truncates accumulated .okignore patterns by default', async () => {
-    const okignorePath = join(server.contentDir, '.okignore');
-    writeFileSync(okignorePath, '/leftover-from-earlier-test.md\nstale-pattern/\n', 'utf-8');
-
-    await testReset(server.port);
-    await wait(300);
-
-    const after = readFileSync(okignorePath, 'utf-8');
-    expect(after).toBe('');
-  });
-
-  test('test-reset preserves .okignore when reset-okignore=false is passed', async () => {
-    const okignorePath = join(server.contentDir, '.okignore');
-    const seeded = '/keep-me-on-reset.md\n';
-    writeFileSync(okignorePath, seeded, 'utf-8');
-
-    const res = await fetch(`http://127.0.0.1:${server.port}/api/test-reset?reset-okignore=false`, {
-      method: 'POST',
-    });
-    expect(res.ok).toBe(true);
-    await wait(300);
-
-    expect(readFileSync(okignorePath, 'utf-8')).toBe(seeded);
   });
 });
 
@@ -457,16 +429,13 @@ describe('multi-client sync', () => {
 
   beforeEach(async () => {
     await testReset(server.port);
-    await wait(600);
-    clientA = await createTestClient(server.port, 'test-doc', { skipInvariantWatcher: true });
-    clientB = await createTestClient(server.port, 'test-doc', { skipInvariantWatcher: true });
-    await wait(200);
+    clientA = await createTestClient(server.port, 'test-doc.md', { skipInvariantWatcher: true });
+    clientB = await createTestClient(server.port, 'test-doc.md', { skipInvariantWatcher: true });
   });
 
   afterEach(async () => {
     await clientA?.cleanup();
     await clientB?.cleanup();
-    await wait(500);
   });
 
   test('client A WYSIWYG edit propagates to client B source view', async () => {
@@ -495,7 +464,9 @@ describe('multi-client sync', () => {
   });
 
   test('agent write after two-client cross-mode edits propagate preserves all contributions', async () => {
-    await agentWriteMd(server.port, '# Shared Base\n\nSeed content.', { docName: 'test-doc' });
+    await agentWriteMd(server.port, '# Shared Base\n\nSeed content.', {
+      documentPath: 'test-doc.md',
+    });
     await pollUntil(() => clientA.ytext.toString().includes('Seed content.'), 5000);
     await pollUntil(() => clientB.ytext.toString().includes('Seed content.'), 5000);
 
@@ -507,10 +478,10 @@ describe('multi-client sync', () => {
 
     await pollUntil(() => clientA.ytext.toString().includes('CLIENT-B-SOURCE-EDIT'), 5000);
     await pollUntil(() => clientB.ytext.toString().includes('CLIENT-A-WYSIWYG-EDIT'), 5000);
-    await wait(400);
+    for (const c of [clientA, clientB]) await awaitConvergedServerText(server, c);
 
     await agentWriteMd(server.port, '## Agent Contribution\n\nSERVER-AGENT-CONTENT', {
-      docName: 'test-doc',
+      documentPath: 'test-doc.md',
     });
 
     await pollUntil(() => clientA.ytext.toString().includes('SERVER-AGENT-CONTENT'), 5000);
@@ -586,19 +557,19 @@ describe('multi-client sync on an isolated document', () => {
 
   beforeEach(async () => {
     clientA = await createTestClient(server.port, undefined, { skipInvariantWatcher: true });
-    clientB = await createTestClient(server.port, clientA.docName, { skipInvariantWatcher: true });
-    await wait(200);
+    clientB = await createTestClient(server.port, clientA.documentPath, {
+      skipInvariantWatcher: true,
+    });
   });
 
   afterEach(async () => {
     await clientA?.cleanup();
     await clientB?.cleanup();
-    await wait(500);
   });
 
   test('simultaneous cross-mode edits on two clients converge', async () => {
     await agentWriteMd(server.port, '# Shared Base\n\nStarting point.', {
-      docName: clientA.docName,
+      documentPath: clientA.documentPath,
     });
     await pollUntil(() => clientA.ytext.toString().includes('Shared Base'), 5000);
     await pollUntil(() => clientB.ytext.toString().includes('Shared Base'), 5000);
@@ -611,7 +582,7 @@ describe('multi-client sync on an isolated document', () => {
 
     await pollUntil(() => clientA.ytext.toString().includes('CLIENT-B-SOURCE-MARKER'), 5000);
     await pollUntil(() => clientB.ytext.toString().includes('CLIENT-A-WYSIWYG-MARKER'), 5000);
-    await wait(800);
+    for (const c of [clientA, clientB]) await awaitConvergedServerText(server, c);
 
     expect(clientA.ytext.toString()).toContain('CLIENT-A-WYSIWYG-MARKER');
     expect(clientA.ytext.toString()).toContain('CLIENT-B-SOURCE-MARKER');
@@ -621,7 +592,9 @@ describe('multi-client sync on an isolated document', () => {
   });
 
   test('a local WYSIWYG edit and a concurrent remote source edit on a seeded document both survive settling', async () => {
-    await agentWriteMd(server.port, '# Base\n\nSeed content.', { docName: clientA.docName });
+    await agentWriteMd(server.port, '# Base\n\nSeed content.', {
+      documentPath: clientA.documentPath,
+    });
     await pollUntil(() => clientA.ytext.toString().includes('Seed content.'), 5000);
     await pollUntil(() => clientB.ytext.toString().includes('Seed content.'), 5000);
 
@@ -651,7 +624,7 @@ describe('V2: external-write convergence window', () => {
     const client = await createTestClient(server.port);
     try {
       await agentWriteMd(server.port, '# V2 Test\n\nAgent content here.', {
-        docName: client.docName,
+        documentPath: client.documentPath,
       });
 
       await pollUntil(() => client.ytext.toString().includes('V2 Test'), 5000);
@@ -673,15 +646,19 @@ describe('multi-client FR-4: agent-origin Items preserved through Observer A', (
 
     try {
       applyMarkdownToFragment(client, 'Line one.\n\nLine two.\n');
-      await wait(500);
-      expect(client.ytext.toString()).toContain('Line one');
+      await vi.waitFor(
+        () => {
+          expect(client.ytext.toString()).toContain('Line one');
+        },
+        { timeout: 5000 },
+      );
 
       await agentWriteMd(server.port, 'Agent paragraph.\n', {
-        docName: client.docName,
+        documentPath: client.documentPath,
       });
 
       await pollUntil(() => client.ytext.toString().includes('Agent paragraph'), 5000);
-      await wait(500);
+      await awaitConvergedServerText(server, client);
 
       markUserTyping();
       const typingInterval = setInterval(() => markUserTyping(), 30);
@@ -690,11 +667,15 @@ describe('multi-client FR-4: agent-origin Items preserved through Observer A', (
 
       await wait(200);
       clearInterval(typingInterval);
-      await wait(1000);
 
-      const finalText = client.ytext.toString();
-      expect(finalText).toContain('User added this');
-      expect(finalText).toContain('Agent paragraph');
+      await vi.waitFor(
+        () => {
+          const finalText = client.ytext.toString();
+          expect(finalText).toContain('User added this');
+          expect(finalText).toContain('Agent paragraph');
+        },
+        { timeout: 5000 },
+      );
 
       assertBridgeInvariant(client.ytext, client.fragment);
     } finally {
@@ -705,31 +686,36 @@ describe('multi-client FR-4: agent-origin Items preserved through Observer A', (
 
 describe('FR-4: server-side per-agent UM under bridge-convergence fixes', () => {
   test('agent write + user concurrent XmlFragment typing → both preserved, UM captures agent Items', async () => {
-    const docName = `test-fr4-${crypto.randomUUID()}`;
-    const client = await createTestClient(server.port, docName);
+    const documentPath = `test-fr4-${crypto.randomUUID()}.md`;
+    const client = await createTestClient(server.port, documentPath);
     try {
-      await agentWriteMd(server.port, 'baseline paragraph.\n', { docName });
+      await agentWriteMd(server.port, 'baseline paragraph.\n', { documentPath });
       await pollUntil(() => client.ytext.toString().includes('baseline'), 5000);
-
-      const srv = getServerState(server, docName);
-      if (!srv) throw new Error('Server doc not loaded');
-      const agentSession = await server.instance.sessionManager.getSession(docName, 'claude-1');
-      const serverUm = new Y.UndoManager(srv.ytext, {
-        trackedOrigins: new Set([agentSession.origin]),
-        captureTimeout: 0,
-      });
 
       applyMarkdownToFragment(client, 'baseline paragraph.\n\nuser typed here.\n');
 
-      await agentWriteMd(server.port, 'agent wrote after.\n', { docName, position: 'append' });
-      await wait(800);
+      const agentId = `fr4-${crypto.randomUUID().slice(0, 8)}`;
+      const session = await agentWriteMdSession(server, 'agent wrote after.\n', {
+        documentPath,
+        position: 'append',
+        agentId,
+      });
+      await vi.waitFor(
+        () => {
+          expect(client.ytext.toString()).toContain('user typed here');
+          expect(client.ytext.toString()).toContain('agent wrote after');
+        },
+        { timeout: 5000 },
+      );
+
+      const undo = await agentUndoRequest(server, { documentPath, sessionId: session });
+      expect(undo.ok).toBe(true);
+      expect(((await undo.json()) as { undone?: boolean }).undone).toBe(true);
+      await pollUntil(() => !client.ytext.toString().includes('agent wrote after'), 5000);
 
       expect(client.ytext.toString()).toContain('user typed here');
-      expect(client.ytext.toString()).toContain('agent wrote after');
-
-      expect(serverUm.undoStack.length).toBeGreaterThan(0);
-
-      serverUm.destroy();
+      expect(client.ytext.toString()).toContain('baseline paragraph');
+      assertBridgeInvariant(client.ytext, client.fragment);
     } finally {
       await client.cleanup();
     }

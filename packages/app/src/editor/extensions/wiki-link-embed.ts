@@ -1,18 +1,32 @@
-import { IMAGE_EXTENSIONS } from '@inkeep/open-knowledge-core/constants/upload';
-import { WikiLinkEmbed as BaseWikiLinkEmbed } from '@inkeep/open-knowledge-core/extensions/wiki-link-embed';
+import { IMAGE_EXTENSIONS } from '@inkeep/openknowledge-core/constants/upload';
+import { WikiLinkEmbed as BaseWikiLinkEmbed } from '@inkeep/openknowledge-core/extensions/wiki-link-embed';
 import {
   extractAssetExtension,
-  resolveAssetProjectPath,
-} from '@inkeep/open-knowledge-core/utils/link-targets';
+  resolveAssetBrainPath,
+} from '@inkeep/openknowledge-core/utils/link-targets';
 import { ReactRenderer } from '@tiptap/react';
 import { getInteractionLayer } from '../interaction-layer-host';
 import { activateAssetLink } from '../internal-link-helpers';
+import { isSafeNavigationUrl } from '../safe-navigation-url';
+import { claimSingleFileLinkClick } from '../single-file-link-click';
 import { WikiLinkEmbedImageView } from './WikiLinkEmbedImageView';
 
 let __wikiLinkEmbedNodeIdCounter = 0;
 
 function nextWikiLinkEmbedNodeId(): string {
   return `wiki-link-embed-${++__wikiLinkEmbedNodeIdCounter}`;
+}
+
+function setFollowableHref(dom: HTMLElement, address: string): void {
+  const followable =
+    URL.parse(address) === null
+      ? URL.parse(address, dom.baseURI) !== null
+      : isSafeNavigationUrl(address);
+  if (followable) {
+    dom.setAttribute('href', address);
+  } else {
+    dom.removeAttribute('href');
+  }
 }
 
 interface BuildChipDomResult {
@@ -42,7 +56,7 @@ function buildWikiLinkEmbedChipDom(params: {
   dom.setAttribute('data-target', params.target);
   dom.setAttribute('data-alias', params.alias ?? '');
   dom.setAttribute('data-anchor', params.anchor ?? '');
-  dom.setAttribute('href', params.href);
+  setFollowableHref(dom, params.href);
   dom.setAttribute('target', '_blank');
   dom.setAttribute('rel', 'noopener noreferrer');
   dom.setAttribute('contenteditable', 'false');
@@ -85,24 +99,32 @@ function isImageExtension(target: string): boolean {
 export function resolveWikiEmbedActivation(attrs: {
   target: string;
   resolvedSrc: string | null;
-}): { url: string; projectRelPath: string; ext: string; title: string } | null {
+}): { url: string; brainRelPath: string; ext: string; title: string } | null {
   const target = attrs.target;
   if (!target) return null;
   const url = attrs.resolvedSrc && attrs.resolvedSrc.length > 0 ? attrs.resolvedSrc : target;
   const ext = extractAssetExtension(target);
   if (ext === null) return null;
-  const projectRelPath = resolveAssetProjectPath(url, '', { literal: true });
-  if (projectRelPath === null) return null;
+  const brainRelPath = resolveAssetBrainPath(url, '', { literal: true });
+  if (brainRelPath === null) return null;
   return {
     url,
-    projectRelPath,
+    brainRelPath,
     ext,
-    title: projectRelPath.split('/').pop() ?? url,
+    title: brainRelPath.split('/').pop() ?? url,
   };
 }
 
-export const WikiLinkEmbed = BaseWikiLinkEmbed.extend({
+export const WikiLinkEmbed = BaseWikiLinkEmbed.extend<{ documentPath: string }>({
+  addOptions() {
+    return {
+      ...this.parent?.(),
+      documentPath: '',
+    };
+  },
+
   addNodeView() {
+    const notePath = this.options.documentPath;
     return ({ editor, node, getPos }) => {
       const nodeId = nextWikiLinkEmbedNodeId();
       let currentNode = node;
@@ -166,10 +188,17 @@ export const WikiLinkEmbed = BaseWikiLinkEmbed.extend({
         nodeId,
         getPos: safeGetPos,
         controls: {},
-        handlePrimary: ({ newTab }) => {
+        handlePrimary: ({ newTab, repeat }) => {
           const live = currentNode.attrs;
+          const liveTarget = typeof live.target === 'string' ? live.target : '';
+          const singleFileClick = claimSingleFileLinkClick(
+            { text: liveTarget, kind: 'wiki' },
+            notePath,
+            { repeat },
+          );
+          if (singleFileClick !== null) return singleFileClick;
           const activation = resolveWikiEmbedActivation({
-            target: typeof live.target === 'string' ? live.target : '',
+            target: liveTarget,
             resolvedSrc: typeof live.resolvedSrc === 'string' ? live.resolvedSrc : null,
           });
           if (activation === null) return false;
@@ -195,7 +224,7 @@ export const WikiLinkEmbed = BaseWikiLinkEmbed.extend({
           dom.setAttribute('data-target', newTarget);
           dom.setAttribute('data-alias', newAlias ?? '');
           dom.setAttribute('data-anchor', newAnchor ?? '');
-          dom.setAttribute('href', newHref);
+          setFollowableHref(dom, newHref);
           dom.setAttribute('aria-label', `Embed: ${newTarget}${newAnchor ? `#${newAnchor}` : ''}`);
           const newLabel = newAlias ?? `${newTarget}${newAnchor ? `#${newAnchor}` : ''}`;
           dom.textContent = newLabel;

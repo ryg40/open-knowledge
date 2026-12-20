@@ -1,17 +1,19 @@
 import { useLingui } from '@lingui/react/macro';
-import { Button } from '@/components/ui/button';
+import type { Ref } from 'react';
+import { Button } from '@/components/ui/base-button';
 
 type TerminalStartFailureReason =
   | 'not-started'
   | 'unknown-session'
   | 'host-unavailable'
   | 'host-exited'
-  | 'launch-unsupported';
+  | 'launch-unsupported'
+  | 'agent-folder-unavailable';
 
 export type TerminalExitInfo =
   | {
       readonly phase: 'exit';
-      readonly exitCode: number;
+      readonly exitCode: number | null;
       readonly signal: number | null;
       readonly error?: string;
       readonly hostExited?: true;
@@ -30,9 +32,10 @@ export type TerminalExitInfo =
 interface TerminalExitNoticeProps {
   readonly info: TerminalExitInfo;
   readonly onRestart: () => void;
+  readonly actionRef?: Ref<HTMLButtonElement>;
 }
 
-export function TerminalExitNotice({ info, onRestart }: TerminalExitNoticeProps) {
+export function TerminalExitNotice({ info, onRestart, actionRef }: TerminalExitNoticeProps) {
   const { t } = useLingui();
 
   const startFailureCopy = (reason: TerminalStartFailureReason): string => {
@@ -47,6 +50,8 @@ export function TerminalExitNotice({ info, onRestart }: TerminalExitNoticeProps)
         return t`The shell for this session was never started.`;
       case 'launch-unsupported':
         return t`The terminal can't run this command in the configured shell.`;
+      case 'agent-folder-unavailable':
+        return t`The folder this agent works in couldn't be prepared.`;
     }
   };
 
@@ -57,7 +62,7 @@ export function TerminalExitNotice({ info, onRestart }: TerminalExitNoticeProps)
     message = t`The terminal stopped unexpectedly.`;
   } else if (info.signal != null && info.signal !== 0) {
     message = t`The terminal session ended (signal ${info.signal}).`;
-  } else if (info.exitCode !== 0) {
+  } else if (info.exitCode !== null && info.exitCode !== 0) {
     message = t`The terminal session ended (exit code ${info.exitCode}).`;
   } else {
     message = t`The terminal session ended.`;
@@ -79,7 +84,13 @@ export function TerminalExitNotice({ info, onRestart }: TerminalExitNoticeProps)
           {info.detail}
         </p>
       ) : null}
-      <Button size="sm" variant="outline" className="uppercase font-mono" onClick={onRestart}>
+      <Button
+        ref={actionRef}
+        size="sm"
+        variant="outline"
+        className="uppercase font-mono"
+        onClick={onRestart}
+      >
         {info.phase === 'start' ? t`Try again` : t`Restart terminal`}
       </Button>
     </div>

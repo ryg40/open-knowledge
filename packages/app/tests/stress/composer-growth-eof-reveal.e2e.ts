@@ -1,9 +1,16 @@
 import { randomUUID } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { DOCUMENT_SCROLL_HOST_SELECTOR } from '../../src/editor/document-scrollports';
-import { acpCatalogBody, expect, test, toggleMode } from './_helpers';
+import {
+  acpCatalogBody,
+  expect,
+  landingMarkCount,
+  test,
+  toggleMode,
+  waitForLandingSettled,
+} from './_helpers';
 
 const COMPOSER_CARD = '[data-testid="bottom-composer"] > div';
 const COMPOSER_INPUT = '.composer-prosemirror';
@@ -249,8 +256,16 @@ function assertLastLineStaysAboveCard(surface: Surface, before: Geometry, after:
   expect(clearanceOf(after), describeTransition(surface, before, after)).toBeGreaterThan(0);
 }
 
+const ownedContentPaths: string[] = [];
+
+test.afterEach(() => {
+  for (const path of ownedContentPaths.splice(0)) rmSync(path, { force: true });
+});
+
 test.beforeEach(async ({ page }) => {
-  await page.route('**/api/acp/catalog', (route) => route.fulfill({ json: acpCatalogBody([]) }));
+  await page.route('**/v1/local/agents/catalog', (route) =>
+    route.fulfill({ json: acpCatalogBody([]) }),
+  );
 });
 test.describe('the Ask AI composer keeps the end-of-document line visible as it grows', () => {
   test.setTimeout(CASE_TIMEOUT_MS);
@@ -259,15 +274,15 @@ test.describe('the Ask AI composer keeps the end-of-document line visible as it 
     page,
     api,
   }) => {
-    const docName = `composer-eof-wysiwyg-${randomUUID().slice(0, 8)}`;
-    await api.seedDocs([{ name: `${docName}.md`, markdown: markdownBody }]);
+    const documentPath = `composer-eof-wysiwyg-${randomUUID().slice(0, 8)}`;
+    await api.seedDocs([{ name: `${documentPath}.md`, markdown: markdownBody }]);
     const surface: Surface = {
       label: 'markdown WYSIWYG',
       lineSelector: WYSIWYG_LINE,
       scrollportSelector: OUTER_SCROLLPORT,
     };
 
-    await page.goto(`/#/${docName}`);
+    await page.goto(`/#/${documentPath}.md`);
     await expect(page.locator(WYSIWYG_BODY).first()).toBeVisible({
       timeout: FIRST_PAINT_TIMEOUT_MS,
     });
@@ -284,19 +299,21 @@ test.describe('the Ask AI composer keeps the end-of-document line visible as it 
     page,
     api,
   }) => {
-    const docName = `composer-eof-source-${randomUUID().slice(0, 8)}`;
-    await api.seedDocs([{ name: `${docName}.md`, markdown: markdownBody }]);
+    const documentPath = `composer-eof-source-${randomUUID().slice(0, 8)}`;
+    await api.seedDocs([{ name: `${documentPath}.md`, markdown: markdownBody }]);
     const surface: Surface = {
       label: 'markdown source mode',
       lineSelector: SOURCE_LINE,
       scrollportSelector: OUTER_SCROLLPORT,
     };
 
-    await page.goto(`/#/${docName}`);
+    await page.goto(`/#/${documentPath}.md`);
     await expect(page.locator(WYSIWYG_BODY).first()).toBeVisible({
       timeout: FIRST_PAINT_TIMEOUT_MS,
     });
+    const beforeModeSwitch = await landingMarkCount(page);
     await toggleMode(page, 'source');
+    await waitForLandingSettled(page, { since: beforeModeSwitch });
     await expect(
       page.locator(SOURCE_SCROLLPORT).first(),
       'the markdown doc never entered source mode after toggleMode, so the CodeMirror lines this ' +
@@ -315,15 +332,16 @@ test.describe('the Ask AI composer keeps the end-of-document line visible as it 
     page,
     workerServer,
   }) => {
-    const docName = `composer-eof-text-${randomUUID().slice(0, 8)}.ts`;
-    writeFileSync(join(workerServer.contentDir, docName), textDocBody(), 'utf-8');
+    const documentPath = `composer-eof-text-${randomUUID().slice(0, 8)}.ts`;
+    ownedContentPaths.push(join(workerServer.contentDir, documentPath));
+    writeFileSync(join(workerServer.contentDir, documentPath), textDocBody(), 'utf-8');
     const surface: Surface = {
       label: 'editable text doc',
       lineSelector: TEXT_DOC_LINE,
       scrollportSelector: TEXT_DOC_SCROLLPORT,
     };
 
-    await page.goto(`/#/${docName}`);
+    await page.goto(`/#/${documentPath}`);
     await expect(page.locator(TEXT_DOC_CONTENT).first()).toBeVisible({
       timeout: FIRST_PAINT_TIMEOUT_MS,
     });
@@ -340,15 +358,16 @@ test.describe('the Ask AI composer keeps the end-of-document line visible as it 
     page,
     workerServer,
   }) => {
-    const docName = `composer-eof-mermaid-${randomUUID().slice(0, 8)}.mmd`;
-    writeFileSync(join(workerServer.contentDir, docName), mermaidDocBody(), 'utf-8');
+    const documentPath = `composer-eof-mermaid-${randomUUID().slice(0, 8)}.mmd`;
+    ownedContentPaths.push(join(workerServer.contentDir, documentPath));
+    writeFileSync(join(workerServer.contentDir, documentPath), mermaidDocBody(), 'utf-8');
     const surface: Surface = {
       label: 'mermaid doc source mode',
       lineSelector: MERMAID_LINE,
       scrollportSelector: MERMAID_SCROLLPORT,
     };
 
-    await page.goto(`/#/${docName}`);
+    await page.goto(`/#/${documentPath}`);
     await expect(page.locator('[data-mermaid-doc-editor]').first()).toBeVisible({
       timeout: FIRST_PAINT_TIMEOUT_MS,
     });
@@ -371,15 +390,16 @@ test.describe('the Ask AI composer keeps the end-of-document line visible as it 
     page,
     workerServer,
   }) => {
-    const docName = `composer-eof-reopen-${randomUUID().slice(0, 8)}.ts`;
-    writeFileSync(join(workerServer.contentDir, docName), textDocBody(), 'utf-8');
+    const documentPath = `composer-eof-reopen-${randomUUID().slice(0, 8)}.ts`;
+    ownedContentPaths.push(join(workerServer.contentDir, documentPath));
+    writeFileSync(join(workerServer.contentDir, documentPath), textDocBody(), 'utf-8');
     const surface: Surface = {
       label: 'editable text doc, composer reopened',
       lineSelector: TEXT_DOC_LINE,
       scrollportSelector: TEXT_DOC_SCROLLPORT,
     };
 
-    await page.goto(`/#/${docName}`);
+    await page.goto(`/#/${documentPath}`);
     await expect(page.locator(TEXT_DOC_CONTENT).first()).toBeVisible({
       timeout: FIRST_PAINT_TIMEOUT_MS,
     });

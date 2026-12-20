@@ -1,4 +1,3 @@
-import { setTimeout as wait } from 'node:timers/promises';
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
@@ -73,10 +72,9 @@ afterAll(async () => {
 
 describe('interior-edit freshness — Observer-A drain re-derives a dirty registered component', () => {
   test('an interior edit reaches the persisted Y.Text bytes via re-derivation', async () => {
-    const docName = `interior-edit-${crypto.randomUUID()}`;
-    await agentWriteMd(server.port, SEED, { docName, position: 'replace' });
-    await wait(300);
-    const client = await createTestClient(server.port, docName);
+    const documentPath = `interior-edit-${crypto.randomUUID()}.md`;
+    await agentWriteMd(server.port, SEED, { documentPath, position: 'replace' });
+    const client = await createTestClient(server.port, documentPath);
     try {
       await awaitDocQuiescence(client.doc);
       const seeded = client.doc.getText('source').toString();
@@ -86,7 +84,7 @@ describe('interior-edit freshness — Observer-A drain re-derives a dirty regist
       commitFragment(client, planInteriorEdit(currentTree(client), 'Original', 'EDITED', true));
       await awaitDocQuiescence(client.doc);
 
-      const after = getServerState(server, docName)?.ytext.toString() ?? '';
+      const after = getServerState(server, documentPath)?.ytext.toString() ?? '';
       expect(after).toContain('EDITED interior body');
       expect(after).not.toMatch(INDENTED_CALLOUT);
       expect(after).not.toMatch(/^[ \t]+<Callout\b/m);
@@ -99,10 +97,9 @@ describe('interior-edit freshness — Observer-A drain re-derives a dirty regist
   });
 
   test('without the client flip, the server structural-freshness derivation re-derives fresh bytes', async () => {
-    const docName = `interior-edit-noflip-${crypto.randomUUID()}`;
-    await agentWriteMd(server.port, SEED, { docName, position: 'replace' });
-    await wait(300);
-    const client = await createTestClient(server.port, docName);
+    const documentPath = `interior-edit-noflip-${crypto.randomUUID()}.md`;
+    await agentWriteMd(server.port, SEED, { documentPath, position: 'replace' });
+    const client = await createTestClient(server.port, documentPath);
     try {
       await awaitDocQuiescence(client.doc);
       expect(client.doc.getText('source').toString()).toContain('Original interior body');
@@ -110,7 +107,7 @@ describe('interior-edit freshness — Observer-A drain re-derives a dirty regist
       commitFragment(client, planInteriorEdit(currentTree(client), 'Original', 'EDITED', false));
       await awaitDocQuiescence(client.doc);
 
-      const after = getServerState(server, docName)?.ytext.toString() ?? '';
+      const after = getServerState(server, documentPath)?.ytext.toString() ?? '';
       expect(after).toContain('EDITED interior body');
       expect(after).not.toContain('Original interior body');
       expect(after).not.toMatch(INDENTED_CALLOUT);

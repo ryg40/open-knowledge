@@ -1,7 +1,7 @@
 /**
  * Bridge health checks on CommonMark lazy-continuation docs, whose resting canonicalization sits
  * deliberately outside the `normalizeBridge` tolerance set. The fragment still IS `parse(ytext)`
- * (precedent #38), so neither the watchdog nor the split-brain re-derive may fire on them.
+ * (precedent #ytext-is-truth), so neither the watchdog nor the split-brain re-derive may fire on them.
  */
 
 import {
@@ -10,7 +10,7 @@ import {
   prependFrontmatter,
   sharedExtensions,
   stripFrontmatter,
-} from '@inkeep/open-knowledge-core';
+} from '@inkeep/openknowledge-core';
 import { getSchema } from '@tiptap/core';
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap';
 import { beforeEach, describe, expect, test } from 'vitest';
@@ -36,14 +36,21 @@ function populateFragment(doc: Y.Doc, xmlFragment: Y.XmlFragment, md: string): v
   updateYFragment(doc, xmlFragment, pmNode, meta);
 }
 
-function seedThenAttach(raw: string, docName: string) {
+function seedThenAttach(raw: string, documentPath: string) {
   const doc = new Y.Doc();
   const xmlFragment = doc.getXmlFragment('default');
   const ytext = doc.getText('source');
   doc.transact(() => {
     composeAndWriteRawBody(doc, raw, 'file-watcher');
   }, FILE_WATCHER_ORIGIN);
-  const cleanup = setupServerObservers({ doc, xmlFragment, ytext, mdManager, schema, docName });
+  const cleanup = setupServerObservers({
+    doc,
+    xmlFragment,
+    ytext,
+    mdManager,
+    schema,
+    documentPath,
+  });
   return { doc, xmlFragment, ytext, cleanup };
 }
 

@@ -1,0 +1,115 @@
+{
+  "upstream": "https://github.com/vercel-labs/just-bash.git",
+  "base": "d24d395cb311cf79f074dbe87a8bacffc9b804f9",
+  "baseNote": "just-bash@3.6.5 includes fast-xml-parser 5.12.1, public matcher reset, a 16,384-unit regex limit and fatal error propagation.",
+  "patches": [
+    {
+      "file": "patches/0001-pipeline-streaming-foundation-pr453.patch",
+      "source": "https://github.com/asafyish/just-bash/commit/f0e63586f9ee4ae00eabe8157cdd5f7e94c4b03c",
+      "upstreamPr": "https://github.com/vercel-labs/just-bash/pull/453",
+      "dropWhen": "#453 (or the integrated foundation) is merged into the chosen base"
+    },
+    {
+      "file": "patches/0002-grep-streaming-pr630.patch",
+      "source": "https://github.com/asafyish/just-bash/compare/f0e63586f9ee4ae00eabe8157cdd5f7e94c4b03c...45432475",
+      "upstreamPr": "https://github.com/vercel-labs/just-bash/pull/630",
+      "dropWhen": "#630 is merged into the chosen base"
+    },
+    {
+      "file": "patches/0003-grep-stop-at-first-selected-line.patch",
+      "source": "this queue; grep -l, -L and -q pass a selected-line limit of 1 to the matcher, as GNU grep stops scanning a file at its first match",
+      "upstreamPr": null,
+      "dropWhen": "upstream grep stops reading a file at its first selected line for -l, -L and -q"
+    },
+    {
+      "file": "patches/0004-grep-independent-pattern-alternatives.patch",
+      "source": "this queue keeps anchors, group names and \\K local to individual grep patterns and selects the longest match at the earliest position. Upstream handles empty matches for -o.",
+      "upstreamPr": null,
+      "dropWhen": "upstream grep independently matches patterns from -e, -f and newlines, accepts several -P patterns and selects the longest match at the earliest position"
+    },
+    {
+      "file": "patches/0005-printf-echo-raw-escape-bytes.patch",
+      "source": "this queue; printf (format and %b) and echo -e keep escape bytes that are not valid UTF-8 as raw bytes and return a byte stdout, as bash writes them, instead of Latin-1 characters that a redirect or pipe UTF-8 encodes; the byte reaches only a redirect or pipe of that command's own output, because a compound command's output and a command substitution's result are decoded to text",
+      "upstreamPr": null,
+      "dropWhen": "upstream printf and echo -e write an escape byte that is not valid UTF-8, such as \\x89, to a file or pipe that receives their output directly as that single byte"
+    },
+    {
+      "file": "patches/0006-ls-long-format-symlinks.patch",
+      "source": "this queue; ls -l reads each listed entry and each operand with lstat and prints a symbolic link as an lrwxrwxrwx line ending in `name -> target`, with the target's -F indicator after the target, instead of the mode and size of what the link points at; a dangling link in a listed folder is shown as a link rather than as an empty file",
+      "upstreamPr": null,
+      "dropWhen": "upstream ls -l prints a symbolic link entry or operand as an l mode line ending in `name -> target`"
+    },
+    {
+      "file": "patches/0007-tail-from-start-byte-and-long-forms-pr665.patch",
+      "source": "https://github.com/vercel-labs/just-bash/pull/665, plus the same + rule on --lines=",
+      "upstreamPr": "https://github.com/vercel-labs/just-bash/pull/665",
+      "dropWhen": "upstream tail counts from the start for -c +N, -c+N, --bytes=+N and --lines=+N"
+    },
+    {
+      "file": "patches/0008-grep-recursive-dot-entries.patch",
+      "source": "this queue; grep -r searches dot files and dot folders, as GNU grep does",
+      "upstreamPr": null,
+      "dropWhen": "upstream grep -r searches dot files and dot folders"
+    },
+    {
+      "file": "patches/0009-sed-replacement-hex-escapes.patch",
+      "source": "this queue; a sed s replacement decodes \\xHH, reading consecutive escapes as UTF-8, where a sequence that is not valid UTF-8 becomes U+FFFD while GNU sed writes the raw bytes, and a doubled backslash anywhere in the replacement stays literal, as GNU sed keeps it",
+      "upstreamPr": null,
+      "dropWhen": "upstream sed decodes \\xHH in a replacement and keeps a doubled backslash literal"
+    },
+    {
+      "file": "patches/0010-grep-rg-line-matcher-hook.patch",
+      "source": "this queue; BashOptions.lineMatcherFactory gives grep, egrep, fgrep and rg a LineMatcherFactory that picks the matching lines of a line-mode search in place of their regex, so OK Cloud can plug in its WebAssembly engine (PRD-12012); its verdicts must equal the search regex's on every line in every mode, because the regex re-checks only the lines the engine selected, and only when a search that is not inverted prints match details, and never re-tests a rejected line; an engine that throws fails the command, multiline rg never asks, and nothing changes without a factory",
+      "upstreamPr": null,
+      "dropWhen": "upstream grep and rg accept a pluggable line matcher with the same contract, or OK no longer passes one to its shell"
+    },
+    {
+      "file": "patches/0011-rg-literal-prefilter.patch",
+      "source": "this queue; rg skips the lines, and the files, that hold none of the literals every match of its pattern contains, as grep already did, except in -v, --passthru and -U searches; a skipped file is searched as empty content, so grep and rg print for it what they print for a searched file with no match, in every output mode, instead of grep's hand-built copy of that output",
+      "upstreamPr": null,
+      "dropWhen": "upstream rg skips lines and files that hold none of its pattern's required literals, and a file grep or rg skips prints what a searched file with no match prints"
+    },
+    {
+      "file": "patches/0012-sound-prefilter-needles.patch",
+      "source": "this queue; the grep and rg literal prefilter takes a needle from every alternative of a union, reading into a whole non-capturing group (each joined -e pattern, the -w and -x wrappers) and past zero-width assertions, and stops extracting needles a match can lack: an escaped letter or digit other than \\n, \\t, \\r, \\f and \\v (RE2 reads \\a as the bell character), and a case-insensitive needle outside ASCII (RE2 folds σ with ς); a case-insensitive line folds the long s to s, as RE2 does",
+      "upstreamPr": null,
+      "dropWhen": "upstream extracts a prefilter needle from every alternative of a union and its prefilter never skips a line the regex matches, including lines with \\a escapes, case-insensitive needles outside ASCII and the long s"
+    },
+    {
+      "file": "patches/0013-search-compile-trace-event.patch",
+      "source": "this queue; grep and rg send BashOptions.trace an event once their patterns compile (category grep or rg, name compile) whose details.literalPrefilter says whether the search skips lines and files that hold none of its required literals, so OK can tag each exec with it; TraceCallback and TraceEvent are exported as types",
+      "upstreamPr": null,
+      "dropWhen": "upstream grep and rg report through BashOptions.trace whether a search had a literal prefilter, or OK stops reading that event"
+    },
+    {
+      "file": "patches/0014-omit-cpython-emscripten-vendor.patch",
+      "source": "this queue omits the CPython runtime from the package because OpenKnowledge disables Python in just-bash",
+      "upstreamPr": null,
+      "dropWhen": "upstream removes vendor/cpython-emscripten from the published package files or OK enables Python in just-bash with verified PSF-2.0 redistribution notices"
+    },
+    {
+      "file": "patches/0015-re2js-2-11.patch",
+      "source": "this queue locks re2js 2.11.0 for linear compilation of long literals. The upstream ^2.10.0 range already allows it.",
+      "upstreamPr": null,
+      "dropWhen": "the upstream build locks re2js 2.11.0 or later"
+    },
+    {
+      "file": "patches/0016-bound-user-regex-size.patch",
+      "source": "this queue applies the native pattern limit to translated RE2 source and to the entire grep union before compiling individual patterns. The cache retains long patterns within a total source budget of 256 KiB.",
+      "upstreamPr": null,
+      "dropWhen": "upstream bounds translated patterns and grep unions before compiling members and reuses compiled patterns up to that limit within a bounded cache"
+    },
+    {
+      "file": "patches/0017-report-first-execution-limit.patch",
+      "source": "this queue records the first typed limit per Bash.exec in async context, including nested shells, handled errors and redirected diagnostics. It distinguishes heredoc, regex and output limits and preserves the first limit if a later filesystem operation rejects.",
+      "upstreamPr": null,
+      "dropWhen": "upstream returns the first typed limit across commands and nested shells independently of exit status and diagnostics, including heredoc, pattern, output and pipeline limits and a call a later command rejects"
+    },
+    {
+      "file": "patches/0018-account-variable-and-argv-bytes.patch",
+      "source": "this queue counts shell variables, array elements, positional parameters, saved state, expanding argument lists, for loop word lists and the hash and completion tables against the shared live byte limit. An isolated shell's copy of its caller's bindings costs only its slots. A command releases its temporary storage on return or failure.",
+      "upstreamPr": null,
+      "dropWhen": "upstream charges stored and pending values, expanded arguments and isolated shell copies against maxLiveBytes, releases them on unwind and reports a typed limit"
+    }
+  ]
+}

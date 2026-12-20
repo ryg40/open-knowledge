@@ -1,6 +1,3 @@
-import { mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import {
   EMPTY_DETECTION_SNAPSHOT,
   type HostSnapshot,
@@ -9,30 +6,16 @@ import {
   type SatisfierId,
   type StepExecutor,
   type SurfaceState,
-} from '@inkeep/open-knowledge-core';
-import { afterEach, describe, expect, it } from 'vitest';
+} from '@inkeep/openknowledge-core';
+import { describe, expect, it } from 'vitest';
 import { applyAgentRegistryIntents, NO_WRITER_EXECUTOR } from './agent-registry-apply.ts';
-import { readBundleDecision } from './skill-state.ts';
 
-const CLAUDE_PROJECT_MCP = 'claude/mcp/project/config-entry' as SatisfierId;
-const _CLAUDE_PROJECT_SKILL = 'claude/skill/project/skill-bundle-copy' as SatisfierId;
-const COPILOT_PROJECT_SKILL = 'copilot/skill/project/skill-bundle-copy' as SatisfierId;
-
-const tempDirs: string[] = [];
-
-afterEach(() => {
-  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
-
-function tempHome(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'ok-apply-'));
-  tempDirs.push(dir);
-  return dir;
-}
+const CLAUDE_BRAIN_MCP = 'claude/mcp/project/config-entry' as SatisfierId;
+const COPILOT_USER_MCP = 'copilot/mcp/user/config-entry' as SatisfierId;
 
 function probesOf(states: Record<string, SurfaceState>): ProbeSnapshot {
   return {
-    env: 'local-web',
+    env: 'local_web',
     satisfiers: Object.fromEntries(Object.entries(states).map(([id, state]) => [id, { state }])),
   };
 }
@@ -55,27 +38,27 @@ function recordingExecutor(): { execute: StepExecutor; wrote: string[] } {
 describe('a batch with no writer injected', () => {
   it('reports every step unwritable instead of failing the request', async () => {
     const { report } = await applyAgentRegistryIntents(
-      [{ satisfierId: CLAUDE_PROJECT_MCP, desired: 'present' }],
-      { env: 'local-web', snapshot: async () => snapshotOf({ [CLAUDE_PROJECT_MCP]: 'absent' }) },
+      [{ satisfierId: CLAUDE_BRAIN_MCP, desired: 'present' }],
+      { env: 'local_web', snapshot: async () => snapshotOf({ [CLAUDE_BRAIN_MCP]: 'absent' }) },
     );
 
     expect(report.actions).toHaveLength(1);
-    expect(report.actions[0]?.action).toBe('skipped-unsupported');
+    expect(report.actions[0]?.action).toBe('skipped_unsupported');
     expect(report.actions[0]?.errorId).toBe('no-writer');
   });
 
   it('still returns a snapshot taken after the batch', async () => {
     const { snapshot } = await applyAgentRegistryIntents([], {
-      env: 'local-web',
-      snapshot: async () => snapshotOf({ [CLAUDE_PROJECT_MCP]: 'satisfied' }),
+      env: 'local_web',
+      snapshot: async () => snapshotOf({ [CLAUDE_BRAIN_MCP]: 'satisfied' }),
     });
 
-    expect(snapshot.probes.satisfiers[CLAUDE_PROJECT_MCP]?.state).toBe('satisfied');
+    expect(snapshot.probes.satisfiers[CLAUDE_BRAIN_MCP]?.state).toBe('satisfied');
   });
 
   it('is the same answer the exported fallback gives on its own', () => {
     expect(NO_WRITER_EXECUTOR({} as PlannedStep)).toEqual({
-      action: 'skipped-unsupported',
+      action: 'skipped_unsupported',
       errorId: 'no-writer',
     });
   });
@@ -86,15 +69,15 @@ describe('a batch with a writer injected', () => {
     const { execute, wrote } = recordingExecutor();
 
     const { report } = await applyAgentRegistryIntents(
-      [{ satisfierId: CLAUDE_PROJECT_MCP, desired: 'present' }],
+      [{ satisfierId: CLAUDE_BRAIN_MCP, desired: 'present' }],
       {
         execute,
-        env: 'local-web',
-        snapshot: async () => snapshotOf({ [CLAUDE_PROJECT_MCP]: 'absent' }),
+        env: 'local_web',
+        snapshot: async () => snapshotOf({ [CLAUDE_BRAIN_MCP]: 'absent' }),
       },
     );
 
-    expect(wrote).toEqual([CLAUDE_PROJECT_MCP]);
+    expect(wrote).toEqual([CLAUDE_BRAIN_MCP]);
     expect(report.actions.map((action) => action.action)).toEqual(['written']);
   });
 
@@ -102,11 +85,11 @@ describe('a batch with a writer injected', () => {
     const { execute, wrote } = recordingExecutor();
 
     const { report } = await applyAgentRegistryIntents(
-      [{ satisfierId: CLAUDE_PROJECT_MCP, desired: 'present' }],
+      [{ satisfierId: CLAUDE_BRAIN_MCP, desired: 'present' }],
       {
         execute,
-        env: 'local-web',
-        snapshot: async () => snapshotOf({ [CLAUDE_PROJECT_MCP]: 'satisfied' }),
+        env: 'local_web',
+        snapshot: async () => snapshotOf({ [CLAUDE_BRAIN_MCP]: 'satisfied' }),
       },
     );
 
@@ -116,28 +99,28 @@ describe('a batch with a writer injected', () => {
 
   it('keeps going after a writer throws, and names the failure', async () => {
     const execute: StepExecutor = (step) => {
-      if (step.satisfierId === CLAUDE_PROJECT_MCP) throw new Error('disk on fire');
+      if (step.satisfierId === CLAUDE_BRAIN_MCP) throw new Error('disk on fire');
       return { action: 'written' };
     };
 
     const { report } = await applyAgentRegistryIntents(
       [
-        { satisfierId: CLAUDE_PROJECT_MCP, desired: 'present' },
-        { satisfierId: COPILOT_PROJECT_SKILL, desired: 'present' },
+        { satisfierId: CLAUDE_BRAIN_MCP, desired: 'present' },
+        { satisfierId: COPILOT_USER_MCP, desired: 'present' },
       ],
       {
         execute,
-        env: 'local-web',
+        env: 'local_web',
         snapshot: async () =>
-          snapshotOf({ [CLAUDE_PROJECT_MCP]: 'absent', [COPILOT_PROJECT_SKILL]: 'absent' }),
+          snapshotOf({ [CLAUDE_BRAIN_MCP]: 'absent', [COPILOT_USER_MCP]: 'absent' }),
       },
     );
 
-    const failed = report.actions.find((action) => action.satisfierId === CLAUDE_PROJECT_MCP);
+    const failed = report.actions.find((action) => action.satisfierId === CLAUDE_BRAIN_MCP);
     expect(failed?.action).toBe('failed');
     expect(failed?.errorId).toBe('executor-threw');
-    const skill = report.actions.find((action) => action.satisfierId === COPILOT_PROJECT_SKILL);
-    expect(skill?.action).toBe('written');
+    const other = report.actions.find((action) => action.satisfierId === COPILOT_USER_MCP);
+    expect(other?.action).toBe('written');
   });
 });
 
@@ -145,7 +128,7 @@ describe('a batch built from an unusable request', () => {
   it('reports a submission that is not an intent as a conflict rather than throwing', async () => {
     const { report } = await applyAgentRegistryIntents(
       [{ satisfierId: undefined, desired: 'sideways' }],
-      { env: 'local-web', snapshot: async () => snapshotOf() },
+      { env: 'local_web', snapshot: async () => snapshotOf() },
     );
 
     expect(report.actions).toEqual([]);
@@ -155,7 +138,7 @@ describe('a batch built from an unusable request', () => {
   it('reports an artifact the registry does not carry', async () => {
     const { report } = await applyAgentRegistryIntents(
       [{ satisfierId: 'nope/mcp/user/config-entry', desired: 'present' }],
-      { env: 'local-web', snapshot: async () => snapshotOf() },
+      { env: 'local_web', snapshot: async () => snapshotOf() },
     );
 
     expect(report.conflicts.map((conflict) => conflict.kind)).toContain('unknown-satisfier');
@@ -165,10 +148,10 @@ describe('a batch built from an unusable request', () => {
 describe('a snapshot that cannot be taken', () => {
   it('claims nothing rather than inventing an answer', async () => {
     const { report, snapshot } = await applyAgentRegistryIntents(
-      [{ satisfierId: CLAUDE_PROJECT_MCP, desired: 'present' }],
+      [{ satisfierId: CLAUDE_BRAIN_MCP, desired: 'present' }],
       {
         execute: () => ({ action: 'written' }),
-        env: 'local-web',
+        env: 'local_web',
         snapshot: async () => {
           throw new Error('cannot read home');
         },
@@ -184,72 +167,13 @@ describe('a snapshot that cannot be taken', () => {
 describe('caller tier', () => {
   it('reports the caller tier it was given, not a hardcoded one, when the snapshot fails', async () => {
     const { snapshot } = await applyAgentRegistryIntents([], {
-      env: 'remote-web',
-      decisionHome: tempHome(),
+      env: 'remote_web',
       snapshot: async () => {
         throw new Error('unreadable');
       },
     });
 
-    expect(snapshot.probes.env).toBe('remote-web');
+    expect(snapshot.probes.env).toBe('remote_web');
     expect(snapshot.probes.satisfiers).toEqual({});
-  });
-});
-
-describe('the user-global skill decision record', () => {
-  const CLAUDE_USER_SKILL = 'claude/skill/user/skill-bundle-copy' as const;
-
-  it('records true when a user-skill install lands', async () => {
-    const home = tempHome();
-
-    await applyAgentRegistryIntents([{ satisfierId: CLAUDE_USER_SKILL, desired: 'present' }], {
-      execute: () => ({ action: 'written' }),
-      env: 'local-web',
-      decisionHome: home,
-      snapshot: async () => snapshotOf(),
-    });
-
-    expect(await readBundleDecision(home, 'open-knowledge-discovery')).toBe(true);
-  });
-
-  it('records false when a removal empties the last copy', async () => {
-    const home = tempHome();
-
-    await applyAgentRegistryIntents([{ satisfierId: CLAUDE_USER_SKILL, desired: 'absent' }], {
-      execute: () => ({ action: 'removed' }),
-      env: 'local-web',
-      decisionHome: home,
-      userSkillPresentAnywhere: () => false,
-      snapshot: async () => snapshotOf({ [CLAUDE_USER_SKILL]: 'satisfied' }),
-    });
-
-    expect(await readBundleDecision(home, 'open-knowledge-discovery')).toBe(false);
-  });
-
-  it('records nothing when the host never answered the disk question', async () => {
-    const home = tempHome();
-
-    await applyAgentRegistryIntents([{ satisfierId: CLAUDE_USER_SKILL, desired: 'absent' }], {
-      execute: () => ({ action: 'removed' }),
-      env: 'local-web',
-      decisionHome: home,
-      snapshot: async () => snapshotOf({ [CLAUDE_USER_SKILL]: 'satisfied' }),
-    });
-
-    expect(await readBundleDecision(home, 'open-knowledge-discovery')).toBe(null);
-  });
-
-  it('records nothing when a removal leaves a copy behind', async () => {
-    const home = tempHome();
-
-    await applyAgentRegistryIntents([{ satisfierId: CLAUDE_USER_SKILL, desired: 'absent' }], {
-      execute: () => ({ action: 'removed' }),
-      env: 'local-web',
-      decisionHome: home,
-      userSkillPresentAnywhere: () => true,
-      snapshot: async () => snapshotOf({ [CLAUDE_USER_SKILL]: 'satisfied' }),
-    });
-
-    expect(await readBundleDecision(home, 'open-knowledge-discovery')).toBe(null);
   });
 });

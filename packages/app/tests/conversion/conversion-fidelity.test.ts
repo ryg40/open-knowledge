@@ -1,6 +1,5 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { setTimeout as wait } from 'node:timers/promises';
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import * as Y from 'yjs';
@@ -13,6 +12,7 @@ import {
   mdManager,
   pollUntil,
   readTestDoc,
+  recheckLocalFiles,
   schema,
   serializeFragment,
   stripTrailingWhitespace,
@@ -338,9 +338,8 @@ describe('disk round-trip: XmlFragment → persistence → disk → onLoadDocume
   for (const { name, input } of DISK_CONSTRUCTS) {
     test(name, async () => {
       await testReset(server.port);
-      await wait(300);
 
-      const client = await createTestClient(server.port, 'test-doc');
+      const client = await createTestClient(server.port, 'test-doc.md');
       try {
         const json = mdManager.parse(input);
         const pmNode = schema.nodeFromJSON(json);
@@ -368,10 +367,10 @@ describe('disk round-trip: XmlFragment → persistence → disk → onLoadDocume
       }
 
       await testReset(server.port);
-      await wait(300);
       writeFileSync(join(server.contentDir, 'test-doc.md'), input, 'utf-8');
+      await recheckLocalFiles(server);
 
-      const client2 = await createTestClient(server.port, 'test-doc');
+      const client2 = await createTestClient(server.port, 'test-doc.md');
       try {
         const tokens = stripTrailingWhitespace(input).match(/[\w&<>]+/g) ?? [];
         if (tokens.length > 0) {
@@ -431,12 +430,10 @@ describe('agent-as-file-editor fidelity', () => {
     ].join('\n');
 
     await testReset(server.port);
-    await wait(300);
 
     writeFileSync(join(server.contentDir, 'test-doc.md'), complexMd, 'utf-8');
-
-    await wait(500);
-    const client = await createTestClient(server.port, 'test-doc');
+    await recheckLocalFiles(server);
+    const client = await createTestClient(server.port, 'test-doc.md');
     try {
       await pollUntil(() => client.ytext.toString().includes('Agent File Edit'), 10_000);
 
@@ -469,9 +466,8 @@ describe('agent-as-file-editor fidelity', () => {
 
   test('agent writes via API + user writes coexist', async () => {
     await testReset(server.port);
-    await wait(300);
 
-    const client = await createTestClient(server.port, 'test-doc');
+    const client = await createTestClient(server.port, 'test-doc.md');
     try {
       client.doc.transact(() => {
         client.ytext.insert(0, '# User Content\n\nTyped by user.');
@@ -479,7 +475,7 @@ describe('agent-as-file-editor fidelity', () => {
       await pollUntil(() => serializeFragment(client.fragment).includes('User Content'), 5000);
 
       await agentWriteMd(server.port, '## Agent Content\n\nWritten by agent.', {
-        docName: 'test-doc',
+        documentPath: 'test-doc.md',
       });
       await pollUntil(() => client.ytext.toString().includes('Agent Content'), 5000);
 

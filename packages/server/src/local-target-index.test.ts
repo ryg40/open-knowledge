@@ -19,22 +19,21 @@ function createIndex(): LocalTargetIndex {
 
 function createDiskRig(
   overrides: Omit<LocalTargetIndexOptions, 'contentDir' | 'contentFilter'> = {},
-  projectFiles: Record<string, string> = {},
+  brainFiles: Record<string, string> = {},
 ): {
   index: LocalTargetIndex;
   contentDir: string;
   write: (rel: string, md: string) => void;
 } {
-  const projectDir = mkdtempSync(join(tmpdir(), 'ok-lti-'));
-  const contentDir = join(projectDir, 'content');
+  const brainDir = mkdtempSync(join(tmpdir(), 'ok-lti-'));
+  const contentDir = join(brainDir, 'content');
   mkdirSync(contentDir, { recursive: true });
-  for (const [rel, text] of Object.entries(projectFiles))
-    writeFileSync(join(projectDir, rel), text);
-  const contentFilter = createContentFilter({ projectDir, contentDir });
+  for (const [rel, text] of Object.entries(brainFiles)) writeFileSync(join(brainDir, rel), text);
+  const contentFilter = createContentFilter({ projectDir: brainDir, contentDir });
   const index = new LocalTargetIndex({ contentDir, contentFilter, ...overrides });
   cleanups.push(() => {
     index.close();
-    rmSync(projectDir, { recursive: true, force: true });
+    rmSync(brainDir, { recursive: true, force: true });
   });
   const write = (rel: string, md: string): void => {
     const filePath = join(contentDir, rel);
@@ -44,8 +43,8 @@ function createDiskRig(
   return { index, contentDir, write };
 }
 
-function statusOf(index: LocalTargetIndex, docName: string): string[] {
-  return index.getAssessments(docName).map((a) => a.status);
+function statusOf(index: LocalTargetIndex, documentPath: string): string[] {
+  return index.getAssessments(documentPath).map((a) => a.status);
 }
 
 describe('LocalTargetIndex reverse-dependent freshness', () => {
@@ -59,7 +58,7 @@ describe('LocalTargetIndex reverse-dependent freshness', () => {
       targetKind: 'document',
       resolvedTarget: 'target',
       status: 'missing',
-      reason: 'no-such-doc',
+      reason: 'no_such_document',
     });
     expect(index.getDocumentDependents('target')).toEqual(['src']);
 
@@ -101,7 +100,7 @@ describe('LocalTargetIndex reverse-dependent freshness', () => {
       targetKind: 'file',
       resolvedTarget: 'assets/report.pdf',
       status: 'missing',
-      reason: 'no-such-file',
+      reason: 'no_such_asset',
     });
     expect(index.getFileDependents('assets/report.pdf')).toEqual(['src']);
 
@@ -111,7 +110,7 @@ describe('LocalTargetIndex reverse-dependent freshness', () => {
     expect(index.setFileTarget('assets/report.pdf', false)).toBe(1);
     expect(index.getAssessments('src')[0]).toMatchObject({
       status: 'missing',
-      reason: 'no-such-file',
+      reason: 'no_such_asset',
     });
   });
 
@@ -178,7 +177,7 @@ describe('LocalTargetIndex reverse-dependent freshness', () => {
     expect(index.getAssessments('notes/src')[0]).toMatchObject({
       targetKind: 'file',
       status: 'missing',
-      reason: 'no-such-file',
+      reason: 'no_such_asset',
       resolvedTarget: 'photo.png',
     });
 
@@ -194,7 +193,7 @@ describe('LocalTargetIndex reverse-dependent freshness', () => {
     expect(index.setFileTarget('media/photo.png', false)).toBe(1);
     expect(index.getAssessments('notes/src')[0]).toMatchObject({
       status: 'missing',
-      reason: 'no-such-file',
+      reason: 'no_such_asset',
       resolvedTarget: 'photo.png',
     });
   });
@@ -263,7 +262,7 @@ describe('LocalTargetIndex reverse-dependent freshness', () => {
     index.removeSource('target');
     expect(index.getAssessments('src')[0]).toMatchObject({
       status: 'missing',
-      reason: 'no-such-doc',
+      reason: 'no_such_document',
     });
   });
 
@@ -287,7 +286,7 @@ describe('LocalTargetIndex reverse-dependent freshness', () => {
     });
   });
 
-  test('a target mutation reassesses exactly its reverse dependents, not the whole project', () => {
+  test('a target mutation reassesses exactly its reverse dependents, not the whole brain', () => {
     const index = createIndex();
     const fanout = 40;
     for (let i = 0; i < fanout; i++) {
@@ -354,7 +353,7 @@ describe('LocalTargetIndex reverse-dependent freshness', () => {
     index.setSource('Guide', '# Guide\n');
     expect(index.getAssessments('src')[0]).toMatchObject({
       status: 'fallback',
-      reason: 'no-such-doc',
+      reason: 'no_such_document',
       resolutionMethod: 'tolerant',
       resolvedTarget: 'guide',
       fallbackTarget: 'Guide',
@@ -443,13 +442,11 @@ describe('LocalTargetIndex reverse-dependent freshness', () => {
     });
   });
 
-  test('system and config source names are never indexed and create no reverse edges', () => {
+  test('the system document is never indexed and creates no reverse edges', () => {
     const index = createIndex();
     index.setSource('__system__', 'See [x](target).\n');
-    index.setSource('__config__/project', 'See [y](other).\n');
     expect(index.getAssessments('__system__')).toEqual([]);
     expect(index.getDocumentDependents('target')).toEqual([]);
-    expect(index.getDocumentDependents('other')).toEqual([]);
   });
 
   test('external, anchor, and traversal-escaping targets create no false document or file dependents', () => {
@@ -474,13 +471,13 @@ describe('LocalTargetIndex disk lifecycle', () => {
     rig.write('source.md', 'See [alias](aliased/guide).\n');
 
     await rig.index.rebuildFromDisk({
-      documentTargets: ['source', 'aliased/guide'],
+      documentTargets: ['source.md', 'aliased/guide.md'],
       fileTargets: [],
     });
 
-    expect(rig.index.getAssessments('source')[0]).toMatchObject({
+    expect(rig.index.getAssessments('source.md')[0]).toMatchObject({
       targetKind: 'document',
-      resolvedTarget: 'aliased/guide',
+      resolvedTarget: 'aliased/guide.md',
       status: 'exact',
     });
   });
@@ -493,12 +490,12 @@ describe('LocalTargetIndex disk lifecycle', () => {
     rig.write('b.md', '# B\n');
 
     await rig.index.rebuildFromDisk({
-      documentTargets: ['a', 'b'],
+      documentTargets: ['a.md', 'b.md'],
       fileTargets: ['assets/f.pdf'],
     });
 
     expect(rig.index.isReady()).toBe(true);
-    const assessments = rig.index.getAssessments('a');
+    const assessments = rig.index.getAssessments('a.md');
     expect(assessments).toHaveLength(2);
     expect(assessments.every((assessment) => assessment.status === 'exact')).toBe(true);
   });
@@ -508,16 +505,16 @@ describe('LocalTargetIndex disk lifecycle', () => {
     rig.write('a.md', 'See [missing](gone).\n');
     rig.write('c.md', 'Image ![alt](assets/pic.png).\n');
 
-    await rig.index.rebuildFromDisk({ documentTargets: ['a', 'c'], fileTargets: [] });
-    expect(rig.index.getAssessments('a')[0]).toMatchObject({ status: 'missing' });
-    expect(rig.index.getAssessments('c')[0]).toMatchObject({
+    await rig.index.rebuildFromDisk({ documentTargets: ['a.md', 'c.md'], fileTargets: [] });
+    expect(rig.index.getAssessments('a.md')[0]).toMatchObject({ status: 'missing' });
+    expect(rig.index.getAssessments('c.md')[0]).toMatchObject({
       status: 'missing',
       targetKind: 'file',
     });
 
     expect(rig.index.setFileTarget('assets/pic.png', true)).toBe(1);
-    expect(rig.index.getAssessments('c')[0]).toMatchObject({ status: 'exact' });
-    expect(rig.index.getAssessments('a')[0]).toMatchObject({ status: 'missing' });
+    expect(rig.index.getAssessments('c.md')[0]).toMatchObject({ status: 'exact' });
+    expect(rig.index.getAssessments('a.md')[0]).toMatchObject({ status: 'missing' });
   });
 
   test('a dependency-only disk sweep repairs watcher events dropped in either direction', async () => {
@@ -525,21 +522,21 @@ describe('LocalTargetIndex disk lifecycle', () => {
     rig.write('source.md', 'Download [pdf](assets/report.pdf).\n');
     rig.write('assets/report.pdf', '%PDF-1.4\n');
     await rig.index.rebuildFromDisk({
-      documentTargets: ['source'],
+      documentTargets: ['source.md'],
       fileTargets: ['assets/report.pdf'],
     });
-    expect(rig.index.getAssessments('source')[0]).toMatchObject({ status: 'exact' });
+    expect(rig.index.getAssessments('source.md')[0]).toMatchObject({ status: 'exact' });
 
     unlinkSync(join(rig.contentDir, 'assets/report.pdf'));
     expect(await rig.index.reconcileDependentFileTargetsFromDisk()).toBe(1);
-    expect(rig.index.getAssessments('source')[0]).toMatchObject({
+    expect(rig.index.getAssessments('source.md')[0]).toMatchObject({
       status: 'missing',
-      reason: 'no-such-file',
+      reason: 'no_such_asset',
     });
 
     rig.write('assets/report.pdf', '%PDF-1.4\n');
     expect(await rig.index.reconcileDependentFileTargetsFromDisk()).toBe(1);
-    expect(rig.index.getAssessments('source')[0]).toMatchObject({ status: 'exact' });
+    expect(rig.index.getAssessments('source.md')[0]).toMatchObject({ status: 'exact' });
   });
 
   test('rebuild against a missing content dir settles ready and empty', async () => {
@@ -559,10 +556,10 @@ describe('LocalTargetIndex disk lifecycle', () => {
     rig.write('source.md', 'See [x](target).\n');
 
     await expect(
-      rig.index.rebuildFromDisk({ documentTargets: ['source'], fileTargets: [] }),
+      rig.index.rebuildFromDisk({ documentTargets: ['source.md'], fileTargets: [] }),
     ).rejects.toThrow('forced document read failure');
     expect(rig.index.isReady()).toBe(false);
-    expect(rig.index.getAssessments('source')).toEqual([]);
+    expect(rig.index.getAssessments('source.md')).toEqual([]);
   });
 
   test('a directory read failure keeps the rebuilt index not ready', async () => {
@@ -588,11 +585,11 @@ describe('LocalTargetIndex disk lifecycle', () => {
     });
     rig.write('source.md', 'See [x](first).\n');
     await rig.index.rebuildFromDisk({
-      documentTargets: ['source', 'first'],
+      documentTargets: ['source.md', 'first.md'],
       fileTargets: [],
     });
-    expect(rig.index.getAssessments('source')[0]).toMatchObject({
-      resolvedTarget: 'first',
+    expect(rig.index.getAssessments('source.md')[0]).toMatchObject({
+      resolvedTarget: 'first.md',
       status: 'exact',
     });
 
@@ -600,21 +597,21 @@ describe('LocalTargetIndex disk lifecycle', () => {
     failReads = true;
     await expect(
       rig.index.rebuildFromDisk({
-        documentTargets: ['source', 'second'],
+        documentTargets: ['source.md', 'second.md'],
         fileTargets: [],
       }),
     ).rejects.toThrow('transient read failure');
     expect(rig.index.isReady()).toBe(false);
-    expect(rig.index.getAssessments('source')[0]).toMatchObject({ resolvedTarget: 'first' });
+    expect(rig.index.getAssessments('source.md')[0]).toMatchObject({ resolvedTarget: 'first.md' });
 
     failReads = false;
     await rig.index.rebuildFromDisk({
-      documentTargets: ['source', 'second'],
+      documentTargets: ['source.md', 'second.md'],
       fileTargets: [],
     });
     expect(rig.index.isReady()).toBe(true);
-    expect(rig.index.getAssessments('source')[0]).toMatchObject({
-      resolvedTarget: 'second',
+    expect(rig.index.getAssessments('source.md')[0]).toMatchObject({
+      resolvedTarget: 'second.md',
       status: 'exact',
     });
   });
@@ -648,7 +645,7 @@ describe('LocalTargetIndex across canonically equivalent spellings', () => {
     expect(index.getAssessments('src')[0]).toMatchObject({
       status: 'missing',
       resolvedTarget: linked,
-      reason: 'no-such-doc',
+      reason: 'no_such_document',
     });
   });
 
@@ -668,7 +665,7 @@ describe('LocalTargetIndex across canonically equivalent spellings', () => {
     expect(index.setFileTarget('assets/Rene\u0301.pdf', false)).toBe(1);
     expect(index.getAssessments('src')[0]).toMatchObject({
       status: 'missing',
-      reason: 'no-such-file',
+      reason: 'no_such_asset',
       resolvedTarget: 'assets/Ren\u00e9.pdf',
     });
   });
@@ -704,27 +701,27 @@ describe('LocalTargetIndex across canonically equivalent spellings', () => {
     rig.write('assets/Rene\u0301.pdf', '%PDF-1.4\n');
     rig.write('assets/Report.PDF', '%PDF-1.4\n');
     await rig.index.rebuildFromDisk({
-      documentTargets: ['source', 'people/Rene\u0301'],
+      documentTargets: ['source.md', 'people/Rene\u0301.md'],
       fileTargets: ['assets/Rene\u0301.pdf', 'assets/Report.PDF'],
     });
     expect(
       rig.index
-        .getAssessments('source')
+        .getAssessments('source.md')
         .map(({ status, resolvedTarget }) => [status, resolvedTarget]),
     ).toEqual([
-      ['exact', 'people/Rene\u0301'],
+      ['exact', 'people/Rene\u0301.md'],
       ['exact', 'assets/Rene\u0301.pdf'],
       ['exact', 'assets/Report.PDF'],
     ]);
 
     expect(await rig.index.reconcileDependentFileTargetsFromDisk()).toBe(0);
-    expect(statusOf(rig.index, 'source')).toEqual(['exact', 'exact', 'exact']);
+    expect(statusOf(rig.index, 'source.md')).toEqual(['exact', 'exact', 'exact']);
 
     unlinkSync(join(rig.contentDir, 'assets/Rene\u0301.pdf'));
     expect(await rig.index.reconcileDependentFileTargetsFromDisk()).toBe(1);
-    expect(rig.index.getAssessments('source')[1]).toMatchObject({
+    expect(rig.index.getAssessments('source.md')[1]).toMatchObject({
       status: 'missing',
-      reason: 'no-such-file',
+      reason: 'no_such_asset',
     });
   });
 });
@@ -732,9 +729,9 @@ describe('LocalTargetIndex across canonically equivalent spellings', () => {
 describe('dotted wiki names that a document can claim (PRD-8896)', () => {
   const SOURCE_MD = 'See [[acp.daemon]], ![[ACP.Daemon]] and [[vault/acp.daemon]].\n';
   const MISSING_ROWS = [
-    ['notes/source', 'acp.daemon', 'file', 'missing', 'no-such-file'],
-    ['notes/source', 'ACP.Daemon', 'file', 'missing', 'no-such-file'],
-    ['notes/source', 'vault/acp.daemon', 'file', 'missing', 'no-such-file'],
+    ['notes/source.md', 'acp.daemon', 'file', 'missing', 'no_such_asset'],
+    ['notes/source.md', 'ACP.Daemon', 'file', 'missing', 'no_such_asset'],
+    ['notes/source.md', 'vault/acp.daemon', 'file', 'missing', 'no_such_asset'],
   ];
 
   function rowsOf(index: LocalTargetIndex): Array<Array<string | null>> {
@@ -746,30 +743,33 @@ describe('dotted wiki names that a document can claim (PRD-8896)', () => {
   }
 
   const documentMutations: Array<
-    [string, (index: LocalTargetIndex, docNames: string[], created: boolean) => void]
+    [string, (index: LocalTargetIndex, documentPaths: string[], created: boolean) => void]
   > = [
     [
       'a source event',
-      (index, _docNames, created) =>
+      (index, _documentPaths, created) =>
         created
-          ? index.setSource('vault/acp.daemon', '# ACP\n')
-          : index.removeSource('vault/acp.daemon'),
+          ? index.setSource('vault/acp.daemon.md', '# ACP\n')
+          : index.removeSource('vault/acp.daemon.md'),
     ],
-    ['a document reconcile', (index, docNames) => index.reconcileDocumentTargets(docNames)],
+    [
+      'a document reconcile',
+      (index, documentPaths) => index.reconcileDocumentTargets(documentPaths),
+    ],
   ];
 
   for (const [label, mutate] of documentMutations) {
     test(`creating the document after the link matches a rebuild: ${label}`, async () => {
       const rig = createDiskRig();
       rig.write('notes/source.md', SOURCE_MD);
-      await rig.index.rebuildFromDisk({ documentTargets: ['notes/source'], fileTargets: [] });
+      await rig.index.rebuildFromDisk({ documentTargets: ['notes/source.md'], fileTargets: [] });
       expect(rowsOf(rig.index)).toEqual(MISSING_ROWS);
 
       rig.write('vault/acp.daemon.md', '# ACP\n');
-      const docNames = ['notes/source', 'vault/acp.daemon'];
-      mutate(rig.index, docNames, true);
+      const documentPaths = ['notes/source.md', 'vault/acp.daemon.md'];
+      mutate(rig.index, documentPaths, true);
       const incremental = rowsOf(rig.index);
-      await rig.index.rebuildFromDisk({ documentTargets: docNames, fileTargets: [] });
+      await rig.index.rebuildFromDisk({ documentTargets: documentPaths, fileTargets: [] });
       expect(incremental).toEqual(rowsOf(rig.index));
       expect(incremental).toEqual([]);
     });
@@ -779,16 +779,16 @@ describe('dotted wiki names that a document can claim (PRD-8896)', () => {
       rig.write('notes/source.md', SOURCE_MD);
       rig.write('vault/acp.daemon.md', '# ACP\n');
       await rig.index.rebuildFromDisk({
-        documentTargets: ['notes/source', 'vault/acp.daemon'],
+        documentTargets: ['notes/source.md', 'vault/acp.daemon.md'],
         fileTargets: [],
       });
       expect(rowsOf(rig.index)).toEqual([]);
 
       unlinkSync(join(rig.contentDir, 'vault/acp.daemon.md'));
-      const docNames = ['notes/source'];
-      mutate(rig.index, docNames, false);
+      const documentPaths = ['notes/source.md'];
+      mutate(rig.index, documentPaths, false);
       const incremental = rowsOf(rig.index);
-      await rig.index.rebuildFromDisk({ documentTargets: docNames, fileTargets: [] });
+      await rig.index.rebuildFromDisk({ documentTargets: documentPaths, fileTargets: [] });
       expect(incremental).toEqual(rowsOf(rig.index));
       expect(incremental).toEqual(MISSING_ROWS);
     });
@@ -818,7 +818,7 @@ describe('rows the index keeps only to track dependencies (PRD-8896)', () => {
     const inventory = { documentTargets: [], fileTargets: [] };
 
     expect(await rig.index.rebuildFromDisk(inventory)).toEqual({ sources: 0, occurrences: 0 });
-    expect(rig.index.getDocumentDependents('vault/acp.daemon')).toEqual(['notes/source']);
+    expect(rig.index.getDocumentDependents('vault/acp.daemon.md')).toEqual(['notes/source.md']);
     const generation = rig.index.generation;
 
     expect(await rig.index.rebuildFromDisk(inventory)).toEqual({ sources: 0, occurrences: 0 });
@@ -854,50 +854,43 @@ describe('file targets that exist but are excluded by ignore rules (PRD-8896)', 
     return index.getAssessments('src').map((a) => [a.resolvedTarget, a.status, a.reason]);
   }
 
-  test('a file on disk under a .gitignore rule reports excluded; missing files stay no-such-file', () => {
+  test('a file on disk under a .gitignore rule reports excluded; missing files stay no_such_asset', () => {
     const rig = createDiskRig({}, { '.gitignore': 'ignored/\n' });
     rig.write('ignored/ig.png', 'png');
     rig.index.setSource('src', IGNORED_SOURCE);
     expect(reasonsOf(rig.index)).toEqual([
       ['ignored/ig.png', 'missing', 'excluded'],
       ['ignored/ig.png', 'missing', 'excluded'],
-      ['ignored/missing.png', 'missing', 'no-such-file'],
-      ['media/missing.png', 'missing', 'no-such-file'],
+      ['ignored/missing.png', 'missing', 'no_such_asset'],
+      ['media/missing.png', 'missing', 'no_such_asset'],
     ]);
   });
 
-  test('a file on disk under a .okignore rule reports excluded', () => {
-    const rig = createDiskRig({}, { '.okignore': 'ignored/\n' });
-    rig.write('ignored/ig.png', 'png');
-    rig.index.setSource('src', '[d](ignored/ig.png)\n');
-    expect(reasonsOf(rig.index)).toEqual([['ignored/ig.png', 'missing', 'excluded']]);
-  });
-
-  test('without a content filter the probe is inert and the file stays no-such-file', () => {
+  test('without a content filter the probe is inert and the file stays no_such_asset', () => {
     const index = createIndex();
     index.setSource('src', '[d](ignored/ig.png)\n');
-    expect(reasonsOf(index)).toEqual([['ignored/ig.png', 'missing', 'no-such-file']]);
+    expect(reasonsOf(index)).toEqual([['ignored/ig.png', 'missing', 'no_such_asset']]);
   });
 
-  test('a built-in exclusion a "!" rule cannot lift stays no-such-file (control)', () => {
+  test('a built-in exclusion a "!" rule cannot lift stays no_such_asset (control)', () => {
     const rig = createDiskRig();
     rig.write('node_modules/pkg/logo.png', 'png');
     rig.write('.env', 'SECRET=1');
     rig.index.setSource('src', '[n](node_modules/pkg/logo.png)\n[s](.env)\n');
     expect(reasonsOf(rig.index)).toEqual([
-      ['node_modules/pkg/logo.png', 'missing', 'no-such-file'],
-      ['.env', 'missing', 'no-such-file'],
+      ['node_modules/pkg/logo.png', 'missing', 'no_such_asset'],
+      ['.env', 'missing', 'no_such_asset'],
     ]);
   });
 
-  test('a file under a built-in skip folder stays no-such-file even when an ignore file also matches it', () => {
-    const rig = createDiskRig({}, { '.okignore': 'build/\noutput/\n' });
+  test('a file under a built-in skip folder stays no_such_asset even when .gitignore also matches it', () => {
+    const rig = createDiskRig({}, { '.gitignore': 'build/\noutput/\n' });
     rig.write('build/diagram.png', 'png');
     rig.write('output/chart.png', 'png');
     rig.index.setSource('src', '[b](build/diagram.png)\n[o](output/chart.png)\n');
     expect(reasonsOf(rig.index)).toEqual([
-      ['build/diagram.png', 'missing', 'no-such-file'],
-      ['output/chart.png', 'missing', 'no-such-file'],
+      ['build/diagram.png', 'missing', 'no_such_asset'],
+      ['output/chart.png', 'missing', 'no_such_asset'],
     ]);
   });
 });

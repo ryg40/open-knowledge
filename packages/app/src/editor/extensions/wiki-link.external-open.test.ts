@@ -1,4 +1,4 @@
-import { toWikiLinkSlug } from '@inkeep/open-knowledge-core';
+import { toWikiLinkSlug } from '@inkeep/openknowledge-core';
 import { Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
 import StarterKit from '@tiptap/starter-kit';
@@ -57,7 +57,7 @@ function mountWithExternalWikiLink(url: string): {
   const editor = new Editor({
     element: host,
     content: `<p><span data-wiki-link data-target="${url}"></span></p>`,
-    extensions: [StarterKit, WikiLink.configure({ docName: 'notes/test' })],
+    extensions: [StarterKit, WikiLink.configure({ documentPath: 'notes/test.md' })],
   });
   liveEditors.add(editor);
 
@@ -86,7 +86,7 @@ function mountWikiLink(target: string): { editor: Editor; chip: HTMLElement } {
   const editor = new Editor({
     element: host,
     content: `<p><span data-wiki-link data-target="${target}"></span></p>`,
-    extensions: [StarterKit, WikiLink.configure({ docName: 'notes/test' })],
+    extensions: [StarterKit, WikiLink.configure({ documentPath: 'notes/test.md' })],
   });
   liveEditors.add(editor);
   const chip = host.querySelector<HTMLElement>('[data-wiki-link]');

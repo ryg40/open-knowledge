@@ -1,10 +1,14 @@
 import type { BrowserWindow, WebContents } from 'electron';
 import type { MenuDispatchRole } from '../shared/ipc-channels.ts';
+import type { WindowReload } from './window-reload.ts';
+import type { WindowZoom } from './window-zoom.ts';
 
 export interface MenuDispatchRoleDeps {
   quit(): void;
   showAboutPanel(): void;
   resolveWindow(sender: WebContents): BrowserWindow | null;
+  reload(win: BrowserWindow, reload: WindowReload): void;
+  zoom(win: BrowserWindow, zoom: WindowZoom): void;
   readonly devToolsAllowed: boolean;
 }
 
@@ -44,10 +48,10 @@ export function applyMenuDispatchRole(
       wc.selectAll();
       return;
     case 'reload':
-      wc.reload();
+      deps.reload(win, 'reload');
       return;
     case 'forceReload':
-      wc.reloadIgnoringCache();
+      deps.reload(win, 'reload-ignoring-cache');
       return;
     case 'toggleDevTools':
       if (deps.devToolsAllowed) {
@@ -55,13 +59,9 @@ export function applyMenuDispatchRole(
       }
       return;
     case 'resetZoom':
-      wc.setZoomLevel(0);
-      return;
     case 'zoomIn':
-      wc.setZoomLevel(wc.getZoomLevel() + 0.5);
-      return;
     case 'zoomOut':
-      wc.setZoomLevel(wc.getZoomLevel() - 0.5);
+      deps.zoom(win, role);
       return;
     case 'toggleFullScreen':
       win.setFullScreen(!win.isFullScreen());

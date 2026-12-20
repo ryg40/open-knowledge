@@ -1,39 +1,56 @@
 ---
-title: Symlink skills
-description: Point one AI tool's skills folder at another so both read the same skills.
+title: Link skills into a tool's folder
+description: Let Claude Code read a skill in .agents/skills without maintaining another copy.
 ---
 
-Every AI tool reads skills from its own folder: `.claude/skills`, `.cursor/skills`, `.codex/skills`, and so on. OpenKnowledge keeps one real folder per skill and links the others to it, so a change reaches every tool without a second copy to keep in sync.
+Claude Code looks in `.claude/skills` for a brain skill and `~/.claude/skills` for a global skill. Create a symbolic link there to use the same instructions as other tools.
 
-Link at whichever level matches what you want.
-
-| Link this | Where | Use it when |
-| --- | --- | --- |
-| One skill | The skill's **Install** control in the dock | You want a particular skill in particular tools. |
-| A whole folder | **Share skills between AI tools**, in Settings | You want two tools to share everything, now and later. |
+Codex, Cursor, GitHub Copilot, OpenCode and Pi already read `.agents/skills`. Agents using [MCP](./cloud-brains.mdx#agents-connected-over-mcp) or the OpenKnowledge CLI can find brain skills without a link.
 
 ## Link one skill
 
-Open the skill's **Install** menu and check the tools that should read it, as in [Find and install skills](./find-and-install.mdx#choose-your-ai-tools). Each checked location points at the one real folder, so it cannot drift. Where the system does not allow symlinks, such as Windows without administrator rights or Developer Mode, a location gets a copy that refreshes from the source while unedited.
+Ask your agent to create the link.
 
-## Link a whole folder
+> Link the `meeting-notes` skill into `.claude/skills`.
 
-The panel appears at both scopes: **Settings → User → Skills Studio** links your home folders, **Settings → This project → Skills Studio** the project-local ones.
+Or run these commands in the brain's folder.
 
-<Image src="/images/skills-studio/settings-share-folders.png" alt="Share skills between AI tools lists each tool's folder with a Link button, showing Claude and Cursor already sharing one folder." width={1600} height={785} />
+```bash
+mkdir -p .claude/skills
+ln -s ../../.agents/skills/meeting-notes .claude/skills/meeting-notes
+```
 
-1. **Link** points one tool's folder at another. Both tools then see the same skills, including ones you add later.
-2. **Add custom path** includes a folder OpenKnowledge has not detected, such as `~/.myteam/skills`.
-3. **Unlink** turns a linked folder back into a real directory that keeps the skills it has today.
+For a global skill, use the folders in your home directory.
 
-Linking refuses when the two folders hold different versions of the same skill. Resolve that first, then link.
+```bash
+mkdir -p ~/.claude/skills
+ln -s ~/.agents/skills/meeting-notes ~/.claude/skills/meeting-notes
+```
 
-## Writable linked layouts
+## Link the whole folder
 
-Linked skill roots remain writable when the real folder stays inside the project for project skills, or inside the home directory for global skills. A link into private repository state, such as `.git`, is not a writable skill location.
+If `.claude/skills` doesn't exist yet, you can link the entire folder instead. Claude Code will also see skills you add later.
 
-Creating, importing, refreshing or renaming a skill refuses a root outside that boundary or a linked `SKILL.md` file.
+```bash
+mkdir -p .claude
+ln -s ../.agents/skills .claude/skills
+```
 
-Supporting-file writes, renames and deletions refuse the affected path when the file itself or a parent directory inside the skill folder is a link, even when its target is inside the project. Unrelated links do not block changes to other files. Refresh applies this check to every file it would write or remove, including `SKILL.md`. Replace a blocked link with a real file or directory before changing that path. Reading linked files remains supported.
+## Check or remove a link
 
-For copies, relocating the source folder, and what OpenKnowledge writes where, see the [developer reference](./reference.mdx#file-layout).
+Check the tool icons on the skill's row in Skills Studio. In a terminal, run `ls -ld .claude/skills` to check the folder itself. Run `ls -l .claude/skills/` to check individual links.
+
+**Check which path is the link before removing it.** Deleting items inside a linked folder deletes the originals.
+
+- If you linked only the skill, `rm .claude/skills/meeting-notes` removes that link.
+- If you linked the entire folder, remove the folder link with `rm .claude/skills`.
+
+## Links OpenKnowledge reads
+
+OpenKnowledge follows a skill or skills folder linked within the brain. A link to a whole tool directory such as `.cursor` stays on disk because it can include settings and rules.
+
+- Keep brain skill targets inside the brain. Keep global skill targets inside your home folder.
+- Keep folders inside a skill, such as `references/`, as real folders.
+- **Move to .agents** requires real `.agents` and `.agents/skills` folders.
+
+See [Symlinks and copies](./cloud-brains.mdx#symlinks-and-copies) for sync behavior and the [developer reference](./reference.mdx#file-layout) for what happens when you move a skill.

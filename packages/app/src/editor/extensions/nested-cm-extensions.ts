@@ -19,7 +19,8 @@ interface NestedCMOptions {
   wordWrapCompartment?: Compartment;
   wordWrap?: boolean;
   extraKeymaps?: Extension;
-  currentDocName?: string | null;
+  currentPath?: string | null;
+  opensFileUrlLinks?: boolean;
 }
 
 export function createNestedCMExtensions(options: NestedCMOptions): Extension[] {
@@ -29,8 +30,8 @@ export function createNestedCMExtensions(options: NestedCMOptions): Extension[] 
 
   return [
     markdown({ base: markdownLanguage, extensions: [GFM], codeLanguages }),
-    createWikiLinkSourceExtension(options.currentDocName ?? null),
-    createMdLinkSourceExtension(),
+    createWikiLinkSourceExtension(options.currentPath ?? null),
+    createMdLinkSourceExtension({ opensFileUrlLinks: options.opensFileUrlLinks }),
     ...(ydoc ? [createAgentFlashSourceExtension(ydoc)] : []),
     keymap.of([]),
     themeCompartment.of(theme),

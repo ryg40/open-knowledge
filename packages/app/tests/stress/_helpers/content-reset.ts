@@ -1,81 +1,20 @@
 import { readdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import {
-  TemplateDeleteSuccessSchema,
-  TemplatesListSuccessSchema,
-} from '@inkeep/open-knowledge-core/schemas/api';
+import { isPagePath } from '../../../src/lib/listed-entry.ts';
+import { BrainListingError, readListedDocumentNames } from '../../brain-listing.test-helper.ts';
+import { brainFileActions } from './brain-mutation-requests.ts';
 import { REQUIRED_FIXTURE_DOC_NAMES, REQUIRED_FIXTURE_ENTRY_NAMES } from './fixtures.ts';
-
-async function readTemplateInventory(baseURL: string, requestTimeoutMs: number) {
-  const res = await fetch(`${baseURL}/api/templates`, {
-    signal: AbortSignal.timeout(requestTimeoutMs),
-  });
-  if (!res.ok) {
-    throw new Error(`GET /api/templates failed: ${res.status} ${await res.text()}`);
-  }
-  let body: unknown;
-  try {
-    body = await res.json();
-  } catch (error) {
-    throw new Error(`GET /api/templates returned invalid JSON: ${String(error)}`);
-  }
-  const parsed = TemplatesListSuccessSchema.safeParse(body);
-  if (!parsed.success) {
-    throw new Error(`GET /api/templates returned an invalid response: ${parsed.error.message}`);
-  }
-  if (parsed.data.truncated) {
-    throw new Error('GET /api/templates returned a truncated inventory');
-  }
-  return parsed.data.templates;
-}
-
-async function deleteTemplate(
-  baseURL: string,
-  folder: string,
-  name: string,
-  requestTimeoutMs: number,
-): Promise<void> {
-  const query = new URLSearchParams({ folder, name });
-  const res = await fetch(`${baseURL}/api/template?${query}`, {
-    method: 'DELETE',
-    signal: AbortSignal.timeout(requestTimeoutMs),
-  });
-  if (!res.ok) {
-    throw new Error(
-      `DELETE /api/template failed for ${folder}/${name}: ${res.status} ${await res.text()}`,
-    );
-  }
-  let body: unknown;
-  try {
-    body = await res.json();
-  } catch (error) {
-    throw new Error(
-      `DELETE /api/template returned invalid JSON for ${folder}/${name}: ${String(error)}`,
-    );
-  }
-  const parsed = TemplateDeleteSuccessSchema.safeParse(body);
-  if (!parsed.success) {
-    throw new Error(
-      `DELETE /api/template returned an invalid response for ${folder}/${name}: ${parsed.error.message}`,
-    );
-  }
-  if (!parsed.data.existed) {
-    throw new Error(`DELETE /api/template made no progress for ${folder}/${name}`);
-  }
-}
 
 async function deletePathIfExists(
   baseURL: string,
   kind: 'file' | 'folder',
   path: string,
 ): Promise<void> {
-  const res = await fetch(`${baseURL}/api/delete-path`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kind, path }),
-  });
-  if (res.ok || res.status === 404) return;
-  throw new Error(`delete-path failed for ${kind}:${path}: ${res.status} ${await res.text()}`);
+  const answer = await brainFileActions(baseURL).delete({ kind, path });
+  if (answer.status === 200 || answer.status === 404) return;
+  throw new Error(
+    `delete failed for ${kind}:${path}: ${answer.status} ${JSON.stringify(answer.body)}`,
+  );
 }
 
 async function removeEntriesOutside(
@@ -92,9 +31,8 @@ async function removeEntriesOutside(
       await deletePathIfExists(baseURL, 'folder', path);
       continue;
     }
-    const docName = path.replace(/\.(md|mdx)$/i, '');
-    if (docName !== path) {
-      await deletePathIfExists(baseURL, 'file', docName);
+    if (isPagePath(path)) {
+      await deletePathIfExists(baseURL, 'file', path);
       continue;
     }
     rmSync(join(contentDir, path), { recursive: true, force: true });
@@ -105,38 +43,35 @@ export async function resetContentToFixtureBaseline(
   baseURL: string,
   contentDir: string,
 ): Promise<void> {
-  await removeEntriesOutside(baseURL, contentDir, '', new Set(REQUIRED_FIXTURE_ENTRY_NAMES));
-}
-
-export async function resetTemplateInventory(
-  baseURL: string,
-  requestTimeoutMs: number,
-): Promise<void> {
-  const templates = await readTemplateInventory(baseURL, requestTimeoutMs);
-  if (templates.length === 0) return;
-  for (const template of templates) {
-    await deleteTemplate(baseURL, template.source_folder, template.name, requestTimeoutMs);
-  }
-  const remaining = await readTemplateInventory(baseURL, requestTimeoutMs);
-  if (remaining.length > 0) {
-    const names = remaining.map((template) => `${template.source_folder}/${template.name}`);
-    throw new Error(
-      `template inventory reset did not reach an empty inventory: ${names.join(', ')} remain`,
-    );
+  const preserved = new Set<string>(REQUIRED_FIXTURE_ENTRY_NAMES);
+  await removeEntriesOutside(baseURL, contentDir, '', preserved);
+  for (const path of await listedDocumentPaths(baseURL)) {
+    if (path.startsWith('.')) continue;
+    if (preserved.has(path) || preserved.has(path.split('/')[0] ?? '')) continue;
+    await deletePathIfExists(baseURL, 'file', path);
   }
 }
 
 export async function resetFixtureFolders(baseURL: string, contentDir: string): Promise<void> {
   const preservedByFolder = new Map<string, Set<string>>();
-  for (const docName of REQUIRED_FIXTURE_DOC_NAMES) {
-    const slash = docName.lastIndexOf('/');
+  for (const path of REQUIRED_FIXTURE_DOC_NAMES) {
+    const slash = path.lastIndexOf('/');
     if (slash === -1) continue;
-    const folder = docName.slice(0, slash);
+    const folder = path.slice(0, slash);
     const preserved = preservedByFolder.get(folder) ?? new Set<string>();
-    preserved.add(`${docName.slice(slash + 1)}.md`);
+    preserved.add(path.slice(slash + 1));
     preservedByFolder.set(folder, preserved);
   }
   for (const [folder, preserved] of preservedByFolder) {
     await removeEntriesOutside(baseURL, contentDir, folder, preserved);
+  }
+}
+
+async function listedDocumentPaths(baseURL: string): Promise<string[]> {
+  try {
+    return await readListedDocumentNames(baseURL);
+  } catch (error) {
+    if (error instanceof BrainListingError) return [];
+    throw error;
   }
 }

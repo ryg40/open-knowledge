@@ -9,15 +9,16 @@ import {
   desktopChannelLabel,
   desktopWindowsExecutableName,
   desktopWindowsInstallDirNames,
+  INSTALLED_DESKTOP_PRODUCT_NAMES,
   OK_CHANNEL_ENV,
-  PACKAGED_DESKTOP_PRODUCT_NAMES,
   resolveDesktopProductName,
-} from '@inkeep/open-knowledge-core';
+} from '@inkeep/openknowledge-core';
+import { backgroundWorkingDirectory } from '../utils/background-working-directory.ts';
 import { spawnDetachedScrubbed } from '../utils/detached-spawn.ts';
 
 export const DESKTOP_BUNDLE_ID = DESKTOP_PRODUCTS.stable.appId;
 
-const PACKAGED_DESKTOP_PRODUCTS: readonly DesktopProductName[] = PACKAGED_DESKTOP_PRODUCT_NAMES;
+const PACKAGED_DESKTOP_PRODUCTS: readonly DesktopProductName[] = INSTALLED_DESKTOP_PRODUCT_NAMES;
 
 const PUBLIC_DESKTOP_PRODUCTS: readonly DesktopProductName[] = ['stable', 'beta'];
 
@@ -31,6 +32,8 @@ export function runningDesktopProduct(
   execPath: string,
   warn: (message: string) => void = (message) => console.error(message),
 ): DesktopProductName {
+  if (env[OK_CHANNEL_ENV]?.trim().toLowerCase() === 'oss')
+    return resolveDesktopProductName(env, execPath);
   try {
     return resolveDesktopProductName(env, execPath);
   } catch (err) {
@@ -45,6 +48,7 @@ export function runningDesktopProduct(
 export function desktopProductsVisibleTo(
   cliProduct: DesktopProductName,
 ): readonly DesktopProductName[] {
+  if (cliProduct === 'oss') return ['oss'];
   return PUBLIC_DESKTOP_PRODUCTS.includes(cliProduct) ||
     !PACKAGED_DESKTOP_PRODUCTS.includes(cliProduct)
     ? PUBLIC_DESKTOP_PRODUCTS
@@ -73,6 +77,7 @@ export type DetectResult =
 export interface DesktopAppTarget {
   readonly bundlePath: string;
   readonly protocolScheme: DesktopProduct['protocolScheme'];
+  readonly brainField: 'brain' | 'project';
 }
 
 export function desktopAppTarget(detection: DetectResult): DesktopAppTarget | null {
@@ -80,6 +85,7 @@ export function desktopAppTarget(detection: DetectResult): DesktopAppTarget | nu
   return {
     bundlePath: detection.bundlePath,
     protocolScheme: DESKTOP_PRODUCTS[detection.product].protocolScheme,
+    brainField: PUBLIC_DESKTOP_PRODUCTS.includes(detection.product) ? 'project' : 'brain',
   };
 }
 
@@ -116,6 +122,13 @@ function resolveBundlePath(
   cliProduct: DesktopProductName,
 ): ResolvedDesktop | null {
   if (deps.env.ELECTRON_RUN_AS_NODE === '1') {
+    if (cliProduct === 'oss') {
+      const bundle =
+        /^(.+?\.app)\/Contents\/(?:MacOS\/OpenKnowledge-OSS|Frameworks\/OpenKnowledge-OSS Server\.app\/Contents\/MacOS\/OpenKnowledge-OSS Helper)$/.exec(
+          deps.execPath,
+        )?.[1];
+      return bundle ? { path: bundle, product: cliProduct } : null;
+    }
     const m = /(.+?\.app)\/Contents\/MacOS\//.exec(deps.execPath);
     if (m?.[1]) {
       const bundle = m[1];
@@ -156,7 +169,7 @@ function resolveWindowsExecutable(
   cliProduct: DesktopProductName,
 ): ResolvedDesktop | null {
   if (deps.env.ELECTRON_RUN_AS_NODE === '1') {
-    const bundledProduct = PACKAGED_DESKTOP_PRODUCTS.find((name) =>
+    const bundledProduct = desktopProductsVisibleTo(cliProduct).find((name) =>
       deps.execPath
         .toLowerCase()
         .endsWith(`\\${desktopWindowsExecutableName(DESKTOP_PRODUCTS[name]).toLowerCase()}`),
@@ -185,7 +198,7 @@ function resolveLinuxExecutable(
   cliProduct: DesktopProductName,
 ): ResolvedDesktop | null {
   if (deps.env.ELECTRON_RUN_AS_NODE === '1') {
-    const bundledProduct = PACKAGED_DESKTOP_PRODUCTS.find((name) =>
+    const bundledProduct = desktopProductsVisibleTo(cliProduct).find((name) =>
       deps.execPath.endsWith(`/${DESKTOP_PRODUCTS[name].linuxExecutableName}`),
     );
     if (bundledProduct) return { path: deps.execPath, product: bundledProduct };
@@ -243,6 +256,21 @@ export function detectDesktop(deps: DetectDeps): DetectResult {
   return { available: true, reason: 'available', ...app };
 }
 
+export function detectDesktopForBareCommand(deps: DetectDeps): DetectResult {
+  const detection = detectDesktop(deps);
+  const { env } = deps;
+  const launchedFromLinuxDesktop =
+    deps.platform === 'linux' &&
+    deps.isTTY !== true &&
+    Boolean(env.DISPLAY || env.WAYLAND_DISPLAY) &&
+    !env.SSH_CONNECTION &&
+    !env.SSH_TTY &&
+    !env.CI;
+  return detection.reason === 'headless' && launchedFromLinuxDesktop
+    ? { ...detection, available: true, reason: 'available' }
+    : detection;
+}
+
 interface LaunchDeps {
   readonly spawn: typeof NativeSpawn;
   readonly log?: (message: string) => void;
@@ -257,16 +285,23 @@ export function launchDesktop(deps: LaunchDeps, detection: DetectResult): void {
     return;
   }
   const { productName } = DESKTOP_PRODUCTS[detection.product];
-  const [cliCommandName] = DESKTOP_PRODUCTS[detection.cliProduct].cliCommandNames;
+  const { cliCommandName } = DESKTOP_PRODUCTS[detection.cliProduct];
   log(
     `Launching ${productName} desktop (use \`${cliCommandName} start\` for the browser server, or \`OK_FORCE_BROWSER=1\` to always skip)`,
   );
   const target = detection.bundlePath;
   if (platform === 'darwin') {
-    spawnDetachedScrubbed('open', ['-a', target], { spawn: deps.spawn });
+    spawnDetachedScrubbed('open', ['-a', target], {
+      spawn: deps.spawn,
+      cwd: backgroundWorkingDirectory(),
+    });
     return;
   }
-  spawnDetachedScrubbed(target, [], { spawn: deps.spawn });
+  spawnDetachedScrubbed(target, [], {
+    spawn: deps.spawn,
+    startsGuiApp: true,
+    cwd: backgroundWorkingDirectory(),
+  });
 }
 
 export function notFoundMessage(reason: DetectReason = 'no-bundle'): string {

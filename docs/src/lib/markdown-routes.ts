@@ -2,7 +2,7 @@ const DOCS_ROUTE = '/docs';
 
 export const PAGE_MARKDOWN_ROUTE = '/llms.mdx';
 
-const MARKDOWN_TWIN_SUFFIXES = ['.html.md', '.md', '.mdx'];
+export const MARKDOWN_TWIN_SUFFIXES = ['.html.md', '.md', '.mdx'];
 
 export const NO_MARKDOWN_PREFIXES = [`${DOCS_ROUTE}/changelog`] as const;
 
@@ -16,6 +16,10 @@ function noMarkdownPrefixFor(docsPath: string): string | null {
 
 export function unrenditionedSubtree(slug: readonly string[]): string | null {
   return noMarkdownPrefixFor(`${DOCS_ROUTE}/${slug.join('/')}`);
+}
+
+export function pageSlugsFromMarkdownRoute(slug: string[]): string[] {
+  return slug.length === 1 && slug[0] === 'index' ? ['get-started', 'overview'] : slug;
 }
 
 interface RewriteRule {

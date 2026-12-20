@@ -1,0 +1,81 @@
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { CONNECTION_TYPE_HEADER } from '@inkeep/openknowledge-core/client-version';
+import { LOCAL_HOST_SANDBOX_MARKER } from '@inkeep/openknowledge-core/server';
+import { DEFAULT_DIAGNOSTICS_RECORD } from '@inkeep/openknowledge-core/settings';
+import {
+  type LocalFolderHost,
+  startLocalFolderHost,
+} from '@inkeep/openknowledge-node-sqlite-host/local-folder';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { testAuthorityRegistryPath } from '../../../../test-support/server-authority-registry.test-helper.ts';
+import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
+import { cliFetch, createTestServer, type TestServer } from './test-harness';
+
+let root: string;
+let node: TestServer;
+let host: LocalFolderHost;
+
+beforeEach(async () => {
+  root = await realpath(await mkdtemp(join(tmpdir(), 'ok-create-parity-')));
+  await writeFile(join(root, LOCAL_HOST_SANDBOX_MARKER), '');
+  const folder = join(root, 'folder');
+  await mkdir(join(folder, '.openknowledge'), { recursive: true });
+  await writeFile(join(folder, '.openknowledge', 'config.yml'), '');
+  [node, host] = await Promise.all([
+    createTestServer(),
+    startLocalFolderHost({
+      diagnosticsRecord: DEFAULT_DIAGNOSTICS_RECORD,
+      contentDir: folder,
+      stateRoot: join(root, 'state'),
+      authorityRegistryPath: testAuthorityRegistryPath,
+      skillsHome: join(root, 'home'),
+      port: 0,
+    }),
+  ]);
+}, HARNESS_BOOT_TIMEOUT_MS);
+
+afterEach(async () => {
+  await Promise.all([node.cleanup(), host.close()]);
+  await rm(root, { recursive: true, force: true });
+});
+
+async function createPage(baseUrl: string, path: string) {
+  const response = await cliFetch(`${baseUrl}/v1/brains/local/documents`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ path, content: '' }),
+  });
+  const body = (await response.json()) as { code?: string; message?: string };
+  return { status: response.status, code: body.code, message: body.message };
+}
+
+const DUPLICATE = {
+  status: 409,
+  code: 'DOCUMENT_ALREADY_EXISTS',
+  message: 'File already exists.',
+};
+
+describe('creating a page whose name is taken', () => {
+  test('a second create of the same file answers the same refusal on both hosts', async () => {
+    for (const baseUrl of [node.baseUrl, host.url]) {
+      expect((await createPage(baseUrl, 'notes.md')).status).toBe(201);
+      expect(await createPage(baseUrl, 'notes.md')).toEqual(DUPLICATE);
+    }
+  });
+
+  test('both hosts allow creating another extension beside an existing document on /v1', async () => {
+    for (const baseUrl of [node.baseUrl, host.url]) {
+      expect((await createPage(baseUrl, 'notes.md')).status).toBe(201);
+      expect((await createPage(baseUrl, 'notes.mdx')).status).toBe(201);
+    }
+    const duplicate = await cliFetch(`${host.url}/v1/brains/local/documents`, {
+      method: 'POST',
+      headers: { [CONNECTION_TYPE_HEADER]: 'cli', 'content-type': 'application/json' },
+      body: JSON.stringify({ path: 'notes.mdx', content: '' }),
+    });
+    expect(duplicate.status).toBe(409);
+    expect(await duplicate.json()).toMatchObject({ code: 'DOCUMENT_ALREADY_EXISTS' });
+  });
+});

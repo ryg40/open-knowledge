@@ -1,175 +1,286 @@
-diff --git a/dist/y-tiptap.js b/dist/y-tiptap.js
---- a/dist/y-tiptap.js
-+++ b/dist/y-tiptap.js
-@@ -961,14 +961,31 @@
-           : { type: 'added' };
-       }
-     }
--    const node = schema.node(el.nodeName, attrs, children);
-+    // Reserved mark keys are separated back out and rehydrated as the node's
-+    // own marks. Yjs attribute iteration order diverges between peers, but PM's
-+    // Mark.setFrom sorts by type.rank, so both peers reconstruct the same set.
-+    const split = splitYAttrs(attrs);
-+    const nodeMarks = attributesToMarks(split.marks, schema);
-+    const node = schema.node(el.nodeName, split.plain, children, nodeMarks.length ? nodeMarks : undefined);
-     meta.mapping.set(el, node);
-     return node
-   } catch (e) {
--    // an error occured while creating the node. This is probably a result of a concurrent action.
--    /** @type {Y.Doc} */ (el.doc).transact((transaction) => {
--      /** @type {Y.Item} */ (el._item).delete(transaction);
--    }, ySyncPluginKey);
-+    // R13 patch: substitute rawMdxFallback instead of destructive delete.
-+    console.warn('[y-prosemirror] schema.node(' + el.nodeName + ') threw:', String(e && e.message || e));
-+    const __okYps = (globalThis.__okYpsCounters = globalThis.__okYpsCounters || { block: 0, inline: 0 });
-+    const isInline = schema.nodes[el.nodeName] && schema.nodes[el.nodeName].spec && schema.nodes[el.nodeName].spec.inline;
-+    if (isInline) {
-+      __okYps.inline++;
-+    } else {
-+      __okYps.block++;
-+      if (schema.nodes.rawMdxFallback) {
-+        try {
-+          const fallback = schema.node('rawMdxFallback', { reason: String(e && e.message || e) }, [schema.text(el.nodeName)]);
-+          meta.mapping.set(el, fallback);
-+          return fallback
-+        } catch (_fallbackErr) { console.warn('[y-prosemirror] rawMdxFallback substitution also failed:', String(_fallbackErr && _fallbackErr.message || _fallbackErr)); }
-+      }
-+    }
-     meta.mapping.delete(el);
-     return null
-   }
-@@ -1000,10 +1017,10 @@
-       nodes.push(schema.text(delta.insert, attributesToMarks(delta.attributes, schema)));
-     }
-   } catch (e) {
--    // an error occured while creating the node. This is probably a result of a concurrent action.
--    /** @type {Y.Doc} */ (text.doc).transact((transaction) => {
--      /** @type {Y.Item} */ (text._item).delete(transaction);
--    }, ySyncPluginKey);
-+    // R13 patch: log + skip instead of destructive delete for text nodes.
-+    console.warn('[y-prosemirror] schema.text() threw:', String(e && e.message || e));
-+    const __okYps = (globalThis.__okYpsCounters = globalThis.__okYpsCounters || { block: 0, inline: 0 });
-+    __okYps.inline++;
-     return null
-   }
-   // @ts-ignore
-@@ -1042,6 +1059,15 @@
-       type.setAttribute(key, val);
-     }
-   }
-+  // Marks live on the node, not in node.attrs, so they need their own pass.
-+  // The spread is load-bearing: ProseMirror builds mark.attrs with
-+  // Object.create(null), and Yjs's typeMapSet dispatches on value.constructor,
-+  // which is undefined for a null-prototype object and falls through to
-+  // 'Unexpected content type'.
-+  const ymarks = marksToAttributes(node.marks || [], meta);
-+  for (const key in ymarks) {
-+    type.setAttribute(YMARK_PREFIX + key, { ...ymarks[key] });
-+  }
-   type.insert(
-     0,
-     normalizePNodeContent(node).map((n) =>
-@@ -1142,6 +1168,56 @@
- };
- 
- /**
-+ * Marks carried ON an element node are persisted as reserved attributes, so an
-+ * element round-trips as faithfully as a marked text run already does. The
-+ * prefix is the whole namespace: any key starting with it is a mark and every
-+ * other key is a node attribute, so a new mark type needs no registration.
-+ * One reserved key per mark rather than one map for all of them, so that two
-+ * peers marking the same node concurrently keep both marks instead of the
-+ * whole map being resolved last-writer-wins.
-+ */
-+const YMARK_PREFIX = 'ymark:';
-+
-+/**
-+ * @param {Object<string, any>} yattrs
-+ */
-+const splitYAttrs = (yattrs) => {
-+  const plain = {};
-+  const marks = {};
-+  for (const key in yattrs) {
-+    if (key.startsWith(YMARK_PREFIX)) {
-+      marks[key.slice(YMARK_PREFIX.length)] = yattrs[key];
-+    } else {
-+      plain[key] = yattrs[key];
-+    }
-+  }
-+  return { plain, marks }
-+};
-+
-+/**
-+ * Mirror of equalYTextPText's mark comparison, for marks carried on an element
-+ * node. Takes no `meta` because three of equalYTypePNode's call sites (the
-+ * recursive one and updateYFragment's two edge scans) do not have one in hand.
-+ *
-+ * @param {Object<string, any>} ymarkAttrs
-+ * @param {Array<any>} pmarks
-+ */
-+const equalYMarks = (ymarkAttrs, pmarks) => {
-+  const keys = Object.keys(ymarkAttrs);
-+  if (keys.length !== pmarks.length) {
-+    return false
-+  }
-+  return keys.every((yattrname) => {
-+    const markname = yattr2markname(yattrname);
-+    const pmark = pmarks.find((mark) => mark.type.name === markname);
-+    if (!pmark) {
-+      return false
-+    }
-+    return equalAttrs(ymarkAttrs[yattrname], pmark.attrs)
-+  })
-+};
-+
-+/**
-  * @param {Y.XmlElement|Y.XmlText|Y.XmlHook} ytype
-  * @param {any|Array<any>} pnode
-  */
-@@ -1151,8 +1227,13 @@
-     matchNodeName(ytype, pnode)
-   ) {
-     const normalizedContent = normalizePNodeContent(pnode);
-+    // Split before comparing: a reserved mark key is absent from pnode.attrs by
-+    // construction, so leaving it in would make equalAttrs false on every
-+    // comparison forever and rewrite the element on every drain.
-+    const split = splitYAttrs(ytype.getAttributes());
-     return ytype._length === normalizedContent.length &&
--      equalAttrs(ytype.getAttributes(), pnode.attrs) &&
-+      equalYMarks(split.marks, pnode.marks) &&
-+      equalAttrs(split.plain, pnode.attrs) &&
-       ytype.toArray().every((ychild, i) =>
-         equalYTypePNode(ychild, normalizedContent[i])
-       )
-@@ -1337,7 +1418,23 @@
-     }
-     // remove all keys that are no longer in pAttrs
-     for (const key in yDomAttrs) {
--      if (pAttrs[key] === undefined) {
-+      if (pAttrs[key] === undefined && !key.startsWith(YMARK_PREFIX)) {
-+        yDomFragment.removeAttribute(key);
-+      }
-+    }
-+    // Reconcile the marks carried on this element. The equality guard keeps the
-+    // writes conditional: rewriting an unchanged attribute replaces the Y Item,
-+    // which silently degrades Y.UndoManager attribution because that rides on
-+    // Item identity (item-preservation invariant).
-+    const pMarkAttrs = marksToAttributes(pNode.marks || [], meta);
-+    for (const key in pMarkAttrs) {
-+      const yMarkAttr = yDomAttrs[YMARK_PREFIX + key];
-+      if (yMarkAttr === undefined || !equalAttrs(yMarkAttr, pMarkAttrs[key])) {
-+        yDomFragment.setAttribute(YMARK_PREFIX + key, { ...pMarkAttrs[key] });
-+      }
-+    }
-+    for (const key in yDomAttrs) {
-+      if (key.startsWith(YMARK_PREFIX) && pMarkAttrs[key.slice(YMARK_PREFIX.length)] === undefined) {
-         yDomFragment.removeAttribute(key);
-       }
-     }
 diff --git a/dist/y-tiptap.cjs b/dist/y-tiptap.cjs
+index 824431ff7f54b8883442bc063c5addaa781ed5c5..426aab0d6cca7734c6246efc66998a0d0711c6e8 100644
 --- a/dist/y-tiptap.cjs
 +++ b/dist/y-tiptap.cjs
-@@ -995,14 +995,31 @@
+@@ -21,6 +21,7 @@ var map = require('lib0/map');
+ var sha256 = require('lib0/hash/sha256');
+ var buf = require('lib0/buffer');
+ var prosemirrorTransform = require('prosemirror-transform');
++var { GapCursor } = require('prosemirror-gapcursor');
+
+ function _interopNamespace(e) {
+   if (e && e.__esModule) return e;
+@@ -315,98 +316,108 @@ const ySyncPlugin = (yXmlFragment, {
+   return plugin
+ };
+
+-/**
+- * Resolves one text-selection endpoint after a remote update. Falls back to
+- * content-based matching when the Yjs resolution is missing or lands in the
+- * wrong block, and keeps the Yjs resolution when the fallback finds nothing.
+- *
+- * @param {import('prosemirror-model').Node} newDoc
+- * @param {import('prosemirror-model').Node} oldDoc
+- * @param {number|null|undefined} oldAbs
+- * @param {number|null} resolved
+- * @return {number|null}
+- */
+-const recoverSelectionEndpoint = (newDoc, oldDoc, oldAbs, resolved) => {
+-  if (oldAbs == null) {
+-    return resolved
++const deletionGap = ({ doc, type, mapping }, removed) => {
++  while (removed.parent._item?.deleted) {
++    removed = removed.parent;
++  }
++  const gap = createRelativePosition(removed.parent, removed._item);
++  return relativePositionToAbsolutePosition(doc, type, gap, mapping)
++};
++
++const resolveActiveEndpoint = (binding, relPos) => {
++  const decoded = Y__namespace.createAbsolutePositionFromRelativePosition(relPos, binding.doc);
++  const removed = decoded?.type._item?.deleted;
++  const pos = removed
++    ? deletionGap(binding, decoded.type)
++    : projectPosition(decoded, binding.type, binding.mapping);
++  return { pos, removed }
++};
++
++const liveItemFrom = (item) => {
++  while (item !== null && item.deleted) {
++    item = item.right;
+   }
+-  const misresolved = resolved === null ||
+-    (oldAbs > 1 && resolved <= 1) ||
+-    isMisresolvedAfterStructuralChange(oldDoc, newDoc, oldAbs, resolved);
+-  if (!misresolved) {
+-    return resolved
++  return item
++};
++
++const selectedNodeItem = (doc, relPos) => {
++  const { type, index } = Y__namespace.createAbsolutePositionFromRelativePosition(relPos, doc);
++  if (type instanceof Y__namespace.XmlText) return liveItemFrom(type._item.right)
++  let item = liveItemFrom(type._start);
++  for (let i = 0; i < index; i++) {
++    item = liveItemFrom(item.right);
+   }
+-  const recovered = findAbsolutePositionAfterStructuralChange(oldDoc, newDoc, oldAbs);
+-  return recovered !== null ? recovered : resolved
++  return item
+ };
+
+-/**
+- * @param {import('prosemirror-state').Transaction} tr
+- * @param {ReturnType<typeof getRelativeSelection>} relSel
+- * @param {ProsemirrorBinding} binding
+- * @param {import('prosemirror-model').Node} [oldDoc]
+- */
+-const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
++const resolveSelectedNode = (binding, item, start) => {
++  const node = resolveActiveEndpoint(binding, createRelativePosition(item.parent, item));
++  if (!item.deleted || node.removed) return node
++  const before = resolveActiveEndpoint(binding, start);
++  return { pos: before.removed ? node.pos : before.pos, removed: true }
++};
++
++const selectsOnlyNewBlocks = (selection, mapping, originalState) => {
++  const { from, to } = selection;
++  const selected = new Set();
++  selection.$from.doc.nodesBetween(from, to, (node, pos) => {
++    if (node.isTextblock) {
++      if (from < pos + node.nodeSize - 1 && to > pos + 1) selected.add(node);
++      return false
++    }
++    if (node.isBlock && node.isLeaf) selected.add(node);
++  });
++  if (selected.size === 0) return false
++  for (const [type, node] of mapping) {
++    if (!selected.has(node)) continue
++    const { client, clock } = type._item.id;
++    if (clock < (originalState.get(client) ?? 0)) return false
++    selected.delete(node);
++  }
++  return selected.size === 0
++};
++
++const restoreRelativeSelection = (tr, relSel, binding, beforeState) => {
+   if (relSel !== null && relSel.anchor !== null && relSel.head !== null) {
+     if (relSel.type === 'all') {
+       tr.setSelection(new prosemirrorState.AllSelection(tr.doc));
+-    } else if (relSel.type === 'node') {
+-      const anchor = relativePositionToAbsolutePosition(
+-        binding.doc,
+-        binding.type,
+-        relSel.anchor,
+-        binding.mapping
+-      );
+-      // anchor is null when the referenced node was deleted or moved out of
+-      // binding.type by a remote update; resolving null would throw.
+-      if (anchor !== null) {
+-        tr.setSelection(createSafeNodeSelection(tr, anchor));
++      return
++    }
++    const anchor = relSel.node
++      ? resolveSelectedNode(binding, relSel.node, relSel.anchor)
++      : resolveActiveEndpoint(binding, relSel.anchor);
++    const head = relSel.node || relSel.absAnchor === relSel.absHead
++      ? anchor
++      : resolveActiveEndpoint(binding, relSel.head);
++    const lost = anchor.removed || head.removed;
++    if (relSel.type === 'node' && !lost) {
++      if (anchor.pos !== null) {
++        tr.setSelection(createSafeNodeSelection(tr, anchor.pos));
+       }
+-    } else if (relSel.type === 'nodeRange') {
+-      const anchor = relativePositionToAbsolutePosition(
+-        binding.doc,
+-        binding.type,
+-        relSel.anchor,
+-        binding.mapping
+-      );
+-      const head = relativePositionToAbsolutePosition(
+-        binding.doc,
+-        binding.type,
+-        relSel.head,
+-        binding.mapping
+-      );
+-      const selection = createSafeNodeRangeSelection(tr, anchor, head, relSel.depth);
++    } else if (relSel.type === 'nodeRange' && !lost) {
++      const selection = createSafeNodeRangeSelection(tr, anchor.pos, head.pos, relSel.depth);
+       if (selection !== null) {
+         tr.setSelection(selection);
+       }
+     } else {
+-      let anchor = relativePositionToAbsolutePosition(
+-        binding.doc,
+-        binding.type,
+-        relSel.anchor,
+-        binding.mapping
+-      );
+-      let head = relativePositionToAbsolutePosition(
+-        binding.doc,
+-        binding.type,
+-        relSel.head,
+-        binding.mapping
+-      );
+-      if (oldDoc != null) {
+-        anchor = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absAnchor, anchor);
+-        head = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absHead, head);
+-      }
+-      // Collapse to the surviving endpoint instead of dropping the selection;
+-      // an unset selection maps through the full-doc replace to the doc start.
+-      if (anchor === null) {
+-        anchor = head;
+-      }
+-      if (head === null) {
+-        head = anchor;
+-      }
+-      if (anchor !== null && head !== null) {
+-        tr.setSelection(prosemirrorState.TextSelection.between(tr.doc.resolve(anchor), tr.doc.resolve(head)));
++      const a = anchor.pos ?? head.pos;
++      const h = head.pos ?? anchor.pos;
++      if (a === null || h === null) return
++      const $anchor = tr.doc.resolve(a);
++      let selection = prosemirrorState.TextSelection.between($anchor, tr.doc.resolve(h));
++      if (!(selection instanceof prosemirrorState.TextSelection)) {
++        if (!GapCursor.valid($anchor)) return
++        selection = new GapCursor($anchor);
++      } else if (!selection.empty) {
++        const origin = binding.rangeOrigins.get(binding.prosemirrorView.state.selection) ?? beforeState;
++        if (lost && selectsOnlyNewBlocks(selection, binding.mapping, origin)) {
++          selection = new prosemirrorState.TextSelection(anchor.removed ? selection.$head : selection.$anchor);
++        } else {
++          binding.rangeOrigins.set(selection, origin);
++        }
+       }
++      tr.setSelection(selection);
++      if (lost) binding.beforeTransactionSelection = getRelativeSelection(binding, tr);
+     }
+   }
+ };
+@@ -471,15 +482,17 @@ const createSafeNodeRangeSelection = (tr, anchor, head, depth) => {
+  */
+ const getRelativeSelection = (pmbinding, state) => {
+   const type = /** @type {any} */ (state.selection).jsonID;
++  const anchor = absolutePositionToRelativePosition(
++    state.selection.anchor,
++    pmbinding.type,
++    pmbinding.mapping
++  );
+   return {
+     type,
+     // `depth` is only meaningful for NodeRangeSelection; undefined for every other type.
+     depth: type === 'nodeRange' ? /** @type {any} */ (state.selection).depth : undefined,
+-    anchor: absolutePositionToRelativePosition(
+-      state.selection.anchor,
+-      pmbinding.type,
+-      pmbinding.mapping
+-    ),
++    node: type === 'node' ? selectedNodeItem(pmbinding.doc, anchor) : undefined,
++    anchor,
+     head: absolutePositionToRelativePosition(
+       state.selection.head,
+       pmbinding.type,
+@@ -525,6 +538,7 @@ class ProsemirrorBinding {
+      * current selection as relative positions in the Yjs model
+      */
+     this.beforeTransactionSelection = null;
++    this.rangeOrigins = new WeakMap();
+     this.beforeAllTransactions = () => {
+       if (this.beforeTransactionSelection === null && this.prosemirrorView != null) {
+         this.beforeTransactionSelection = getRelativeSelection(
+@@ -811,9 +825,6 @@ class ProsemirrorBinding {
+       );
+       transaction.changed.forEach(delType);
+       transaction.changedParentTypes.forEach(delType);
+-      // Rebuild the full Y↔PM mapping so relative cursor positions resolve against
+-      // current node sizes after structural changes (e.g. drag-and-drop block moves).
+-      this.mapping.clear();
+       const fragmentContent = this.type.toArray().map((t) =>
+         createNodeIfNotExists(
+           /** @type {Y.XmlElement | Y.XmlHook} */ (t),
+@@ -821,14 +832,13 @@ class ProsemirrorBinding {
+           this
+         )
+       ).filter((n) => n !== null);
+-      const oldDoc = this.prosemirrorView.state.doc;
+       // @ts-ignore
+       let tr = this._tr.replace(
+         0,
+         this.prosemirrorView.state.doc.content.size,
+         new PModel__namespace.Slice(PModel__namespace.Fragment.from(fragmentContent), 0, 0)
+       );
+-      restoreRelativeSelection(tr, this.beforeTransactionSelection, this, oldDoc);
++      restoreRelativeSelection(tr, this.beforeTransactionSelection, this, transaction.beforeState);
+       tr = tr.setMeta(ySyncPluginKey, { isChangeOrigin: true, isUndoRedoOperation: transaction.origin instanceof Y__namespace.UndoManager });
+       if (
+         this.beforeTransactionSelection !== null && this._isLocalCursorInView()
+@@ -950,11 +960,11 @@ const createNodeFromYElement = (
+       // other.
+       const nextytext = /** @type {Y.ContentType} */ (type._item.right?.content)?.type;
+       if (nextytext instanceof Y__namespace.Text && !nextytext._item.deleted && nextytext._item.id.client === nextytext.doc.clientID) {
+-        type.applyDelta([
+-          { retain: type.length },
+-          ...nextytext.toDelta()
+-        ]);
+         nextytext.doc.transact(tr => {
++          type.applyDelta([
++            { retain: type.length },
++            ...nextytext.toDelta()
++          ]);
+           nextytext._item.delete(tr);
+         });
+       }
+@@ -983,7 +993,7 @@ const createNodeFromYElement = (
+       .forEach(createChildren);
+   }
+   try {
+-    const attrs = el.getAttributes(snapshot);
++    const attrs = plainYAttrs(el.getAttributes(snapshot), snapshot);
+     if (snapshot !== undefined) {
+       if (!isVisible(/** @type {Y.Item} */ (el._item), snapshot)) {
+         attrs.ychange = computeYChange
+@@ -995,14 +1005,31 @@ const createNodeFromYElement = (
            : { type: 'added' };
        }
      }
@@ -206,7 +317,7 @@ diff --git a/dist/y-tiptap.cjs b/dist/y-tiptap.cjs
      meta.mapping.delete(el);
      return null
    }
-@@ -1034,10 +1051,10 @@
+@@ -1034,10 +1061,10 @@ const createTextNodesFromYText = (
        nodes.push(schema.text(delta.insert, attributesToMarks(delta.attributes, schema)));
      }
    } catch (e) {
@@ -221,8 +332,12 @@ diff --git a/dist/y-tiptap.cjs b/dist/y-tiptap.cjs
      return null
    }
    // @ts-ignore
-@@ -1076,6 +1093,15 @@
-       type.setAttribute(key, val);
+@@ -1073,9 +1100,18 @@ const createTypeFromElementNode = (node, meta) => {
+   for (const key in node.attrs) {
+     const val = node.attrs[key];
+     if (val !== null && key !== 'ychange') {
+-      type.setAttribute(key, val);
++      type.setAttribute(key, toYAttrValue(key, val));
      }
    }
 +  // Marks live on the node, not in node.attrs, so they need their own pass.
@@ -237,10 +352,273 @@ diff --git a/dist/y-tiptap.cjs b/dist/y-tiptap.cjs
    type.insert(
      0,
      normalizePNodeContent(node).map((n) =>
-@@ -1176,6 +1202,56 @@
+@@ -1107,10 +1143,10 @@ const isObject = (val) => typeof val === 'object' && val !== null;
+  * @param {any} yattrs
+  */
+ const equalAttrs = (pattrs, yattrs) => {
+-  const keys = Object.keys(pattrs).filter((key) => pattrs[key] !== null);
++  const keys = Object.keys(pattrs).filter((key) => pattrs[key] != null);
+   let eq =
+     keys.length ===
+-      Object.keys(yattrs).filter((key) => yattrs[key] !== null).length;
++      Object.keys(yattrs).filter((key) => yattrs[key] != null).length;
+   for (let i = 0; i < keys.length && eq; i++) {
+     const key = keys[i];
+     const l = pattrs[key];
+@@ -1121,6 +1157,248 @@ const equalAttrs = (pattrs, yattrs) => {
+   return eq
  };
- 
+
++/**
++ * @param {any} l
++ * @param {any} r
++ */
++const equalAttrValue = (l, r) =>
++  l === r ||
++  (isObject(l) && isObject(r) && Array.isArray(l) === Array.isArray(r) && equalAttrs(l, r));
++
++/**
++ * @param {Object<string, any>} attrs
++ */
++const definedAttrs = (attrs) => {
++  const defined = {};
++  for (const key in attrs) {
++    if (attrs[key] !== undefined) {
++      defined[key] = attrs[key];
++    }
++  }
++  return defined
++};
++
++/**
++ * A `sourceRaw` attribute holds the verbatim source of its node, which for a
++ * container component is the source of everything inside it. As an atomic
++ * value, any edit inside the node re-sends the whole string, so a long one is
++ * stored as a nested Y.Text and updated by a character diff instead. Readers
++ * always see a string.
++ */
++const TEXT_BACKED_ATTRS = new Set(['sourceRaw']);
++const TEXT_BACKED_MIN_LENGTH = 64;
++
++/**
++ * @param {string} key
++ * @param {any} value
++ */
++const toYAttrValue = (key, value) =>
++  TEXT_BACKED_ATTRS.has(key) && typeof value === 'string' &&
++    value.length >= TEXT_BACKED_MIN_LENGTH
++    ? new Y__namespace.Text(value)
++    : value;
++
++/**
++ * @param {any} value
++ * @param {Y.Snapshot} [snapshot]
++ */
++const fromYAttrValue = (value, snapshot) => {
++  if (!(value instanceof Y__namespace.Text)) {
++    return value
++  }
++  if (snapshot === undefined) {
++    return value.toString()
++  }
++  return value.toDelta(snapshot).map((d) => typeof d.insert === 'string' ? d.insert : '').join('')
++};
++
++/**
++ * @param {Object<string, any>} yattrs
++ * @param {Y.Snapshot} [snapshot]
++ */
++const plainYAttrs = (yattrs, snapshot) => {
++  const plain = {};
++  for (const key in yattrs) {
++    plain[key] = fromYAttrValue(yattrs[key], snapshot);
++  }
++  return plain
++};
++
++/**
++ * Below this many changed characters a single prefix/suffix hunk is already
++ * as small as any finer diff, so the line pass is skipped.
++ */
++const SINGLE_HUNK_MAX_CHANGE = 64;
++/**
++ * Bounds the line diff. Past it the change is a rewrite, not an edit, and the
++ * single hunk is what it costs anyway.
++ */
++const LINE_DIFF_MAX_EDITS = 256;
++/**
++ * Two changed regions separated by fewer equal characters than this are sent
++ * as one hunk: re-sending the gap is cheaper than a second insert's header.
++ */
++const HUNK_MERGE_GAP = 16;
++
++/**
++ * @param {string} str
++ * @param {Map<string, number>} ids
++ * @return {{ tokens: Array<number>, ends: Array<number> }}
++ */
++const tokenizeLines = (str, ids) => {
++  const tokens = [];
++  const ends = [];
++  let start = 0;
++  while (start < str.length) {
++    const nl = str.indexOf('\n', start);
++    const end = nl === -1 ? str.length : nl + 1;
++    const line = str.slice(start, end);
++    let id = ids.get(line);
++    if (id === undefined) {
++      id = ids.size;
++      ids.set(line, id);
++    }
++    tokens.push(id);
++    ends.push(end);
++    start = end;
++  }
++  return { tokens, ends }
++};
++
++/**
++ * Myers' O((N+M)D) shortest edit script over two token arrays, returning the
++ * matched index pairs in order, or null when more than `maxEdits` edits are
++ * needed.
++ *
++ * @param {Array<number>} a
++ * @param {Array<number>} b
++ * @param {number} maxEdits
++ * @return {Array<[number, number]>|null}
++ */
++const matchTokens = (a, b, maxEdits) => {
++  const n = a.length;
++  const m = b.length;
++  const offset = maxEdits + 1;
++  const v = new Int32Array(2 * maxEdits + 3);
++  const trace = [];
++  for (let d = 0; d <= maxEdits; d++) {
++    trace.push(v.slice());
++    for (let k = -d; k <= d; k += 2) {
++      let x = k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])
++        ? v[offset + k + 1]
++        : v[offset + k - 1] + 1;
++      let y = x - k;
++      while (x < n && y < m && a[x] === b[y]) {
++        x++;
++        y++;
++      }
++      v[offset + k] = x;
++      if (x >= n && y >= m) {
++        const matches = [];
++        let bx = n;
++        let by = m;
++        for (let bd = d; bd >= 0; bd--) {
++          const bv = trace[bd];
++          const bk = bx - by;
++          const prevK = bk === -bd || (bk !== bd && bv[offset + bk - 1] < bv[offset + bk + 1])
++            ? bk + 1
++            : bk - 1;
++          const prevX = bd === 0 ? 0 : bv[offset + prevK];
++          const prevY = bd === 0 ? 0 : prevX - prevK;
++          while (bx > prevX && by > prevY) {
++            bx--;
++            by--;
++            matches.push([bx, by]);
++          }
++          bx = prevX;
++          by = prevY;
++        }
++        return matches.reverse()
++      }
++    }
++  }
++  return null
++};
++
++/**
++ * Hunks that turn `a` into `b`, in ascending order of their index in `a`.
++ * Unchanged lines between edits stay out of every hunk, so an edit to two
++ * distant lines of a long block costs those two lines, not the span between.
++ *
++ * @param {string} a
++ * @param {string} b
++ * @return {Array<{ index: number, remove: number, insert: string }>}
++ */
++const diffStringHunks = (a, b) => {
++  if (a === b) {
++    return []
++  }
++  const whole = diff.simpleDiff(a, b);
++  if (whole.remove + whole.insert.length <= SINGLE_HUNK_MAX_CHANGE) {
++    return [whole]
++  }
++  const midA = a.slice(whole.index, whole.index + whole.remove);
++  const midB = whole.insert;
++  const ids = new Map();
++  const la = tokenizeLines(midA, ids);
++  const lb = tokenizeLines(midB, ids);
++  const matches = matchTokens(la.tokens, lb.tokens, LINE_DIFF_MAX_EDITS);
++  if (matches === null) {
++    return [whole]
++  }
++  const startA = (i) => i === 0 ? 0 : la.ends[i - 1];
++  const startB = (i) => i === 0 ? 0 : lb.ends[i - 1];
++  const regions = [];
++  let ia = 0;
++  let ib = 0;
++  const close = (endA, endB) => {
++    const fromA = startA(ia);
++    const fromB = startB(ib);
++    const toA = endA === 0 ? 0 : la.ends[endA - 1];
++    const toB = endB === 0 ? 0 : lb.ends[endB - 1];
++    if (toA === fromA && toB === fromB) {
++      return
++    }
++    const last = regions[regions.length - 1];
++    if (last !== undefined && fromA - last.toA < HUNK_MERGE_GAP) {
++      last.toA = toA;
++      last.toB = toB;
++    } else {
++      regions.push({ fromA, toA, fromB, toB });
++    }
++  };
++  for (const [ma, mb] of matches) {
++    close(ma, mb);
++    ia = ma + 1;
++    ib = mb + 1;
++  }
++  close(la.tokens.length, lb.tokens.length);
++  const hunks = [];
++  for (const region of regions) {
++    const sub = diff.simpleDiff(midA.slice(region.fromA, region.toA), midB.slice(region.fromB, region.toB));
++    if (sub.remove > 0 || sub.insert.length > 0) {
++      hunks.push({
++        index: whole.index + region.fromA + sub.index,
++        remove: sub.remove,
++        insert: sub.insert
++      });
++    }
++  }
++  return hunks
++};
++
++/**
++ * @param {Y.Text} ytext
++ * @param {Array<{ index: number, remove: number, insert: string }>} hunks
++ */
++const applyHunks = (ytext, hunks) => {
++  for (let i = hunks.length - 1; i >= 0; i--) {
++    const { index, remove, insert } = hunks[i];
++    ytext.delete(index, remove);
++    ytext.insert(index, insert);
++  }
++};
++
  /**
+  * @typedef {Array<Array<PModel.Node>|PModel.Node>} NormalizedPNodeContent
+  */
+@@ -1175,6 +1453,56 @@ const equalYTextPText = (ytext, ptexts) => {
+     )
+ };
+
++/**
 + * Marks carried ON an element node are persisted as reserved attributes, so an
 + * element round-trips as faithfully as a marked text run already does. The
 + * prefix is the whole namespace: any key starting with it is a mark and every
@@ -290,18 +668,17 @@ diff --git a/dist/y-tiptap.cjs b/dist/y-tiptap.cjs
 +  })
 +};
 +
-+/**
+ /**
   * @param {Y.XmlElement|Y.XmlText|Y.XmlHook} ytype
   * @param {any|Array<any>} pnode
-  */
-@@ -1185,8 +1261,13 @@
+@@ -1185,8 +1513,13 @@ const equalYTypePNode = (ytype, pnode) => {
      matchNodeName(ytype, pnode)
    ) {
      const normalizedContent = normalizePNodeContent(pnode);
 +    // Split before comparing: a reserved mark key is absent from pnode.attrs by
 +    // construction, so leaving it in would make equalAttrs false on every
 +    // comparison forever and rewrite the element on every drain.
-+    const split = splitYAttrs(ytype.getAttributes());
++    const split = splitYAttrs(plainYAttrs(ytype.getAttributes()));
      return ytype._length === normalizedContent.length &&
 -      equalAttrs(ytype.getAttributes(), pnode.attrs) &&
 +      equalYMarks(split.marks, pnode.marks) &&
@@ -309,7 +686,73 @@ diff --git a/dist/y-tiptap.cjs b/dist/y-tiptap.cjs
        ytype.toArray().every((ychild, i) =>
          equalYTypePNode(ychild, normalizedContent[i])
        )
-@@ -1371,7 +1452,23 @@
+@@ -1195,6 +1528,25 @@ const equalYTypePNode = (ytype, pnode) => {
+     equalYTextPText(ytype, pnode)
+ };
+
++const heldChildNodes = (yChildren, pChildren, meta) => {
++  const present = new Set(pChildren);
++  const held = [];
++  for (const ychild of yChildren) {
++    const mapped = meta.mapping.get(ychild);
++    if (mapped !== undefined && present.has(mapped)) {
++      held.push(mapped);
++    }
++  }
++  return held
++};
++
++const reordersHeldChildren = (heldInYOrder, pChildren) => {
++  const held = new Set(heldInYOrder);
++  const heldInPOrder = pChildren.filter((pchild) => held.has(pchild));
++  return heldInPOrder.length !== heldInYOrder.length ||
++    heldInYOrder.some((pnode, i) => pnode !== heldInPOrder[i])
++};
++
+ /**
+  * @param {PModel.Node | Array<PModel.Node> | undefined} mapped
+  * @param {PModel.Node | Array<PModel.Node>} pcontent
+@@ -1285,12 +1637,7 @@ const updateYText = (ytext, ptexts, meta) => {
+     insert: /** @type {any} */ (p).text,
+     attributes: Object.assign({}, nAttrs, marksToAttributes(p.marks, meta))
+   }));
+-  const { insert, remove, index } = diff.simpleDiff(
+-    str,
+-    content.map((c) => c.insert).join('')
+-  );
+-  ytext.delete(index, remove);
+-  ytext.insert(index, insert);
++  applyHunks(ytext, diffStringHunks(str, content.map((c) => c.insert).join('')));
+   ytext.applyDelta(
+     content.map((c) => ({ retain: c.insert.length, attributes: c.attributes }))
+   );
+@@ -1329,7 +1676,7 @@ const marksToAttributes = (marks, meta) => {
+   marks.forEach((mark) => {
+     if (mark.type.name !== 'ychange') {
+       const isOverlapping = map__namespace.setIfUndefined(meta.isOMark, mark.type, () => !mark.type.excludes(mark.type));
+-      pattrs[isOverlapping ? `${mark.type.name}--${hashOfJSON(mark.toJSON())}` : mark.type.name] = mark.attrs;
++      pattrs[isOverlapping ? `${mark.type.name}--${hashOfJSON(mark.toJSON())}` : mark.type.name] = definedAttrs(mark.attrs);
+     }
+   });
+   return pattrs
+@@ -1362,8 +1709,14 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+     const pAttrs = pNode.attrs;
+     for (const key in pAttrs) {
+       if (pAttrs[key] !== null) {
+-        if (yDomAttrs[key] !== pAttrs[key] && key !== 'ychange') {
+-          yDomFragment.setAttribute(key, pAttrs[key]);
++        const yAttr = yDomAttrs[key];
++        if (key === 'ychange') {
++          continue
++        }
++        if (yAttr instanceof Y__namespace.Text && typeof pAttrs[key] === 'string') {
++          applyHunks(yAttr, diffStringHunks(yAttr.toString(), pAttrs[key]));
++        } else if (!equalAttrValue(yAttr, pAttrs[key])) {
++          yDomFragment.setAttribute(key, toYAttrValue(key, pAttrs[key]));
+         }
+       } else {
+         yDomFragment.removeAttribute(key);
+@@ -1371,7 +1724,23 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
      }
      // remove all keys that are no longer in pAttrs
      for (const key in yDomAttrs) {
@@ -334,3 +777,1632 @@ diff --git a/dist/y-tiptap.cjs b/dist/y-tiptap.cjs
          yDomFragment.removeAttribute(key);
        }
      }
+@@ -1382,6 +1751,12 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+   const yChildren = yDomFragment.toArray();
+   const yChildCnt = yChildren.length;
+   const minCnt = math__namespace.min(pChildCnt, yChildCnt);
++  const heldInYOrder = heldChildNodes(yChildren, pChildren, meta);
++  const heldNodes = reordersHeldChildren(heldInYOrder, pChildren) ? new Set() : new Set(heldInYOrder);
++  const matchesByContent = (ychild, pchild) =>
++    !heldNodes.has(meta.mapping.get(ychild)) && !heldNodes.has(pchild) && equalYTypePNode(ychild, pchild);
++  const alignsByContent = (ychild, pchild) =>
++    heldNodes.has(meta.mapping.get(ychild)) === heldNodes.has(pchild) && equalYTypePNode(ychild, pchild);
+   let left = 0;
+   let right = 0;
+   // find number of matching elements from left
+@@ -1389,7 +1764,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+     const leftY = yChildren[left];
+     const leftP = pChildren[left];
+     if (!mappedIdentity(meta.mapping.get(leftY), leftP)) {
+-      if (equalYTypePNode(leftY, leftP)) {
++      if (matchesByContent(leftY, leftP)) {
+         // update mapping
+         meta.mapping.set(leftY, leftP);
+       } else {
+@@ -1402,7 +1777,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+     const rightY = yChildren[yChildCnt - right - 1];
+     const rightP = pChildren[pChildCnt - right - 1];
+     if (!mappedIdentity(meta.mapping.get(rightY), rightP)) {
+-      if (equalYTypePNode(rightY, rightP)) {
++      if (matchesByContent(rightY, rightP)) {
+         // update mapping
+         meta.mapping.set(rightY, rightP);
+       } else {
+@@ -1411,77 +1786,16 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+     }
+   }
+   y.transact(() => {
+-    // try to compare and update
+-    while (yChildCnt - left - right > 0 && pChildCnt - left - right > 0) {
+-      const leftY = yChildren[left];
+-      const leftP = pChildren[left];
+-      const rightY = yChildren[yChildCnt - right - 1];
+-      const rightP = pChildren[pChildCnt - right - 1];
+-      if (leftY instanceof Y__namespace.XmlText && leftP instanceof Array) {
+-        if (!equalYTextPText(leftY, leftP)) {
+-          updateYText(leftY, leftP, meta);
+-        }
+-        left += 1;
+-      } else {
+-        let updateLeft = leftY instanceof Y__namespace.XmlElement &&
+-          matchNodeName(leftY, leftP);
+-        let updateRight = rightY instanceof Y__namespace.XmlElement &&
+-          matchNodeName(rightY, rightP);
+-        if (updateLeft && updateRight) {
+-          // decide which which element to update
+-          const equalityLeft = computeChildEqualityFactor(
+-            /** @type {Y.XmlElement} */ (leftY),
+-            /** @type {PModel.Node} */ (leftP),
+-            meta
+-          );
+-          const equalityRight = computeChildEqualityFactor(
+-            /** @type {Y.XmlElement} */ (rightY),
+-            /** @type {PModel.Node} */ (rightP),
+-            meta
+-          );
+-          if (
+-            equalityLeft.foundMappedChild && !equalityRight.foundMappedChild
+-          ) {
+-            updateRight = false;
+-          } else if (
+-            !equalityLeft.foundMappedChild && equalityRight.foundMappedChild
+-          ) {
+-            updateLeft = false;
+-          } else if (
+-            equalityLeft.equalityFactor < equalityRight.equalityFactor
+-          ) {
+-            updateLeft = false;
+-          } else {
+-            updateRight = false;
+-          }
+-        }
+-        if (updateLeft) {
+-          updateYFragment(
+-            y,
+-            /** @type {Y.XmlFragment} */ (leftY),
+-            /** @type {PModel.Node} */ (leftP),
+-            meta
+-          );
+-          left += 1;
+-        } else if (updateRight) {
+-          updateYFragment(
+-            y,
+-            /** @type {Y.XmlFragment} */ (rightY),
+-            /** @type {PModel.Node} */ (rightP),
+-            meta
+-          );
+-          right += 1;
+-        } else {
+-          meta.mapping.delete(yDomFragment.get(left));
+-          yDomFragment.delete(left, 1);
+-          yDomFragment.insert(left, [
+-            createTypeFromTextOrElementNode(leftP, meta)
+-          ]);
+-          left += 1;
+-        }
+-      }
++    let yEnd = yChildCnt - right;
++    let pEnd = pChildCnt - right;
++    const anchors = alignEqualChildren(yChildren, pChildren, left, yEnd, left, pEnd, meta, alignsByContent);
++    for (let i = anchors.length - 1; i >= 0; i--) {
++      const [yAnchor, pAnchor] = anchors[i];
++      updateYChildRange(y, yDomFragment, yChildren, pChildren, yAnchor + 1, yEnd, pAnchor + 1, pEnd, meta);
++      meta.mapping.set(yChildren[yAnchor], pChildren[pAnchor]);
++      yEnd = yAnchor;
++      pEnd = pAnchor;
+     }
+-    const yDelLen = yChildCnt - left - right;
+     if (
+       yChildCnt === 1 && pChildCnt === 0 && yChildren[0] instanceof Y__namespace.XmlText
+     ) {
+@@ -1489,20 +1803,212 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+       // Edge case handling https://github.com/yjs/y-prosemirror/issues/108
+       // Only delete the content of the Y.Text to retain remote changes on the same Y.Text object
+       yChildren[0].delete(0, yChildren[0].length);
+-    } else if (yDelLen > 0) {
+-      yDomFragment.slice(left, left + yDelLen).forEach(type => meta.mapping.delete(type));
+-      yDomFragment.delete(left, yDelLen);
+-    }
+-    if (left + right < pChildCnt) {
+-      const ins = [];
+-      for (let i = left; i < pChildCnt - right; i++) {
+-        ins.push(createTypeFromTextOrElementNode(pChildren[i], meta));
+-      }
+-      yDomFragment.insert(left, ins);
++    } else {
++      updateYChildRange(y, yDomFragment, yChildren, pChildren, left, yEnd, left, pEnd, meta);
+     }
+   }, ySyncPluginKey);
+ };
+
++const MAX_CHILD_ALIGNMENT_EDITS = 128;
++
++const MIN_CHILD_ALIGNMENT_EVALUATIONS = 1024;
++
++/**
++ * @param {Array<any>} trace
++ * @param {number} offset
++ * @param {number} edits
++ * @param {number} yLen
++ * @param {number} pLen
++ * @return {Array<Array<number>>}
++ */
++const backtrackAlignment = (trace, offset, edits, yLen, pLen) => {
++  const pairs = [];
++  let x = yLen;
++  let z = pLen;
++  for (let d = edits; d > 0; d--) {
++    const v = trace[d];
++    const k = x - z;
++    const prevK = k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])
++      ? k + 1
++      : k - 1;
++    const prevX = v[offset + prevK];
++    const prevZ = prevX - prevK;
++    while (x > prevX && z > prevZ) {
++      x--;
++      z--;
++      pairs.push([x, z]);
++    }
++    x = prevX;
++    z = prevZ;
++  }
++  while (x > 0 && z > 0) {
++    x--;
++    z--;
++    pairs.push([x, z]);
++  }
++  return pairs.reverse()
++};
++
++/**
++ * @param {Array<any>} yChildren
++ * @param {Array<any>} pChildren
++ * @param {number} yStart
++ * @param {number} yEnd
++ * @param {number} pStart
++ * @param {number} pEnd
++ * @param {BindingMetadata} meta
++ * @param {function(any, any): boolean} matchesByContent
++ * @return {Array<Array<number>>}
++ */
++const alignEqualChildren = (yChildren, pChildren, yStart, yEnd, pStart, pEnd, meta, matchesByContent) => {
++  const yLen = yEnd - yStart;
++  const pLen = pEnd - pStart;
++  if (
++    yLen === 0 || pLen === 0 || yLen + pLen <= 2 ||
++    Math.abs(yLen - pLen) > MAX_CHILD_ALIGNMENT_EDITS
++  ) {
++    return []
++  }
++  const memo = new Map();
++  const evaluationBudget = 4 * (yLen + pLen) + MIN_CHILD_ALIGNMENT_EVALUATIONS;
++  const equal = (i, j) => {
++    const key = i * (pLen + 1) + j;
++    let result = memo.get(key);
++    if (result === undefined) {
++      const ychild = yChildren[yStart + i];
++      const pchild = pChildren[pStart + j];
++      result = mappedIdentity(meta.mapping.get(ychild), pchild) || matchesByContent(ychild, pchild);
++      memo.set(key, result);
++    }
++    return result
++  };
++  const maxEdits = Math.min(yLen + pLen, MAX_CHILD_ALIGNMENT_EDITS);
++  const offset = maxEdits + 1;
++  const v = new Array(2 * maxEdits + 3).fill(0);
++  const trace = [];
++  for (let d = 0; d <= maxEdits; d++) {
++    trace.push(v.slice());
++    for (let k = -d; k <= d; k += 2) {
++      let x = k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])
++        ? v[offset + k + 1]
++        : v[offset + k - 1] + 1;
++      let z = x - k;
++      while (x < yLen && z < pLen && z >= 0 && equal(x, z)) {
++        x++;
++        z++;
++      }
++      v[offset + k] = x;
++      if (x >= yLen && z >= pLen) {
++        return backtrackAlignment(trace, offset, d, yLen, pLen)
++          .map(([i, j]) => [yStart + i, pStart + j])
++      }
++      if (memo.size > evaluationBudget) {
++        return []
++      }
++    }
++  }
++  return []
++};
++
++/**
++ * @param {{transact: Function}} y
++ * @param {Y.XmlFragment} yDomFragment
++ * @param {Array<any>} yChildren
++ * @param {Array<any>} pChildren
++ * @param {number} yStart
++ * @param {number} yEnd
++ * @param {number} pStart
++ * @param {number} pEnd
++ * @param {BindingMetadata} meta
++ */
++const updateYChildRange = (y, yDomFragment, yChildren, pChildren, yStart, yEnd, pStart, pEnd, meta) => {
++  const yChildCnt = yEnd - yStart;
++  const pChildCnt = pEnd - pStart;
++  let left = 0;
++  let right = 0;
++  while (yChildCnt - left - right > 0 && pChildCnt - left - right > 0) {
++    const leftY = yChildren[yStart + left];
++    const leftP = pChildren[pStart + left];
++    const rightY = yChildren[yEnd - right - 1];
++    const rightP = pChildren[pEnd - right - 1];
++    if (leftY instanceof Y__namespace.XmlText && leftP instanceof Array) {
++      if (!equalYTextPText(leftY, leftP)) {
++        updateYText(leftY, leftP, meta);
++      }
++      left += 1;
++    } else {
++      let updateLeft = leftY instanceof Y__namespace.XmlElement &&
++        matchNodeName(leftY, leftP);
++      let updateRight = rightY instanceof Y__namespace.XmlElement &&
++        matchNodeName(rightY, rightP);
++      if (updateLeft && updateRight) {
++        // decide which which element to update
++        const equalityLeft = computeChildEqualityFactor(
++          /** @type {Y.XmlElement} */ (leftY),
++          /** @type {PModel.Node} */ (leftP),
++          meta
++        );
++        const equalityRight = computeChildEqualityFactor(
++          /** @type {Y.XmlElement} */ (rightY),
++          /** @type {PModel.Node} */ (rightP),
++          meta
++        );
++        if (
++          equalityLeft.foundMappedChild && !equalityRight.foundMappedChild
++        ) {
++          updateRight = false;
++        } else if (
++          !equalityLeft.foundMappedChild && equalityRight.foundMappedChild
++        ) {
++          updateLeft = false;
++        } else if (
++          equalityLeft.equalityFactor < equalityRight.equalityFactor
++        ) {
++          updateLeft = false;
++        } else {
++          updateRight = false;
++        }
++      }
++      if (updateLeft) {
++        updateYFragment(
++          y,
++          /** @type {Y.XmlFragment} */ (leftY),
++          /** @type {PModel.Node} */ (leftP),
++          meta
++        );
++        left += 1;
++      } else if (updateRight) {
++        updateYFragment(
++          y,
++          /** @type {Y.XmlFragment} */ (rightY),
++          /** @type {PModel.Node} */ (rightP),
++          meta
++        );
++        right += 1;
++      } else {
++        meta.mapping.delete(yDomFragment.get(yStart + left));
++        yDomFragment.delete(yStart + left, 1);
++        yDomFragment.insert(yStart + left, [
++          createTypeFromTextOrElementNode(leftP, meta)
++        ]);
++        left += 1;
++      }
++    }
++  }
++  const yDelLen = yChildCnt - left - right;
++  if (yDelLen > 0) {
++    yDomFragment.slice(yStart + left, yStart + left + yDelLen).forEach(type => meta.mapping.delete(type));
++    yDomFragment.delete(yStart + left, yDelLen);
++  }
++  if (left + right < pChildCnt) {
++    const ins = [];
++    for (let i = pStart + left; i < pEnd - right; i++) {
++      ins.push(createTypeFromTextOrElementNode(pChildren[i], meta));
++    }
++    yDomFragment.insert(yStart + left, ins);
++  }
++};
++
+ /**
+  * @function
+  * @param {Y.XmlElement} yElement
+@@ -1754,6 +2260,10 @@ const createRelativePosition = (type, item) => {
+  */
+ const relativePositionToAbsolutePosition = (y, documentType, relPos, mapping) => {
+   const decodedPos = Y__namespace.createAbsolutePositionFromRelativePosition(relPos, y);
++  return decodedPos?.type._item?.deleted ? null : projectPosition(decodedPos, documentType, mapping)
++};
++
++const projectPosition = (decodedPos, documentType, mapping) => {
+   if (decodedPos === null || (decodedPos.type !== documentType && !Y__namespace.isParentOf(documentType, decodedPos.type._item))) {
+     return null
+   }
+@@ -1811,11 +2321,7 @@ const relativePositionToAbsolutePosition = (y, documentType, relPos, mapping) =>
+     }
+     type = /** @type {Y.AbstractType} */ (parent);
+   }
+-  const absPos = pos - 1; // we don't count the most outer tag, because it is a fragment
+-  if (isMisresolvedTextPosition(y, relPos, absPos)) {
+-    return null
+-  }
+-  return absPos
++  return pos - 1
+ };
+
+ /**
+@@ -2310,7 +2816,7 @@ function yXmlFragmentToProsemirrorJSON (xmlFragment) {
+         type: item.nodeName
+       };
+
+-      const attrs = item.getAttributes();
++      const attrs = plainYAttrs(item.getAttributes());
+       if (Object.keys(attrs).length) {
+         response.attrs = attrs;
+       }
+@@ -2688,45 +3194,17 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
+     /**
+      * @returns {any}
+      */
+-    apply: (tr, val, oldState, state) => {
+-      const binding = ySyncPluginKey.getState(state).binding;
+-      const undoManager = val.undoManager;
++    apply: (tr, val) => {
++      const { undoManager } = val;
+       const hasUndoOps = undoManager.undoStack.length > 0;
+       const hasRedoOps = undoManager.redoStack.length > 0;
+-      if (binding) {
+-        return {
+-          undoManager,
+-          prevSel: getRelativeSelection(binding, oldState),
+-          hasUndoOps,
+-          hasRedoOps
+-        }
+-      } else {
+-        if (hasUndoOps !== val.hasUndoOps || hasRedoOps !== val.hasRedoOps) {
+-          return Object.assign({}, val, {
+-            hasUndoOps: undoManager.undoStack.length > 0,
+-            hasRedoOps: undoManager.redoStack.length > 0
+-          })
+-        } else { // nothing changed
+-          return val
+-        }
+-      }
++      return hasUndoOps === val.hasUndoOps && hasRedoOps === val.hasRedoOps
++        ? val
++        : { ...val, hasUndoOps, hasRedoOps }
+     }
+   },
+   view: view => {
+-    const ystate = ySyncPluginKey.getState(view.state);
+     const undoManager = yUndoPluginKey.getState(view.state).undoManager;
+-    undoManager.on('stack-item-added', ({ stackItem }) => {
+-      const binding = ystate.binding;
+-      if (binding) {
+-        stackItem.meta.set(binding, yUndoPluginKey.getState(view.state).prevSel);
+-      }
+-    });
+-    undoManager.on('stack-item-popped', ({ stackItem }) => {
+-      const binding = ystate.binding;
+-      if (binding) {
+-        binding.beforeTransactionSelection = stackItem.meta.get(binding) || binding.beforeTransactionSelection;
+-      }
+-    });
+     return {
+       destroy: () => {
+         undoManager.destroy();
+diff --git a/dist/y-tiptap.js b/dist/y-tiptap.js
+index ed2c98f5c36967ae60c94ac51e0a10ebc81442c0..f3ed639c4281585b6ef172ea8aed30cc714d42a0 100644
+--- a/dist/y-tiptap.js
++++ b/dist/y-tiptap.js
+@@ -19,6 +19,7 @@ import * as map from 'lib0/map';
+ import * as sha256 from 'lib0/hash/sha256';
+ import * as buf from 'lib0/buffer';
+ import { ReplaceStep } from 'prosemirror-transform';
++import { GapCursor } from 'prosemirror-gapcursor';
+
+ /**
+  * The unique prosemirror plugin key for syncPlugin
+@@ -281,98 +282,108 @@ const ySyncPlugin = (yXmlFragment, {
+   return plugin
+ };
+
+-/**
+- * Resolves one text-selection endpoint after a remote update. Falls back to
+- * content-based matching when the Yjs resolution is missing or lands in the
+- * wrong block, and keeps the Yjs resolution when the fallback finds nothing.
+- *
+- * @param {import('prosemirror-model').Node} newDoc
+- * @param {import('prosemirror-model').Node} oldDoc
+- * @param {number|null|undefined} oldAbs
+- * @param {number|null} resolved
+- * @return {number|null}
+- */
+-const recoverSelectionEndpoint = (newDoc, oldDoc, oldAbs, resolved) => {
+-  if (oldAbs == null) {
+-    return resolved
++const deletionGap = ({ doc, type, mapping }, removed) => {
++  while (removed.parent._item?.deleted) {
++    removed = removed.parent;
++  }
++  const gap = createRelativePosition(removed.parent, removed._item);
++  return relativePositionToAbsolutePosition(doc, type, gap, mapping)
++};
++
++const resolveActiveEndpoint = (binding, relPos) => {
++  const decoded = Y.createAbsolutePositionFromRelativePosition(relPos, binding.doc);
++  const removed = decoded?.type._item?.deleted;
++  const pos = removed
++    ? deletionGap(binding, decoded.type)
++    : projectPosition(decoded, binding.type, binding.mapping);
++  return { pos, removed }
++};
++
++const liveItemFrom = (item) => {
++  while (item !== null && item.deleted) {
++    item = item.right;
+   }
+-  const misresolved = resolved === null ||
+-    (oldAbs > 1 && resolved <= 1) ||
+-    isMisresolvedAfterStructuralChange(oldDoc, newDoc, oldAbs, resolved);
+-  if (!misresolved) {
+-    return resolved
++  return item
++};
++
++const selectedNodeItem = (doc, relPos) => {
++  const { type, index } = Y.createAbsolutePositionFromRelativePosition(relPos, doc);
++  if (type instanceof Y.XmlText) return liveItemFrom(type._item.right)
++  let item = liveItemFrom(type._start);
++  for (let i = 0; i < index; i++) {
++    item = liveItemFrom(item.right);
+   }
+-  const recovered = findAbsolutePositionAfterStructuralChange(oldDoc, newDoc, oldAbs);
+-  return recovered !== null ? recovered : resolved
++  return item
+ };
+
+-/**
+- * @param {import('prosemirror-state').Transaction} tr
+- * @param {ReturnType<typeof getRelativeSelection>} relSel
+- * @param {ProsemirrorBinding} binding
+- * @param {import('prosemirror-model').Node} [oldDoc]
+- */
+-const restoreRelativeSelection = (tr, relSel, binding, oldDoc) => {
++const resolveSelectedNode = (binding, item, start) => {
++  const node = resolveActiveEndpoint(binding, createRelativePosition(item.parent, item));
++  if (!item.deleted || node.removed) return node
++  const before = resolveActiveEndpoint(binding, start);
++  return { pos: before.removed ? node.pos : before.pos, removed: true }
++};
++
++const selectsOnlyNewBlocks = (selection, mapping, originalState) => {
++  const { from, to } = selection;
++  const selected = new Set();
++  selection.$from.doc.nodesBetween(from, to, (node, pos) => {
++    if (node.isTextblock) {
++      if (from < pos + node.nodeSize - 1 && to > pos + 1) selected.add(node);
++      return false
++    }
++    if (node.isBlock && node.isLeaf) selected.add(node);
++  });
++  if (selected.size === 0) return false
++  for (const [type, node] of mapping) {
++    if (!selected.has(node)) continue
++    const { client, clock } = type._item.id;
++    if (clock < (originalState.get(client) ?? 0)) return false
++    selected.delete(node);
++  }
++  return selected.size === 0
++};
++
++const restoreRelativeSelection = (tr, relSel, binding, beforeState) => {
+   if (relSel !== null && relSel.anchor !== null && relSel.head !== null) {
+     if (relSel.type === 'all') {
+       tr.setSelection(new AllSelection(tr.doc));
+-    } else if (relSel.type === 'node') {
+-      const anchor = relativePositionToAbsolutePosition(
+-        binding.doc,
+-        binding.type,
+-        relSel.anchor,
+-        binding.mapping
+-      );
+-      // anchor is null when the referenced node was deleted or moved out of
+-      // binding.type by a remote update; resolving null would throw.
+-      if (anchor !== null) {
+-        tr.setSelection(createSafeNodeSelection(tr, anchor));
++      return
++    }
++    const anchor = relSel.node
++      ? resolveSelectedNode(binding, relSel.node, relSel.anchor)
++      : resolveActiveEndpoint(binding, relSel.anchor);
++    const head = relSel.node || relSel.absAnchor === relSel.absHead
++      ? anchor
++      : resolveActiveEndpoint(binding, relSel.head);
++    const lost = anchor.removed || head.removed;
++    if (relSel.type === 'node' && !lost) {
++      if (anchor.pos !== null) {
++        tr.setSelection(createSafeNodeSelection(tr, anchor.pos));
+       }
+-    } else if (relSel.type === 'nodeRange') {
+-      const anchor = relativePositionToAbsolutePosition(
+-        binding.doc,
+-        binding.type,
+-        relSel.anchor,
+-        binding.mapping
+-      );
+-      const head = relativePositionToAbsolutePosition(
+-        binding.doc,
+-        binding.type,
+-        relSel.head,
+-        binding.mapping
+-      );
+-      const selection = createSafeNodeRangeSelection(tr, anchor, head, relSel.depth);
++    } else if (relSel.type === 'nodeRange' && !lost) {
++      const selection = createSafeNodeRangeSelection(tr, anchor.pos, head.pos, relSel.depth);
+       if (selection !== null) {
+         tr.setSelection(selection);
+       }
+     } else {
+-      let anchor = relativePositionToAbsolutePosition(
+-        binding.doc,
+-        binding.type,
+-        relSel.anchor,
+-        binding.mapping
+-      );
+-      let head = relativePositionToAbsolutePosition(
+-        binding.doc,
+-        binding.type,
+-        relSel.head,
+-        binding.mapping
+-      );
+-      if (oldDoc != null) {
+-        anchor = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absAnchor, anchor);
+-        head = recoverSelectionEndpoint(tr.doc, oldDoc, relSel.absHead, head);
+-      }
+-      // Collapse to the surviving endpoint instead of dropping the selection;
+-      // an unset selection maps through the full-doc replace to the doc start.
+-      if (anchor === null) {
+-        anchor = head;
+-      }
+-      if (head === null) {
+-        head = anchor;
+-      }
+-      if (anchor !== null && head !== null) {
+-        tr.setSelection(TextSelection.between(tr.doc.resolve(anchor), tr.doc.resolve(head)));
++      const a = anchor.pos ?? head.pos;
++      const h = head.pos ?? anchor.pos;
++      if (a === null || h === null) return
++      const $anchor = tr.doc.resolve(a);
++      let selection = TextSelection.between($anchor, tr.doc.resolve(h));
++      if (!(selection instanceof TextSelection)) {
++        if (!GapCursor.valid($anchor)) return
++        selection = new GapCursor($anchor);
++      } else if (!selection.empty) {
++        const origin = binding.rangeOrigins.get(binding.prosemirrorView.state.selection) ?? beforeState;
++        if (lost && selectsOnlyNewBlocks(selection, binding.mapping, origin)) {
++          selection = new TextSelection(anchor.removed ? selection.$head : selection.$anchor);
++        } else {
++          binding.rangeOrigins.set(selection, origin);
++        }
+       }
++      tr.setSelection(selection);
++      if (lost) binding.beforeTransactionSelection = getRelativeSelection(binding, tr);
+     }
+   }
+ };
+@@ -437,15 +448,17 @@ const createSafeNodeRangeSelection = (tr, anchor, head, depth) => {
+  */
+ const getRelativeSelection = (pmbinding, state) => {
+   const type = /** @type {any} */ (state.selection).jsonID;
++  const anchor = absolutePositionToRelativePosition(
++    state.selection.anchor,
++    pmbinding.type,
++    pmbinding.mapping
++  );
+   return {
+     type,
+     // `depth` is only meaningful for NodeRangeSelection; undefined for every other type.
+     depth: type === 'nodeRange' ? /** @type {any} */ (state.selection).depth : undefined,
+-    anchor: absolutePositionToRelativePosition(
+-      state.selection.anchor,
+-      pmbinding.type,
+-      pmbinding.mapping
+-    ),
++    node: type === 'node' ? selectedNodeItem(pmbinding.doc, anchor) : undefined,
++    anchor,
+     head: absolutePositionToRelativePosition(
+       state.selection.head,
+       pmbinding.type,
+@@ -491,6 +504,7 @@ class ProsemirrorBinding {
+      * current selection as relative positions in the Yjs model
+      */
+     this.beforeTransactionSelection = null;
++    this.rangeOrigins = new WeakMap();
+     this.beforeAllTransactions = () => {
+       if (this.beforeTransactionSelection === null && this.prosemirrorView != null) {
+         this.beforeTransactionSelection = getRelativeSelection(
+@@ -777,9 +791,6 @@ class ProsemirrorBinding {
+       );
+       transaction.changed.forEach(delType);
+       transaction.changedParentTypes.forEach(delType);
+-      // Rebuild the full Y↔PM mapping so relative cursor positions resolve against
+-      // current node sizes after structural changes (e.g. drag-and-drop block moves).
+-      this.mapping.clear();
+       const fragmentContent = this.type.toArray().map((t) =>
+         createNodeIfNotExists(
+           /** @type {Y.XmlElement | Y.XmlHook} */ (t),
+@@ -787,14 +798,13 @@ class ProsemirrorBinding {
+           this
+         )
+       ).filter((n) => n !== null);
+-      const oldDoc = this.prosemirrorView.state.doc;
+       // @ts-ignore
+       let tr = this._tr.replace(
+         0,
+         this.prosemirrorView.state.doc.content.size,
+         new PModel.Slice(PModel.Fragment.from(fragmentContent), 0, 0)
+       );
+-      restoreRelativeSelection(tr, this.beforeTransactionSelection, this, oldDoc);
++      restoreRelativeSelection(tr, this.beforeTransactionSelection, this, transaction.beforeState);
+       tr = tr.setMeta(ySyncPluginKey, { isChangeOrigin: true, isUndoRedoOperation: transaction.origin instanceof Y.UndoManager });
+       if (
+         this.beforeTransactionSelection !== null && this._isLocalCursorInView()
+@@ -916,11 +926,11 @@ const createNodeFromYElement = (
+       // other.
+       const nextytext = /** @type {Y.ContentType} */ (type._item.right?.content)?.type;
+       if (nextytext instanceof Y.Text && !nextytext._item.deleted && nextytext._item.id.client === nextytext.doc.clientID) {
+-        type.applyDelta([
+-          { retain: type.length },
+-          ...nextytext.toDelta()
+-        ]);
+         nextytext.doc.transact(tr => {
++          type.applyDelta([
++            { retain: type.length },
++            ...nextytext.toDelta()
++          ]);
+           nextytext._item.delete(tr);
+         });
+       }
+@@ -949,7 +959,7 @@ const createNodeFromYElement = (
+       .forEach(createChildren);
+   }
+   try {
+-    const attrs = el.getAttributes(snapshot);
++    const attrs = plainYAttrs(el.getAttributes(snapshot), snapshot);
+     if (snapshot !== undefined) {
+       if (!isVisible(/** @type {Y.Item} */ (el._item), snapshot)) {
+         attrs.ychange = computeYChange
+@@ -961,14 +971,31 @@ const createNodeFromYElement = (
+           : { type: 'added' };
+       }
+     }
+-    const node = schema.node(el.nodeName, attrs, children);
++    // Reserved mark keys are separated back out and rehydrated as the node's
++    // own marks. Yjs attribute iteration order diverges between peers, but PM's
++    // Mark.setFrom sorts by type.rank, so both peers reconstruct the same set.
++    const split = splitYAttrs(attrs);
++    const nodeMarks = attributesToMarks(split.marks, schema);
++    const node = schema.node(el.nodeName, split.plain, children, nodeMarks.length ? nodeMarks : undefined);
+     meta.mapping.set(el, node);
+     return node
+   } catch (e) {
+-    // an error occured while creating the node. This is probably a result of a concurrent action.
+-    /** @type {Y.Doc} */ (el.doc).transact((transaction) => {
+-      /** @type {Y.Item} */ (el._item).delete(transaction);
+-    }, ySyncPluginKey);
++    // R13 patch: substitute rawMdxFallback instead of destructive delete.
++    console.warn('[y-prosemirror] schema.node(' + el.nodeName + ') threw:', String(e && e.message || e));
++    const __okYps = (globalThis.__okYpsCounters = globalThis.__okYpsCounters || { block: 0, inline: 0 });
++    const isInline = schema.nodes[el.nodeName] && schema.nodes[el.nodeName].spec && schema.nodes[el.nodeName].spec.inline;
++    if (isInline) {
++      __okYps.inline++;
++    } else {
++      __okYps.block++;
++      if (schema.nodes.rawMdxFallback) {
++        try {
++          const fallback = schema.node('rawMdxFallback', { reason: String(e && e.message || e) }, [schema.text(el.nodeName)]);
++          meta.mapping.set(el, fallback);
++          return fallback
++        } catch (_fallbackErr) { console.warn('[y-prosemirror] rawMdxFallback substitution also failed:', String(_fallbackErr && _fallbackErr.message || _fallbackErr)); }
++      }
++    }
+     meta.mapping.delete(el);
+     return null
+   }
+@@ -1000,10 +1027,10 @@ const createTextNodesFromYText = (
+       nodes.push(schema.text(delta.insert, attributesToMarks(delta.attributes, schema)));
+     }
+   } catch (e) {
+-    // an error occured while creating the node. This is probably a result of a concurrent action.
+-    /** @type {Y.Doc} */ (text.doc).transact((transaction) => {
+-      /** @type {Y.Item} */ (text._item).delete(transaction);
+-    }, ySyncPluginKey);
++    // R13 patch: log + skip instead of destructive delete for text nodes.
++    console.warn('[y-prosemirror] schema.text() threw:', String(e && e.message || e));
++    const __okYps = (globalThis.__okYpsCounters = globalThis.__okYpsCounters || { block: 0, inline: 0 });
++    __okYps.inline++;
+     return null
+   }
+   // @ts-ignore
+@@ -1039,9 +1066,18 @@ const createTypeFromElementNode = (node, meta) => {
+   for (const key in node.attrs) {
+     const val = node.attrs[key];
+     if (val !== null && key !== 'ychange') {
+-      type.setAttribute(key, val);
++      type.setAttribute(key, toYAttrValue(key, val));
+     }
+   }
++  // Marks live on the node, not in node.attrs, so they need their own pass.
++  // The spread is load-bearing: ProseMirror builds mark.attrs with
++  // Object.create(null), and Yjs's typeMapSet dispatches on value.constructor,
++  // which is undefined for a null-prototype object and falls through to
++  // 'Unexpected content type'.
++  const ymarks = marksToAttributes(node.marks || [], meta);
++  for (const key in ymarks) {
++    type.setAttribute(YMARK_PREFIX + key, { ...ymarks[key] });
++  }
+   type.insert(
+     0,
+     normalizePNodeContent(node).map((n) =>
+@@ -1073,10 +1109,10 @@ const isObject = (val) => typeof val === 'object' && val !== null;
+  * @param {any} yattrs
+  */
+ const equalAttrs = (pattrs, yattrs) => {
+-  const keys = Object.keys(pattrs).filter((key) => pattrs[key] !== null);
++  const keys = Object.keys(pattrs).filter((key) => pattrs[key] != null);
+   let eq =
+     keys.length ===
+-      Object.keys(yattrs).filter((key) => yattrs[key] !== null).length;
++      Object.keys(yattrs).filter((key) => yattrs[key] != null).length;
+   for (let i = 0; i < keys.length && eq; i++) {
+     const key = keys[i];
+     const l = pattrs[key];
+@@ -1087,6 +1123,248 @@ const equalAttrs = (pattrs, yattrs) => {
+   return eq
+ };
+
++/**
++ * @param {any} l
++ * @param {any} r
++ */
++const equalAttrValue = (l, r) =>
++  l === r ||
++  (isObject(l) && isObject(r) && Array.isArray(l) === Array.isArray(r) && equalAttrs(l, r));
++
++/**
++ * @param {Object<string, any>} attrs
++ */
++const definedAttrs = (attrs) => {
++  const defined = {};
++  for (const key in attrs) {
++    if (attrs[key] !== undefined) {
++      defined[key] = attrs[key];
++    }
++  }
++  return defined
++};
++
++/**
++ * A `sourceRaw` attribute holds the verbatim source of its node, which for a
++ * container component is the source of everything inside it. As an atomic
++ * value, any edit inside the node re-sends the whole string, so a long one is
++ * stored as a nested Y.Text and updated by a character diff instead. Readers
++ * always see a string.
++ */
++const TEXT_BACKED_ATTRS = new Set(['sourceRaw']);
++const TEXT_BACKED_MIN_LENGTH = 64;
++
++/**
++ * @param {string} key
++ * @param {any} value
++ */
++const toYAttrValue = (key, value) =>
++  TEXT_BACKED_ATTRS.has(key) && typeof value === 'string' &&
++    value.length >= TEXT_BACKED_MIN_LENGTH
++    ? new Y.Text(value)
++    : value;
++
++/**
++ * @param {any} value
++ * @param {Y.Snapshot} [snapshot]
++ */
++const fromYAttrValue = (value, snapshot) => {
++  if (!(value instanceof Y.Text)) {
++    return value
++  }
++  if (snapshot === undefined) {
++    return value.toString()
++  }
++  return value.toDelta(snapshot).map((d) => typeof d.insert === 'string' ? d.insert : '').join('')
++};
++
++/**
++ * @param {Object<string, any>} yattrs
++ * @param {Y.Snapshot} [snapshot]
++ */
++const plainYAttrs = (yattrs, snapshot) => {
++  const plain = {};
++  for (const key in yattrs) {
++    plain[key] = fromYAttrValue(yattrs[key], snapshot);
++  }
++  return plain
++};
++
++/**
++ * Below this many changed characters a single prefix/suffix hunk is already
++ * as small as any finer diff, so the line pass is skipped.
++ */
++const SINGLE_HUNK_MAX_CHANGE = 64;
++/**
++ * Bounds the line diff. Past it the change is a rewrite, not an edit, and the
++ * single hunk is what it costs anyway.
++ */
++const LINE_DIFF_MAX_EDITS = 256;
++/**
++ * Two changed regions separated by fewer equal characters than this are sent
++ * as one hunk: re-sending the gap is cheaper than a second insert's header.
++ */
++const HUNK_MERGE_GAP = 16;
++
++/**
++ * @param {string} str
++ * @param {Map<string, number>} ids
++ * @return {{ tokens: Array<number>, ends: Array<number> }}
++ */
++const tokenizeLines = (str, ids) => {
++  const tokens = [];
++  const ends = [];
++  let start = 0;
++  while (start < str.length) {
++    const nl = str.indexOf('\n', start);
++    const end = nl === -1 ? str.length : nl + 1;
++    const line = str.slice(start, end);
++    let id = ids.get(line);
++    if (id === undefined) {
++      id = ids.size;
++      ids.set(line, id);
++    }
++    tokens.push(id);
++    ends.push(end);
++    start = end;
++  }
++  return { tokens, ends }
++};
++
++/**
++ * Myers' O((N+M)D) shortest edit script over two token arrays, returning the
++ * matched index pairs in order, or null when more than `maxEdits` edits are
++ * needed.
++ *
++ * @param {Array<number>} a
++ * @param {Array<number>} b
++ * @param {number} maxEdits
++ * @return {Array<[number, number]>|null}
++ */
++const matchTokens = (a, b, maxEdits) => {
++  const n = a.length;
++  const m = b.length;
++  const offset = maxEdits + 1;
++  const v = new Int32Array(2 * maxEdits + 3);
++  const trace = [];
++  for (let d = 0; d <= maxEdits; d++) {
++    trace.push(v.slice());
++    for (let k = -d; k <= d; k += 2) {
++      let x = k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])
++        ? v[offset + k + 1]
++        : v[offset + k - 1] + 1;
++      let y = x - k;
++      while (x < n && y < m && a[x] === b[y]) {
++        x++;
++        y++;
++      }
++      v[offset + k] = x;
++      if (x >= n && y >= m) {
++        const matches = [];
++        let bx = n;
++        let by = m;
++        for (let bd = d; bd >= 0; bd--) {
++          const bv = trace[bd];
++          const bk = bx - by;
++          const prevK = bk === -bd || (bk !== bd && bv[offset + bk - 1] < bv[offset + bk + 1])
++            ? bk + 1
++            : bk - 1;
++          const prevX = bd === 0 ? 0 : bv[offset + prevK];
++          const prevY = bd === 0 ? 0 : prevX - prevK;
++          while (bx > prevX && by > prevY) {
++            bx--;
++            by--;
++            matches.push([bx, by]);
++          }
++          bx = prevX;
++          by = prevY;
++        }
++        return matches.reverse()
++      }
++    }
++  }
++  return null
++};
++
++/**
++ * Hunks that turn `a` into `b`, in ascending order of their index in `a`.
++ * Unchanged lines between edits stay out of every hunk, so an edit to two
++ * distant lines of a long block costs those two lines, not the span between.
++ *
++ * @param {string} a
++ * @param {string} b
++ * @return {Array<{ index: number, remove: number, insert: string }>}
++ */
++const diffStringHunks = (a, b) => {
++  if (a === b) {
++    return []
++  }
++  const whole = simpleDiff(a, b);
++  if (whole.remove + whole.insert.length <= SINGLE_HUNK_MAX_CHANGE) {
++    return [whole]
++  }
++  const midA = a.slice(whole.index, whole.index + whole.remove);
++  const midB = whole.insert;
++  const ids = new Map();
++  const la = tokenizeLines(midA, ids);
++  const lb = tokenizeLines(midB, ids);
++  const matches = matchTokens(la.tokens, lb.tokens, LINE_DIFF_MAX_EDITS);
++  if (matches === null) {
++    return [whole]
++  }
++  const startA = (i) => i === 0 ? 0 : la.ends[i - 1];
++  const startB = (i) => i === 0 ? 0 : lb.ends[i - 1];
++  const regions = [];
++  let ia = 0;
++  let ib = 0;
++  const close = (endA, endB) => {
++    const fromA = startA(ia);
++    const fromB = startB(ib);
++    const toA = endA === 0 ? 0 : la.ends[endA - 1];
++    const toB = endB === 0 ? 0 : lb.ends[endB - 1];
++    if (toA === fromA && toB === fromB) {
++      return
++    }
++    const last = regions[regions.length - 1];
++    if (last !== undefined && fromA - last.toA < HUNK_MERGE_GAP) {
++      last.toA = toA;
++      last.toB = toB;
++    } else {
++      regions.push({ fromA, toA, fromB, toB });
++    }
++  };
++  for (const [ma, mb] of matches) {
++    close(ma, mb);
++    ia = ma + 1;
++    ib = mb + 1;
++  }
++  close(la.tokens.length, lb.tokens.length);
++  const hunks = [];
++  for (const region of regions) {
++    const sub = simpleDiff(midA.slice(region.fromA, region.toA), midB.slice(region.fromB, region.toB));
++    if (sub.remove > 0 || sub.insert.length > 0) {
++      hunks.push({
++        index: whole.index + region.fromA + sub.index,
++        remove: sub.remove,
++        insert: sub.insert
++      });
++    }
++  }
++  return hunks
++};
++
++/**
++ * @param {Y.Text} ytext
++ * @param {Array<{ index: number, remove: number, insert: string }>} hunks
++ */
++const applyHunks = (ytext, hunks) => {
++  for (let i = hunks.length - 1; i >= 0; i--) {
++    const { index, remove, insert } = hunks[i];
++    ytext.delete(index, remove);
++    ytext.insert(index, insert);
++  }
++};
++
+ /**
+  * @typedef {Array<Array<PModel.Node>|PModel.Node>} NormalizedPNodeContent
+  */
+@@ -1141,6 +1419,56 @@ const equalYTextPText = (ytext, ptexts) => {
+     )
+ };
+
++/**
++ * Marks carried ON an element node are persisted as reserved attributes, so an
++ * element round-trips as faithfully as a marked text run already does. The
++ * prefix is the whole namespace: any key starting with it is a mark and every
++ * other key is a node attribute, so a new mark type needs no registration.
++ * One reserved key per mark rather than one map for all of them, so that two
++ * peers marking the same node concurrently keep both marks instead of the
++ * whole map being resolved last-writer-wins.
++ */
++const YMARK_PREFIX = 'ymark:';
++
++/**
++ * @param {Object<string, any>} yattrs
++ */
++const splitYAttrs = (yattrs) => {
++  const plain = {};
++  const marks = {};
++  for (const key in yattrs) {
++    if (key.startsWith(YMARK_PREFIX)) {
++      marks[key.slice(YMARK_PREFIX.length)] = yattrs[key];
++    } else {
++      plain[key] = yattrs[key];
++    }
++  }
++  return { plain, marks }
++};
++
++/**
++ * Mirror of equalYTextPText's mark comparison, for marks carried on an element
++ * node. Takes no `meta` because three of equalYTypePNode's call sites (the
++ * recursive one and updateYFragment's two edge scans) do not have one in hand.
++ *
++ * @param {Object<string, any>} ymarkAttrs
++ * @param {Array<any>} pmarks
++ */
++const equalYMarks = (ymarkAttrs, pmarks) => {
++  const keys = Object.keys(ymarkAttrs);
++  if (keys.length !== pmarks.length) {
++    return false
++  }
++  return keys.every((yattrname) => {
++    const markname = yattr2markname(yattrname);
++    const pmark = pmarks.find((mark) => mark.type.name === markname);
++    if (!pmark) {
++      return false
++    }
++    return equalAttrs(ymarkAttrs[yattrname], pmark.attrs)
++  })
++};
++
+ /**
+  * @param {Y.XmlElement|Y.XmlText|Y.XmlHook} ytype
+  * @param {any|Array<any>} pnode
+@@ -1151,8 +1479,13 @@ const equalYTypePNode = (ytype, pnode) => {
+     matchNodeName(ytype, pnode)
+   ) {
+     const normalizedContent = normalizePNodeContent(pnode);
++    // Split before comparing: a reserved mark key is absent from pnode.attrs by
++    // construction, so leaving it in would make equalAttrs false on every
++    // comparison forever and rewrite the element on every drain.
++    const split = splitYAttrs(plainYAttrs(ytype.getAttributes()));
+     return ytype._length === normalizedContent.length &&
+-      equalAttrs(ytype.getAttributes(), pnode.attrs) &&
++      equalYMarks(split.marks, pnode.marks) &&
++      equalAttrs(split.plain, pnode.attrs) &&
+       ytype.toArray().every((ychild, i) =>
+         equalYTypePNode(ychild, normalizedContent[i])
+       )
+@@ -1161,6 +1494,25 @@ const equalYTypePNode = (ytype, pnode) => {
+     equalYTextPText(ytype, pnode)
+ };
+
++const heldChildNodes = (yChildren, pChildren, meta) => {
++  const present = new Set(pChildren);
++  const held = [];
++  for (const ychild of yChildren) {
++    const mapped = meta.mapping.get(ychild);
++    if (mapped !== undefined && present.has(mapped)) {
++      held.push(mapped);
++    }
++  }
++  return held
++};
++
++const reordersHeldChildren = (heldInYOrder, pChildren) => {
++  const held = new Set(heldInYOrder);
++  const heldInPOrder = pChildren.filter((pchild) => held.has(pchild));
++  return heldInPOrder.length !== heldInYOrder.length ||
++    heldInYOrder.some((pnode, i) => pnode !== heldInPOrder[i])
++};
++
+ /**
+  * @param {PModel.Node | Array<PModel.Node> | undefined} mapped
+  * @param {PModel.Node | Array<PModel.Node>} pcontent
+@@ -1251,12 +1603,7 @@ const updateYText = (ytext, ptexts, meta) => {
+     insert: /** @type {any} */ (p).text,
+     attributes: Object.assign({}, nAttrs, marksToAttributes(p.marks, meta))
+   }));
+-  const { insert, remove, index } = simpleDiff(
+-    str,
+-    content.map((c) => c.insert).join('')
+-  );
+-  ytext.delete(index, remove);
+-  ytext.insert(index, insert);
++  applyHunks(ytext, diffStringHunks(str, content.map((c) => c.insert).join('')));
+   ytext.applyDelta(
+     content.map((c) => ({ retain: c.insert.length, attributes: c.attributes }))
+   );
+@@ -1295,7 +1642,7 @@ const marksToAttributes = (marks, meta) => {
+   marks.forEach((mark) => {
+     if (mark.type.name !== 'ychange') {
+       const isOverlapping = map.setIfUndefined(meta.isOMark, mark.type, () => !mark.type.excludes(mark.type));
+-      pattrs[isOverlapping ? `${mark.type.name}--${hashOfJSON(mark.toJSON())}` : mark.type.name] = mark.attrs;
++      pattrs[isOverlapping ? `${mark.type.name}--${hashOfJSON(mark.toJSON())}` : mark.type.name] = definedAttrs(mark.attrs);
+     }
+   });
+   return pattrs
+@@ -1328,8 +1675,14 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+     const pAttrs = pNode.attrs;
+     for (const key in pAttrs) {
+       if (pAttrs[key] !== null) {
+-        if (yDomAttrs[key] !== pAttrs[key] && key !== 'ychange') {
+-          yDomFragment.setAttribute(key, pAttrs[key]);
++        const yAttr = yDomAttrs[key];
++        if (key === 'ychange') {
++          continue
++        }
++        if (yAttr instanceof Y.Text && typeof pAttrs[key] === 'string') {
++          applyHunks(yAttr, diffStringHunks(yAttr.toString(), pAttrs[key]));
++        } else if (!equalAttrValue(yAttr, pAttrs[key])) {
++          yDomFragment.setAttribute(key, toYAttrValue(key, pAttrs[key]));
+         }
+       } else {
+         yDomFragment.removeAttribute(key);
+@@ -1337,7 +1690,23 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+     }
+     // remove all keys that are no longer in pAttrs
+     for (const key in yDomAttrs) {
+-      if (pAttrs[key] === undefined) {
++      if (pAttrs[key] === undefined && !key.startsWith(YMARK_PREFIX)) {
++        yDomFragment.removeAttribute(key);
++      }
++    }
++    // Reconcile the marks carried on this element. The equality guard keeps the
++    // writes conditional: rewriting an unchanged attribute replaces the Y Item,
++    // which silently degrades Y.UndoManager attribution because that rides on
++    // Item identity (item-preservation invariant).
++    const pMarkAttrs = marksToAttributes(pNode.marks || [], meta);
++    for (const key in pMarkAttrs) {
++      const yMarkAttr = yDomAttrs[YMARK_PREFIX + key];
++      if (yMarkAttr === undefined || !equalAttrs(yMarkAttr, pMarkAttrs[key])) {
++        yDomFragment.setAttribute(YMARK_PREFIX + key, { ...pMarkAttrs[key] });
++      }
++    }
++    for (const key in yDomAttrs) {
++      if (key.startsWith(YMARK_PREFIX) && pMarkAttrs[key.slice(YMARK_PREFIX.length)] === undefined) {
+         yDomFragment.removeAttribute(key);
+       }
+     }
+@@ -1348,6 +1717,12 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+   const yChildren = yDomFragment.toArray();
+   const yChildCnt = yChildren.length;
+   const minCnt = math.min(pChildCnt, yChildCnt);
++  const heldInYOrder = heldChildNodes(yChildren, pChildren, meta);
++  const heldNodes = reordersHeldChildren(heldInYOrder, pChildren) ? new Set() : new Set(heldInYOrder);
++  const matchesByContent = (ychild, pchild) =>
++    !heldNodes.has(meta.mapping.get(ychild)) && !heldNodes.has(pchild) && equalYTypePNode(ychild, pchild);
++  const alignsByContent = (ychild, pchild) =>
++    heldNodes.has(meta.mapping.get(ychild)) === heldNodes.has(pchild) && equalYTypePNode(ychild, pchild);
+   let left = 0;
+   let right = 0;
+   // find number of matching elements from left
+@@ -1355,7 +1730,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+     const leftY = yChildren[left];
+     const leftP = pChildren[left];
+     if (!mappedIdentity(meta.mapping.get(leftY), leftP)) {
+-      if (equalYTypePNode(leftY, leftP)) {
++      if (matchesByContent(leftY, leftP)) {
+         // update mapping
+         meta.mapping.set(leftY, leftP);
+       } else {
+@@ -1368,7 +1743,7 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+     const rightY = yChildren[yChildCnt - right - 1];
+     const rightP = pChildren[pChildCnt - right - 1];
+     if (!mappedIdentity(meta.mapping.get(rightY), rightP)) {
+-      if (equalYTypePNode(rightY, rightP)) {
++      if (matchesByContent(rightY, rightP)) {
+         // update mapping
+         meta.mapping.set(rightY, rightP);
+       } else {
+@@ -1377,77 +1752,16 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+     }
+   }
+   y.transact(() => {
+-    // try to compare and update
+-    while (yChildCnt - left - right > 0 && pChildCnt - left - right > 0) {
+-      const leftY = yChildren[left];
+-      const leftP = pChildren[left];
+-      const rightY = yChildren[yChildCnt - right - 1];
+-      const rightP = pChildren[pChildCnt - right - 1];
+-      if (leftY instanceof Y.XmlText && leftP instanceof Array) {
+-        if (!equalYTextPText(leftY, leftP)) {
+-          updateYText(leftY, leftP, meta);
+-        }
+-        left += 1;
+-      } else {
+-        let updateLeft = leftY instanceof Y.XmlElement &&
+-          matchNodeName(leftY, leftP);
+-        let updateRight = rightY instanceof Y.XmlElement &&
+-          matchNodeName(rightY, rightP);
+-        if (updateLeft && updateRight) {
+-          // decide which which element to update
+-          const equalityLeft = computeChildEqualityFactor(
+-            /** @type {Y.XmlElement} */ (leftY),
+-            /** @type {PModel.Node} */ (leftP),
+-            meta
+-          );
+-          const equalityRight = computeChildEqualityFactor(
+-            /** @type {Y.XmlElement} */ (rightY),
+-            /** @type {PModel.Node} */ (rightP),
+-            meta
+-          );
+-          if (
+-            equalityLeft.foundMappedChild && !equalityRight.foundMappedChild
+-          ) {
+-            updateRight = false;
+-          } else if (
+-            !equalityLeft.foundMappedChild && equalityRight.foundMappedChild
+-          ) {
+-            updateLeft = false;
+-          } else if (
+-            equalityLeft.equalityFactor < equalityRight.equalityFactor
+-          ) {
+-            updateLeft = false;
+-          } else {
+-            updateRight = false;
+-          }
+-        }
+-        if (updateLeft) {
+-          updateYFragment(
+-            y,
+-            /** @type {Y.XmlFragment} */ (leftY),
+-            /** @type {PModel.Node} */ (leftP),
+-            meta
+-          );
+-          left += 1;
+-        } else if (updateRight) {
+-          updateYFragment(
+-            y,
+-            /** @type {Y.XmlFragment} */ (rightY),
+-            /** @type {PModel.Node} */ (rightP),
+-            meta
+-          );
+-          right += 1;
+-        } else {
+-          meta.mapping.delete(yDomFragment.get(left));
+-          yDomFragment.delete(left, 1);
+-          yDomFragment.insert(left, [
+-            createTypeFromTextOrElementNode(leftP, meta)
+-          ]);
+-          left += 1;
+-        }
+-      }
++    let yEnd = yChildCnt - right;
++    let pEnd = pChildCnt - right;
++    const anchors = alignEqualChildren(yChildren, pChildren, left, yEnd, left, pEnd, meta, alignsByContent);
++    for (let i = anchors.length - 1; i >= 0; i--) {
++      const [yAnchor, pAnchor] = anchors[i];
++      updateYChildRange(y, yDomFragment, yChildren, pChildren, yAnchor + 1, yEnd, pAnchor + 1, pEnd, meta);
++      meta.mapping.set(yChildren[yAnchor], pChildren[pAnchor]);
++      yEnd = yAnchor;
++      pEnd = pAnchor;
+     }
+-    const yDelLen = yChildCnt - left - right;
+     if (
+       yChildCnt === 1 && pChildCnt === 0 && yChildren[0] instanceof Y.XmlText
+     ) {
+@@ -1455,20 +1769,212 @@ const updateYFragment = (y, yDomFragment, pNode, meta) => {
+       // Edge case handling https://github.com/yjs/y-prosemirror/issues/108
+       // Only delete the content of the Y.Text to retain remote changes on the same Y.Text object
+       yChildren[0].delete(0, yChildren[0].length);
+-    } else if (yDelLen > 0) {
+-      yDomFragment.slice(left, left + yDelLen).forEach(type => meta.mapping.delete(type));
+-      yDomFragment.delete(left, yDelLen);
+-    }
+-    if (left + right < pChildCnt) {
+-      const ins = [];
+-      for (let i = left; i < pChildCnt - right; i++) {
+-        ins.push(createTypeFromTextOrElementNode(pChildren[i], meta));
+-      }
+-      yDomFragment.insert(left, ins);
++    } else {
++      updateYChildRange(y, yDomFragment, yChildren, pChildren, left, yEnd, left, pEnd, meta);
+     }
+   }, ySyncPluginKey);
+ };
+
++const MAX_CHILD_ALIGNMENT_EDITS = 128;
++
++const MIN_CHILD_ALIGNMENT_EVALUATIONS = 1024;
++
++/**
++ * @param {Array<any>} trace
++ * @param {number} offset
++ * @param {number} edits
++ * @param {number} yLen
++ * @param {number} pLen
++ * @return {Array<Array<number>>}
++ */
++const backtrackAlignment = (trace, offset, edits, yLen, pLen) => {
++  const pairs = [];
++  let x = yLen;
++  let z = pLen;
++  for (let d = edits; d > 0; d--) {
++    const v = trace[d];
++    const k = x - z;
++    const prevK = k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])
++      ? k + 1
++      : k - 1;
++    const prevX = v[offset + prevK];
++    const prevZ = prevX - prevK;
++    while (x > prevX && z > prevZ) {
++      x--;
++      z--;
++      pairs.push([x, z]);
++    }
++    x = prevX;
++    z = prevZ;
++  }
++  while (x > 0 && z > 0) {
++    x--;
++    z--;
++    pairs.push([x, z]);
++  }
++  return pairs.reverse()
++};
++
++/**
++ * @param {Array<any>} yChildren
++ * @param {Array<any>} pChildren
++ * @param {number} yStart
++ * @param {number} yEnd
++ * @param {number} pStart
++ * @param {number} pEnd
++ * @param {BindingMetadata} meta
++ * @param {function(any, any): boolean} matchesByContent
++ * @return {Array<Array<number>>}
++ */
++const alignEqualChildren = (yChildren, pChildren, yStart, yEnd, pStart, pEnd, meta, matchesByContent) => {
++  const yLen = yEnd - yStart;
++  const pLen = pEnd - pStart;
++  if (
++    yLen === 0 || pLen === 0 || yLen + pLen <= 2 ||
++    Math.abs(yLen - pLen) > MAX_CHILD_ALIGNMENT_EDITS
++  ) {
++    return []
++  }
++  const memo = new Map();
++  const evaluationBudget = 4 * (yLen + pLen) + MIN_CHILD_ALIGNMENT_EVALUATIONS;
++  const equal = (i, j) => {
++    const key = i * (pLen + 1) + j;
++    let result = memo.get(key);
++    if (result === undefined) {
++      const ychild = yChildren[yStart + i];
++      const pchild = pChildren[pStart + j];
++      result = mappedIdentity(meta.mapping.get(ychild), pchild) || matchesByContent(ychild, pchild);
++      memo.set(key, result);
++    }
++    return result
++  };
++  const maxEdits = Math.min(yLen + pLen, MAX_CHILD_ALIGNMENT_EDITS);
++  const offset = maxEdits + 1;
++  const v = new Array(2 * maxEdits + 3).fill(0);
++  const trace = [];
++  for (let d = 0; d <= maxEdits; d++) {
++    trace.push(v.slice());
++    for (let k = -d; k <= d; k += 2) {
++      let x = k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1])
++        ? v[offset + k + 1]
++        : v[offset + k - 1] + 1;
++      let z = x - k;
++      while (x < yLen && z < pLen && z >= 0 && equal(x, z)) {
++        x++;
++        z++;
++      }
++      v[offset + k] = x;
++      if (x >= yLen && z >= pLen) {
++        return backtrackAlignment(trace, offset, d, yLen, pLen)
++          .map(([i, j]) => [yStart + i, pStart + j])
++      }
++      if (memo.size > evaluationBudget) {
++        return []
++      }
++    }
++  }
++  return []
++};
++
++/**
++ * @param {{transact: Function}} y
++ * @param {Y.XmlFragment} yDomFragment
++ * @param {Array<any>} yChildren
++ * @param {Array<any>} pChildren
++ * @param {number} yStart
++ * @param {number} yEnd
++ * @param {number} pStart
++ * @param {number} pEnd
++ * @param {BindingMetadata} meta
++ */
++const updateYChildRange = (y, yDomFragment, yChildren, pChildren, yStart, yEnd, pStart, pEnd, meta) => {
++  const yChildCnt = yEnd - yStart;
++  const pChildCnt = pEnd - pStart;
++  let left = 0;
++  let right = 0;
++  while (yChildCnt - left - right > 0 && pChildCnt - left - right > 0) {
++    const leftY = yChildren[yStart + left];
++    const leftP = pChildren[pStart + left];
++    const rightY = yChildren[yEnd - right - 1];
++    const rightP = pChildren[pEnd - right - 1];
++    if (leftY instanceof Y.XmlText && leftP instanceof Array) {
++      if (!equalYTextPText(leftY, leftP)) {
++        updateYText(leftY, leftP, meta);
++      }
++      left += 1;
++    } else {
++      let updateLeft = leftY instanceof Y.XmlElement &&
++        matchNodeName(leftY, leftP);
++      let updateRight = rightY instanceof Y.XmlElement &&
++        matchNodeName(rightY, rightP);
++      if (updateLeft && updateRight) {
++        // decide which which element to update
++        const equalityLeft = computeChildEqualityFactor(
++          /** @type {Y.XmlElement} */ (leftY),
++          /** @type {PModel.Node} */ (leftP),
++          meta
++        );
++        const equalityRight = computeChildEqualityFactor(
++          /** @type {Y.XmlElement} */ (rightY),
++          /** @type {PModel.Node} */ (rightP),
++          meta
++        );
++        if (
++          equalityLeft.foundMappedChild && !equalityRight.foundMappedChild
++        ) {
++          updateRight = false;
++        } else if (
++          !equalityLeft.foundMappedChild && equalityRight.foundMappedChild
++        ) {
++          updateLeft = false;
++        } else if (
++          equalityLeft.equalityFactor < equalityRight.equalityFactor
++        ) {
++          updateLeft = false;
++        } else {
++          updateRight = false;
++        }
++      }
++      if (updateLeft) {
++        updateYFragment(
++          y,
++          /** @type {Y.XmlFragment} */ (leftY),
++          /** @type {PModel.Node} */ (leftP),
++          meta
++        );
++        left += 1;
++      } else if (updateRight) {
++        updateYFragment(
++          y,
++          /** @type {Y.XmlFragment} */ (rightY),
++          /** @type {PModel.Node} */ (rightP),
++          meta
++        );
++        right += 1;
++      } else {
++        meta.mapping.delete(yDomFragment.get(yStart + left));
++        yDomFragment.delete(yStart + left, 1);
++        yDomFragment.insert(yStart + left, [
++          createTypeFromTextOrElementNode(leftP, meta)
++        ]);
++        left += 1;
++      }
++    }
++  }
++  const yDelLen = yChildCnt - left - right;
++  if (yDelLen > 0) {
++    yDomFragment.slice(yStart + left, yStart + left + yDelLen).forEach(type => meta.mapping.delete(type));
++    yDomFragment.delete(yStart + left, yDelLen);
++  }
++  if (left + right < pChildCnt) {
++    const ins = [];
++    for (let i = pStart + left; i < pEnd - right; i++) {
++      ins.push(createTypeFromTextOrElementNode(pChildren[i], meta));
++    }
++    yDomFragment.insert(yStart + left, ins);
++  }
++};
++
+ /**
+  * @function
+  * @param {Y.XmlElement} yElement
+@@ -1720,6 +2226,10 @@ const createRelativePosition = (type, item) => {
+  */
+ const relativePositionToAbsolutePosition = (y, documentType, relPos, mapping) => {
+   const decodedPos = Y.createAbsolutePositionFromRelativePosition(relPos, y);
++  return decodedPos?.type._item?.deleted ? null : projectPosition(decodedPos, documentType, mapping)
++};
++
++const projectPosition = (decodedPos, documentType, mapping) => {
+   if (decodedPos === null || (decodedPos.type !== documentType && !Y.isParentOf(documentType, decodedPos.type._item))) {
+     return null
+   }
+@@ -1777,11 +2287,7 @@ const relativePositionToAbsolutePosition = (y, documentType, relPos, mapping) =>
+     }
+     type = /** @type {Y.AbstractType} */ (parent);
+   }
+-  const absPos = pos - 1; // we don't count the most outer tag, because it is a fragment
+-  if (isMisresolvedTextPosition(y, relPos, absPos)) {
+-    return null
+-  }
+-  return absPos
++  return pos - 1
+ };
+
+ /**
+@@ -2276,7 +2782,7 @@ function yXmlFragmentToProsemirrorJSON (xmlFragment) {
+         type: item.nodeName
+       };
+
+-      const attrs = item.getAttributes();
++      const attrs = plainYAttrs(item.getAttributes());
+       if (Object.keys(attrs).length) {
+         response.attrs = attrs;
+       }
+@@ -2654,45 +3160,17 @@ const yUndoPlugin = ({ protectedNodes = defaultProtectedNodes, trackedOrigins =
+     /**
+      * @returns {any}
+      */
+-    apply: (tr, val, oldState, state) => {
+-      const binding = ySyncPluginKey.getState(state).binding;
+-      const undoManager = val.undoManager;
++    apply: (tr, val) => {
++      const { undoManager } = val;
+       const hasUndoOps = undoManager.undoStack.length > 0;
+       const hasRedoOps = undoManager.redoStack.length > 0;
+-      if (binding) {
+-        return {
+-          undoManager,
+-          prevSel: getRelativeSelection(binding, oldState),
+-          hasUndoOps,
+-          hasRedoOps
+-        }
+-      } else {
+-        if (hasUndoOps !== val.hasUndoOps || hasRedoOps !== val.hasRedoOps) {
+-          return Object.assign({}, val, {
+-            hasUndoOps: undoManager.undoStack.length > 0,
+-            hasRedoOps: undoManager.redoStack.length > 0
+-          })
+-        } else { // nothing changed
+-          return val
+-        }
+-      }
++      return hasUndoOps === val.hasUndoOps && hasRedoOps === val.hasRedoOps
++        ? val
++        : { ...val, hasUndoOps, hasRedoOps }
+     }
+   },
+   view: view => {
+-    const ystate = ySyncPluginKey.getState(view.state);
+     const undoManager = yUndoPluginKey.getState(view.state).undoManager;
+-    undoManager.on('stack-item-added', ({ stackItem }) => {
+-      const binding = ystate.binding;
+-      if (binding) {
+-        stackItem.meta.set(binding, yUndoPluginKey.getState(view.state).prevSel);
+-      }
+-    });
+-    undoManager.on('stack-item-popped', ({ stackItem }) => {
+-      const binding = ystate.binding;
+-      if (binding) {
+-        binding.beforeTransactionSelection = stackItem.meta.get(binding) || binding.beforeTransactionSelection;
+-      }
+-    });
+     return {
+       destroy: () => {
+         undoManager.destroy();

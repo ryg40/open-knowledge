@@ -1,49 +1,62 @@
+import { createTargetNamespace } from '@inkeep/openknowledge-core/utils/target-namespace';
 import { describe, expect, test } from 'vitest';
 import { resolveLinkTargetIntent } from './link-target-intent';
 
 describe('resolveLinkTargetIntent', () => {
   test('navigates directly to an exact document target', () => {
-    expect(resolveLinkTargetIntent('reports', { pages: new Set(['reports']) })).toEqual({
+    expect(
+      resolveLinkTargetIntent('reports', {
+        pages: createTargetNamespace('document', ['reports.md']),
+      }),
+    ).toEqual({
       kind: 'navigate',
       displayState: 'resolved',
       resolvedTarget: {
         kind: 'doc',
-        target: 'reports',
-        docName: 'reports',
+        target: 'reports.md',
+        documentPath: 'reports.md',
       },
-      hashDocName: 'reports',
+      hashPath: 'reports.md',
       hash: null,
     });
   });
 
   test('keeps folder-like links navigable when a canonical index note exists', () => {
-    expect(resolveLinkTargetIntent('reports', { pages: new Set(['reports/index']) })).toEqual({
+    expect(
+      resolveLinkTargetIntent('reports', {
+        pages: createTargetNamespace('document', ['reports/index.md']),
+      }),
+    ).toEqual({
       kind: 'navigate',
       displayState: 'resolved',
       resolvedTarget: {
         kind: 'folder-index',
         target: 'reports',
         folderPath: 'reports',
-        docName: 'reports/index',
+        documentPath: 'reports/index.md',
         noteKind: 'canonical-index',
       },
-      hashDocName: 'reports',
+      hashPath: 'reports',
       hash: null,
     });
   });
 
   test('keeps legacy folder notes navigable through the folder hash target', () => {
-    expect(resolveLinkTargetIntent('reports', { pages: new Set(['reports/reports']) })).toEqual({
+    expect(
+      resolveLinkTargetIntent('reports', {
+        pages: createTargetNamespace('document', ['reports/reports.mdx']),
+      }),
+    ).toEqual({
       kind: 'navigate',
       displayState: 'resolved',
       resolvedTarget: {
         kind: 'folder-index',
         target: 'reports',
         folderPath: 'reports',
-        docName: 'reports/reports',
+        documentPath: 'reports/reports.mdx',
         noteKind: 'legacy-folder-note',
       },
-      hashDocName: 'reports',
+      hashPath: 'reports',
       hash: null,
     });
   });
@@ -62,8 +75,21 @@ describe('resolveLinkTargetIntent', () => {
         target: 'reports',
         folderPath: 'reports',
       },
-      hashDocName: 'reports',
+      hashPath: 'reports',
       hash: null,
+    });
+  });
+
+  test('a folder link spelled with a decomposed accent navigates to the folder exact address', () => {
+    const intent = resolveLinkTargetIntent('Café'.normalize('NFD'), {
+      pages: createTargetNamespace('document'),
+      folderPaths: createTargetNamespace('folder', ['Café']),
+    });
+    expect(intent).toMatchObject({
+      kind: 'navigate',
+      displayState: 'folder',
+      resolvedTarget: { kind: 'folder', folderPath: 'Café' },
+      hashPath: 'Café',
     });
   });
 
@@ -83,8 +109,8 @@ describe('resolveLinkTargetIntent', () => {
   test('supports wiki-link slug fallback without misclassifying true missing targets', () => {
     expect(
       resolveLinkTargetIntent('My Notes', {
-        pages: new Set(['my-notes']),
-        fallbackTargets: ['my-notes'],
+        pages: new Set(['my-notes.md']),
+        fallbackTargets: ['my-notes.md'],
         createDialogSeed: {
           initialDir: '',
           suggestedName: 'My Notes.md',
@@ -95,10 +121,10 @@ describe('resolveLinkTargetIntent', () => {
       displayState: 'resolved',
       resolvedTarget: {
         kind: 'doc',
-        target: 'my-notes',
-        docName: 'my-notes',
+        target: 'my-notes.md',
+        documentPath: 'my-notes.md',
       },
-      hashDocName: 'my-notes',
+      hashPath: 'my-notes.md',
       hash: null,
     });
   });
@@ -113,10 +139,10 @@ describe('resolveLinkTargetIntent', () => {
       displayState: 'resolved',
       resolvedTarget: {
         kind: 'doc',
-        docName: '__skill__/global/test/references/notes',
+        documentPath: '__skill__/global/test/references/notes',
         target: '__skill__/global/test/references/notes',
       },
-      hashDocName: '__skill__/global/test/references/notes',
+      hashPath: '__skill__/global/test/references/notes',
       hash: null,
     });
   });

@@ -1,4 +1,3 @@
-// biome-ignore-all lint/suspicious/noTemplateCurlyInString: GitHub expression fixtures must remain literal.
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -15,7 +14,6 @@ const RELEASE_SIGNING_SECRETS = [
   'APPLE_ID',
   'APPLE_TEAM_ID',
   'AZURE_CLIENT_ID',
-  'AZURE_CLIENT_SECRET',
   'AZURE_TENANT_ID',
   'CSC_KEY_PASSWORD',
   'CSC_LINK',
@@ -38,7 +36,7 @@ const OTHER_SECRETS = [
   'SLACK_WEBHOOK_URL',
 ];
 const SIGNING_ENVIRONMENT = 'release-signing';
-const OTHER_ENVIRONMENTS = [];
+const OTHER_ENVIRONMENTS = ['npm-publish'];
 const MAIN_ONLY = "${{ github.ref == 'refs/heads/main' && 'release-signing' || '' }}";
 const EXPECTED = {
   'desktop-build-win-linux.yml#build-windows': MAIN_ONLY,
@@ -163,6 +161,11 @@ describe('release-signing environment', () => {
       'jobs reading',
     ],
     ['an unclassified secret', withJob(step('${{ secrets.NEW_SIGNING_KEY }}')), 'classify it'],
+    [
+      'the retired Azure client secret',
+      withJob(step('${{ secrets.AZURE_CLIENT_SECRET }}')),
+      'reads secret AZURE_CLIENT_SECRET',
+    ],
     [
       'a retired import app ID',
       withJob(step('${{ secrets.OSS_SYNC_APP_ID }}')),

@@ -9,7 +9,6 @@ import {
   createAssetServeMiddleware,
   type SirvLikeMiddleware,
 } from './asset-serve-middleware.ts';
-import { buildIngressPolicy } from './ingress-policy.ts';
 
 function makeReq(url: string, host = 'localhost'): IncomingMessage {
   const readable = Readable.from(Buffer.alloc(0)) as unknown as IncomingMessage;
@@ -36,6 +35,7 @@ function makeRes(): { res: ServerResponse; captured: CapturedResponse } {
     body: '',
   };
   const res = {
+    req: { headers: {} },
     setHeader(name: string, value: string) {
       captured.headers[name] = value;
     },
@@ -77,7 +77,6 @@ const excludeAll: AssetServeFilter = { isPathIgnored: () => true };
 
 const INLINE = new Set(['png', 'jpg', 'pdf', 'mp4', 'm4v', 'svg']);
 const ASSETS = new Set([...INLINE, 'docx', 'csv', 'json', 'txt', 'zip', 'html', 'htm']);
-const BLOCKLIST = new Set(['exe', 'dmg', 'sh', 'html', 'htm']);
 
 const SERVABLE_FIXTURES = [
   'photo.png',
@@ -122,8 +121,6 @@ function buildMiddleware(
     contentSirv: sirv,
     inlineExtensions: INLINE,
     assetExtensions: ASSETS,
-    blocklistExtensions: BLOCKLIST,
-    ingressPolicy: buildIngressPolicy({}),
     resolveTrackedFile,
   });
 }
@@ -163,6 +160,64 @@ describe('createAssetServeMiddleware', () => {
       });
       expect(nextCalled).toBe(true);
     });
+
+    test('a trailing-slash app route falls through before the filter runs', () => {
+      const filter: AssetServeFilter = {
+        isPathIgnored: () => {
+          throw new Error('app route should not reach the content filter');
+        },
+      };
+      let nextCalled = false;
+      const middleware = buildMiddleware(sirvServes, filter);
+      const { res } = makeRes();
+      middleware(makeReq('/notes.v2/'), res, () => {
+        nextCalled = true;
+      });
+      expect(nextCalled).toBe(true);
+    });
+
+    test.each(['/release.dmg/', '/scripts/deploy.sh/', '/payload.dmg/'])(
+      'trailing-slash app route %s with a blocklisted suffix falls through before the filter runs',
+      (url) => {
+        const filter: AssetServeFilter = {
+          isPathIgnored: () => {
+            throw new Error('app route should not reach the content filter');
+          },
+        };
+        let nextCalled = false;
+        const middleware = buildMiddleware(sirvServes, filter);
+        const { res, captured } = makeRes();
+        middleware(makeReq(url), res, () => {
+          nextCalled = true;
+        });
+        expect(nextCalled).toBe(true);
+        expect(captured.status).toBe(0);
+        expect(captured.ended).toBe(false);
+      },
+    );
+
+    test.each(['//photo.png', '/./photo.png', '/photo.png/'])(
+      'invalid relative path %s returns 404 before the filter runs',
+      (url) => {
+        const filter: AssetServeFilter = {
+          isPathIgnored: () => {
+            throw new Error('filter should not receive an invalid path');
+          },
+          isSkillFolderFile: () => {
+            throw new Error('skill filter should not receive an invalid path');
+          },
+        };
+        let nextCalled = false;
+        const middleware = buildMiddleware(sirvServes, filter);
+        const { res, captured } = makeRes();
+        middleware(makeReq(url), res, () => {
+          nextCalled = true;
+        });
+        expect(nextCalled).toBe(false);
+        expect(captured.status).toBe(404);
+        expect(captured.ended).toBe(true);
+      },
+    );
   });
 
   describe('content-serve ingress gate (policy item 0)', () => {
@@ -176,7 +231,7 @@ describe('createAssetServeMiddleware', () => {
       const { res, captured } = makeRes();
       middleware(makeReq('/photo.png', 'evil.example'), res, () => {});
       expect(captured.status).toBe(403);
-      expect(JSON.parse(captured.body).type).toBe('urn:ok:error:host-not-allowed');
+      expect(JSON.parse(captured.body).type).toBe('urn:openknowledge:error:host-not-allowed');
       expect(sirvInvoked).toBe(false);
       expect(captured.headers['Content-Disposition']).toBeUndefined();
     });
@@ -186,7 +241,7 @@ describe('createAssetServeMiddleware', () => {
       const { res, captured } = makeRes();
       middleware(makeReq('/notes.md', 'evil.example'), res, () => {});
       expect(captured.status).toBe(403);
-      expect(JSON.parse(captured.body).type).toBe('urn:ok:error:host-not-allowed');
+      expect(JSON.parse(captured.body).type).toBe('urn:openknowledge:error:host-not-allowed');
     });
 
     test('a non-loopback TCP peer on a servable path is refused with loopback-required', () => {
@@ -203,7 +258,7 @@ describe('createAssetServeMiddleware', () => {
       };
       middleware(req, res, () => {});
       expect(captured.status).toBe(403);
-      expect(JSON.parse(captured.body).type).toBe('urn:ok:error:loopback-required');
+      expect(JSON.parse(captured.body).type).toBe('urn:openknowledge:error:loopback-required');
       expect(sirvInvoked).toBe(false);
     });
 

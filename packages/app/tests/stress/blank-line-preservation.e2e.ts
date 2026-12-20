@@ -13,8 +13,10 @@ const BELOW_PARAGRAPH = 'Below.';
 const SEED_SOURCE = `${ABOVE_PARAGRAPH}\n\n${BELOW_PARAGRAPH}\n`;
 const ABSENT_PARAGRAPH = 'Nowhere in this document.';
 
-const sourceToggle = (page: Page) => page.getByRole('radio', { name: 'Markdown source' });
-const visualToggle = (page: Page) => page.getByRole('radio', { name: 'Visual editor' });
+const sourceToggle = (page: Page) =>
+  page.getByRole('button', { name: 'Markdown editor', pressed: false });
+const visualToggle = (page: Page) =>
+  page.getByRole('button', { name: 'Markdown editor', pressed: true });
 
 function readSource(page: Page): Promise<string> {
   return page.evaluate(() => window.__activeProvider?.document.getText('source').toString() ?? '');
@@ -39,13 +41,13 @@ function readPmSelection(page: Page): Promise<{ from: number; to: number }> {
 }
 
 test.describe('blank lines typed in the visual editor', () => {
-  let docName: string;
+  let documentPath: string;
 
   test.beforeEach(async ({ page, api }) => {
-    docName = `test-blank-lines-${randomUUID().slice(0, 8)}`;
-    await api.createPage(`${docName}.md`);
-    await api.replaceDoc(docName, SEED_SOURCE);
-    await page.goto(`/#/${docName}`);
+    documentPath = `test-blank-lines-${randomUUID().slice(0, 8)}`;
+    await api.createPage(`${documentPath}.md`);
+    await api.replaceDoc(documentPath, SEED_SOURCE);
+    await page.goto(`/#/${documentPath}.md`);
     await waitForProvider(page);
     await page.waitForSelector('.ProseMirror:not(.composer-prosemirror)');
     await page.waitForFunction(

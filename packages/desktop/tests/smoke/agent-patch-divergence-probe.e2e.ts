@@ -1,12 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import { realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
-import { type ElectronApplication, _electron as electron } from '@playwright/test';
-import { configureDesktopGitRepositories } from '../support/git-fixture.test-helper.ts';
+import { storedDocumentPath } from '@inkeep/openknowledge-core/document-path';
+import type { ElectronApplication } from '@playwright/test';
+import {
+  documentIdAt,
+  patchDocumentAsAgent,
+  writeDocumentAsAgent,
+} from './_helpers/agent-document-edits';
+import { openFolderInWindow } from './_helpers/brain-window';
 import { desktopLaunchOptions, resolveDesktopTarget } from './_helpers/launch-desktop';
+import { launchDesktopInHome } from './_helpers/launch-in-home';
+import { waitForWindowByMode } from './_helpers/launch-readiness';
+import { pickedFoldersEnv } from './_helpers/local-brains';
+import { sumOfDeclaredBoundsMs } from './_helpers/parse-timeouts';
 import { PLATFORM_SKIP_REASON, PLATFORM_SUPPORTED, SMOKE_ENABLED } from './_helpers/platform-gate';
 import { waitForEditorSelection } from './_helpers/settings-surface';
 import { expect, type SmokeFixtures, test } from './_helpers/smoke-test';
@@ -37,28 +47,17 @@ const SEED_MARKDOWN = `# Probe\n\n${FIRST_PARAGRAPH}\n\n${SECOND_PARAGRAPH}\n`;
 const SELECTION_SETTLE_MS = 3_000;
 const BOLD_RUN_OVER_REPLACED_FIND = `**${FIRST_PARAGRAPH.replace(AGENT_FIND, AGENT_REPLACE)}${HUMAN_SENTINEL.repeat(HUMAN_TYPED_COUNT)}**`;
 
-interface ApiPort {
-  port: number;
-}
-
-async function detectApiPort(page: import('@playwright/test').Page): Promise<ApiPort> {
-  const apiOrigin = await page.evaluate(() => window.okDesktop?.config?.apiOrigin);
-  if (!apiOrigin) {
-    throw new Error(`window.okDesktop.config.apiOrigin was empty (got: ${apiOrigin})`);
-  }
-  return { port: Number(new URL(apiOrigin).port) };
-}
-
 interface YDocRead {
   content: string;
   readFailure: string | null;
 }
 
-async function fetchYDocContent(port: number, docName: string): Promise<YDocRead> {
+async function fetchYDocContent(origin: string, documentPath: string): Promise<YDocRead> {
   let res: Response;
   try {
     res = await fetch(
-      `http://localhost:${port}/api/document?docName=${encodeURIComponent(docName)}`,
+      `${origin}/v1/brains/local/documents/content?path=${encodeURIComponent(`${documentPath}.md`)}`,
+      { headers: { 'openknowledge-connection-type': 'cli' } },
     );
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
@@ -116,51 +115,30 @@ interface RaceResult {
   raceFired: boolean;
 }
 
-async function resolveLeftoverConflict(port: number, docName: string): Promise<void> {
-  const file = docName.endsWith('.md') ? docName : `${docName}.md`;
-  const listRes = await fetch(`http://localhost:${port}/api/sync/conflicts`).catch(() => null);
-  if (!listRes?.ok) return;
-  const list = (await listRes.json().catch(() => ({ conflicts: [] }))) as {
-    conflicts?: Array<{ file: string }>;
-  };
-  if (!list.conflicts?.some((entry) => entry.file === file)) return;
-  const res = await fetch(`http://localhost:${port}/api/sync/resolve-conflict`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ file, strategy: 'mine' }),
-  }).catch(() => null);
-  if (!res) return;
-  if (res.ok || res.status === 404 || res.status === 503) return;
-}
-
 function seedRetryDelayMs(body: string): number {
   try {
-    const parsed = JSON.parse(body) as { retryAfterSeconds?: unknown };
-    const seconds = Number(parsed.retryAfterSeconds);
+    const parsed = JSON.parse(body) as { data?: { retryAfterSeconds?: unknown } };
+    const seconds = Number(parsed.data?.retryAfterSeconds);
     if (Number.isFinite(seconds) && seconds > 0) return Math.min(seconds, 10) * 1000;
   } catch {}
   return 3_000;
 }
 
-async function seedProbeDocument(port: number, docName: string, markdown: string): Promise<void> {
-  await resolveLeftoverConflict(port, docName);
+async function seedProbeDocument(
+  origin: string,
+  documentPath: string,
+  markdown: string,
+): Promise<void> {
   const attempts = 5;
   for (let attempt = 0; attempt < attempts; attempt++) {
-    const seedRes = await fetch(`http://localhost:${port}/api/agent-write-md`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        docName,
-        markdown,
-        position: 'replace',
-        agentId: 'probe-seed',
-        agentName: 'probe-seed',
-      }),
-    });
+    const seedRes = await writeDocumentAsAgent(
+      origin,
+      { path: `${documentPath}.md`, content: markdown, mode: 'replace' },
+      { agentId: 'probe-seed', agentName: 'probe-seed' },
+    );
     if (seedRes.ok) return;
     const body = await seedRes.text();
     if (seedRes.status === 409 && attempt < attempts - 1) {
-      await resolveLeftoverConflict(port, docName);
       await wait(seedRetryDelayMs(body));
       continue;
     }
@@ -182,18 +160,19 @@ async function selectWholeParagraph(
 
 async function executeRace(opts: {
   page: import('@playwright/test').Page;
-  port: number;
-  docName: string;
+  origin: string;
+  documentPath: string;
   variant: Variant;
   trial: number;
   randomizedStaggerMs?: number;
 }): Promise<RaceResult> {
-  const { page, port, docName, variant, trial, randomizedStaggerMs } = opts;
+  const { page, origin, documentPath, variant, trial, randomizedStaggerMs } = opts;
 
   const seedContent = SEED_MARKDOWN;
   expect(seedContent).not.toContain(HUMAN_SENTINEL);
   expect(AGENT_REPLACE).not.toContain(HUMAN_SENTINEL);
-  await seedProbeDocument(port, docName, seedContent);
+  await seedProbeDocument(origin, documentPath, seedContent);
+  const documentId = await documentIdAt(origin, `${documentPath}.md`);
 
   const editor = page.locator('.ProseMirror[contenteditable="true"]:not(.composer-prosemirror)');
   await editor.waitFor({ state: 'visible', timeout: 10_000 });
@@ -224,17 +203,14 @@ async function executeRace(opts: {
   const typingDelay = variant === 'burst' ? 0 : 5;
 
   const agentPatchPromise = (): Promise<Response> =>
-    fetch(`http://localhost:${port}/api/agent-patch`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        docName,
-        find: AGENT_FIND,
-        replace: AGENT_REPLACE,
+    patchDocumentAsAgent(
+      origin,
+      { documentId, find: AGENT_FIND, replace: AGENT_REPLACE },
+      {
         agentId: trial < 5 ? `probe-${variant}-${trial}` : `probe-${variant}-pool-${trial % 5}`,
         agentName: 'probe',
-      }),
-    });
+      },
+    );
   let httpStatus: number;
   let responseBody: string;
   if (randomizedStaggerMs !== undefined && randomizedStaggerMs > 0) {
@@ -267,7 +243,7 @@ async function executeRace(opts: {
   let humanXCount = 0;
   const deadline = Date.now() + YDOC_SETTLE_BUDGET_MS;
   while (Date.now() < deadline) {
-    const read = await fetchYDocContent(port, docName);
+    const read = await fetchYDocContent(origin, documentPath);
     if (read.readFailure !== null) {
       readFailures.push(read.readFailure);
       lastReadSucceeded = false;
@@ -305,8 +281,8 @@ async function setupElectron(
 ): Promise<{
   app: ElectronApplication;
   page: import('@playwright/test').Page;
-  port: number;
-  docName: string;
+  origin: string;
+  documentPath: string;
   contentDir: string;
   userDataDir: string;
 }> {
@@ -322,67 +298,51 @@ async function setupElectron(
     realpathAsync: await realpath(contentDir),
   });
   const userDataDir = mkdtempSync(join(tmpdir(), `ok-pw-userdata-${variantTag}-`));
-  const docName = `probe-${variantTag}-${randomUUID().slice(0, 8)}`;
+  const tmpHome = mkdtempSync(join(tmpdir(), `ok-agent-patch-home-${variantTag}-`));
+  const documentPath = `probe-${variantTag}-${randomUUID().slice(0, 8)}`;
+  const docPath = storedDocumentPath(`${documentPath}.md`);
   const initialContent = SEED_MARKDOWN;
 
-  mkdirSync(join(contentDir, '.ok'), { recursive: true });
-  writeFileSync(join(contentDir, '.ok', 'config.yml'), 'content:\n  dir: .\n');
-  writeFileSync(join(contentDir, `${docName}.md`), initialContent);
+  writeFileSync(join(contentDir, docPath), initialContent);
 
-  const deepLink = `openknowledge://open?project=${encodeURIComponent(contentDir)}&doc=${encodeURIComponent(docName)}`;
-
-  const app = await electron.launch(
+  const app = await launchDesktopInHome(
+    tmpHome,
     desktopLaunchOptions({
       target: TARGET,
-      args: [`--user-data-dir=${userDataDir}`, deepLink],
-      env: { ...process.env, NODE_ENV: 'production' },
+      args: [`--user-data-dir=${userDataDir}`],
+      env: { NODE_ENV: 'production', ...pickedFoldersEnv(contentDir) },
       timeout: 30_000,
     }),
   );
-  captureStderrFor(app, { cleanupDirs: [contentDir, userDataDir] });
+  captureStderrFor(app, { home: tmpHome, cleanupDirs: [contentDir, userDataDir, tmpHome] });
 
-  const expectedHashSuffix = `#/${docName}`;
-  let page: import('@playwright/test').Page | undefined;
-  await expect(async () => {
-    for (const w of app.windows()) {
-      const hash = await w.evaluate(() => window.location.hash).catch(() => '');
-      if (hash.endsWith(expectedHashSuffix)) {
-        page = w;
-        return;
-      }
-    }
-    throw new Error('editor window not yet open');
-  }).toPass({ timeout: 30_000 });
-  if (!page) throw new Error('editor page not found');
-  await page.waitForLoadState('domcontentloaded');
+  const page = await waitForWindowByMode(app, 'main');
+  const { origin } = await openFolderInWindow(page, contentDir, docPath);
   await expect(
     page.locator('.ProseMirror[contenteditable="true"]:not(.composer-prosemirror)'),
   ).toContainText(AGENT_FIND, { timeout: 30_000 });
-  await configureDesktopGitRepositories(page, contentDir);
 
-  const { port } = await detectApiPort(page);
-
-  const before = await fetchYDocContent(port, docName);
+  const before = await fetchYDocContent(origin, documentPath);
   console.log(
     `[PROBE ${variantTag}] BEFORE — server Y.Doc len=${before.content.length}, includes ${AGENT_FIND}=${before.content.includes(AGENT_FIND)}, readFailure=${before.readFailure ?? 'none'}`,
   );
   expect(before.readFailure).toBeNull();
   expect(before.content).toContain(AGENT_FIND);
 
-  return { app, page, port, docName, contentDir, userDataDir };
+  return { app, page, origin, documentPath, contentDir, userDataDir };
 }
 
 test.describe('PRD-6666 — agent-patch divergence (production-built Electron)', () => {
   test('Variant A — human types in SAME paragraph as agent find target', async ({
     captureStderrFor,
   }) => {
-    test.setTimeout(120_000);
-    const { page, port, docName } = await setupElectron('A', captureStderrFor);
+    test.setTimeout(sumOfDeclaredBoundsMs(test.info()));
+    const { page, origin, documentPath } = await setupElectron('A', captureStderrFor);
 
     const result = await executeRace({
       page,
-      port,
-      docName,
+      origin,
+      documentPath,
       variant: 'same-para',
       trial: 0,
     });
@@ -411,13 +371,13 @@ test.describe('PRD-6666 — agent-patch divergence (production-built Electron)',
   test('Variant B — human types in DIFFERENT paragraph (negative control)', async ({
     captureStderrFor,
   }) => {
-    test.setTimeout(120_000);
-    const { page, port, docName } = await setupElectron('B', captureStderrFor);
+    test.setTimeout(sumOfDeclaredBoundsMs(test.info()));
+    const { page, origin, documentPath } = await setupElectron('B', captureStderrFor);
 
     const result = await executeRace({
       page,
-      port,
-      docName,
+      origin,
+      documentPath,
       variant: 'diff-para',
       trial: 0,
     });
@@ -446,13 +406,13 @@ test.describe('PRD-6666 — agent-patch divergence (production-built Electron)',
   test('Variant C — human applies BOLD mark overlapping agent find region', async ({
     captureStderrFor,
   }) => {
-    test.setTimeout(120_000);
-    const { page, port, docName } = await setupElectron('C', captureStderrFor);
+    test.setTimeout(sumOfDeclaredBoundsMs(test.info()));
+    const { page, origin, documentPath } = await setupElectron('C', captureStderrFor);
 
     const result = await executeRace({
       page,
-      port,
-      docName,
+      origin,
+      documentPath,
       variant: 'mark-overlap',
       trial: 0,
     });
@@ -483,13 +443,13 @@ test.describe('PRD-6666 — agent-patch divergence (production-built Electron)',
   test('Variant D — BURST typing (no keystroke delay) races agent-patch', async ({
     captureStderrFor,
   }) => {
-    test.setTimeout(120_000);
-    const { page, port, docName } = await setupElectron('D', captureStderrFor);
+    test.setTimeout(sumOfDeclaredBoundsMs(test.info()));
+    const { page, origin, documentPath } = await setupElectron('D', captureStderrFor);
 
     const result = await executeRace({
       page,
-      port,
-      docName,
+      origin,
+      documentPath,
       variant: 'burst',
       trial: 0,
     });
@@ -519,7 +479,7 @@ test.describe('PRD-6666 — agent-patch divergence (production-built Electron)',
     captureStderrFor,
   }) => {
     test.setTimeout(15 * 60_000);
-    const { page, port, docName } = await setupElectron('E', captureStderrFor);
+    const { page, origin, documentPath } = await setupElectron('E', captureStderrFor);
 
     const TRIALS = process.env.CI ? 25 : 100;
     const outcomes: ProbeOutcome = {
@@ -534,8 +494,8 @@ test.describe('PRD-6666 — agent-patch divergence (production-built Electron)',
       const stagger = Math.floor(Math.random() * 10);
       const result = await executeRace({
         page,
-        port,
-        docName,
+        origin,
+        documentPath,
         variant: 'same-para',
         trial,
         randomizedStaggerMs: stagger,

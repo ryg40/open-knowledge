@@ -12,17 +12,17 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { okUserHomeDir } from '@inkeep/open-knowledge-core/server';
-import { afterEach, describe, expect, test, vi } from 'vitest';
+import { brainLockDir } from '@inkeep/openknowledge-core/brain-discovery';
+import { MAX_BUNDLED_LEDGER_REPORTS } from '@inkeep/openknowledge-core/logger-types';
+import { openKnowledgeUserHomeDir } from '@inkeep/openknowledge-core/server';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
-  type BundleLogger,
   collectBugReportLedgerFiles,
   collectShipItLogFiles,
   collectStandardBundle,
-  collectUserLogFiles,
+  collectUserLogs,
   DESKTOP_BUNDLE_ID,
   defaultBugReportZipPath,
-  MAX_BUNDLED_LEDGER_REPORTS,
   okBugReportsDir,
 } from './bug-report-bundle.ts';
 
@@ -61,48 +61,59 @@ function readZipEntry(zipPath: string, entry: string): string {
   return readFileSync(join(extractDir, entry), 'utf8');
 }
 
-function makeProjectDir(slug = 'bundle-proj'): string {
-  const projectDir = makeTmpDir();
-  writeAt(projectDir, '.ok/config.yml', `name: ${slug}\n`);
-  return projectDir;
+function makeBrainDir(): string {
+  return makeTmpDir();
 }
 
-function expectedProjectLogsDir(projectDir: string): string {
-  const key = createHash('sha256').update(realpathSync.native(projectDir)).digest('hex');
-  return join(okUserHomeDir(), 'logs', 'projects', key);
+function expectedBrainLogsDir(brainDir: string): string {
+  const key = createHash('sha256').update(realpathSync.native(brainDir)).digest('hex');
+  return join(openKnowledgeUserHomeDir(), 'logs', 'brains', key);
 }
 
 const relocatedDiagnostics = [
   [
     'server-current.jsonl',
-    '.ok/local/logs/server-current.jsonl',
+    '.openknowledge/local/logs/server-current.jsonl',
     'local-logs/server-current.jsonl',
   ],
-  ['server-prev.jsonl', '.ok/local/logs/server-prev.jsonl', 'local-logs/server-prev.jsonl'],
-  ['last-spawn-error.log', '.ok/local/last-spawn-error.log', 'lockdir/last-spawn-error.log'],
+  [
+    'server-prev.jsonl',
+    '.openknowledge/local/logs/server-prev.jsonl',
+    'local-logs/server-prev.jsonl',
+  ],
+  [
+    'last-spawn-error.log',
+    '.openknowledge/local/last-spawn-error.log',
+    'lockdir/last-spawn-error.log',
+  ],
 ] as const;
 
-describe('collectStandardBundle — relocated project diagnostics', () => {
+describe('collectStandardBundle — relocated brain diagnostics', () => {
   test.each(['current', 'legacy', 'both'] as const)(
-    'collects %s evidence without duplicate entries, spans, or foreign project data',
+    'collects %s evidence without duplicate entries, spans, or foreign brain data',
     async (source) => {
       const home = makeTmpDir();
       vi.stubEnv('HOME', home);
       vi.stubEnv('USERPROFILE', home);
-      const projectDir = makeProjectDir();
-      const currentDir = expectedProjectLogsDir(projectDir);
-      const foreignDir = expectedProjectLogsDir(makeProjectDir('another-project'));
+      const brainDir = makeBrainDir();
+      const currentDir = expectedBrainLogsDir(brainDir);
+      const foreignDir = expectedBrainLogsDir(makeBrainDir());
       for (const [filename, legacyPath] of relocatedDiagnostics) {
         if (source !== 'legacy') writeAt(currentDir, filename, `current:${filename}\n`);
-        if (source !== 'current') writeAt(projectDir, legacyPath, `legacy:${filename}\n`);
+        if (source !== 'current') writeAt(brainDir, legacyPath, `legacy:${filename}\n`);
         writeAt(foreignDir, filename, 'foreign-project-decoy\n');
       }
       writeAt(foreignDir, 'spans-current.jsonl', 'foreign-span-decoy\n');
       if (source !== 'legacy') writeAt(currentDir, 'spans-current.jsonl', 'excluded-span-decoy\n');
-      writeAt(projectDir, '.ok/local/telemetry/spans-current.jsonl', 'excluded-span-decoy\n');
+      writeAt(
+        brainDir,
+        '.openknowledge/local/telemetry/spans-current.jsonl',
+        'excluded-span-decoy\n',
+      );
       const outputPath = join(makeTmpDir(), 'report.zip');
       const { zipPath, summary } = await collectStandardBundle({
-        projectDir,
+        brainDir,
+        brainKey: TEST_BRAIN_KEY,
         redact: false,
         outputPath,
       });
@@ -125,26 +136,61 @@ describe('collectStandardBundle — relocated project diagnostics', () => {
     },
   );
 
-  test('redacts current and retained legacy incidents through the same privacy boundary', async () => {
+  test.each(['earlier', 'current and earlier'] as const)(
+    'collects %s evidence when an earlier release wrote it under logs/projects',
+    async (source) => {
+      const home = makeTmpDir();
+      vi.stubEnv('HOME', home);
+      vi.stubEnv('USERPROFILE', home);
+      const brainDir = makeBrainDir();
+      const currentDir = expectedBrainLogsDir(brainDir);
+      const earlierDir = join(dirname(dirname(currentDir)), 'projects', basename(currentDir));
+      for (const [filename] of relocatedDiagnostics) {
+        writeAt(earlierDir, filename, `earlier:${filename}\n`);
+        if (source !== 'earlier') writeAt(currentDir, filename, `current:${filename}\n`);
+      }
+      const outputPath = join(makeTmpDir(), 'report.zip');
+      const { zipPath } = await collectStandardBundle({
+        brainDir,
+        brainKey: TEST_BRAIN_KEY,
+        redact: false,
+        outputPath,
+      });
+      const entries = listZipEntries(zipPath);
+      expect(new Set(entries).size).toBe(entries.length);
+      for (const [filename, , entry] of relocatedDiagnostics) {
+        const origin = source === 'earlier' ? 'earlier' : 'current';
+        expect(readZipEntry(zipPath, entry)).toBe(`${origin}:${filename}\n`);
+        expect(entries.includes(`earlier/${entry}`)).toBe(source !== 'earlier');
+        if (source !== 'earlier')
+          expect(readZipEntry(zipPath, `earlier/${entry}`)).toBe(`earlier:${filename}\n`);
+      }
+    },
+  );
+
+  test('redacts current, earlier and retained legacy incidents through the same privacy boundary', async () => {
     const home = makeTmpDir();
     vi.stubEnv('HOME', home);
     vi.stubEnv('USERPROFILE', home);
-    const projectDir = makeProjectDir();
-    const currentDir = expectedProjectLogsDir(projectDir);
+    const brainDir = makeBrainDir();
+    const currentDir = expectedBrainLogsDir(brainDir);
+    const earlierDir = join(dirname(dirname(currentDir)), 'projects', basename(currentDir));
     const secret = `ghp_${'a'.repeat(40)}`;
-    const body = `${JSON.stringify({ docName: 'private-note', token: secret })}\n`;
+    const body = `${JSON.stringify({ documentPath: 'private-note', token: secret })}\n`;
     for (const [filename, legacyPath] of relocatedDiagnostics) {
       writeAt(currentDir, filename, body);
-      writeAt(projectDir, legacyPath, body);
+      writeAt(earlierDir, filename, body);
+      writeAt(brainDir, legacyPath, body);
     }
     const outputPath = join(makeTmpDir(), 'report.zip');
     const { zipPath, summary } = await collectStandardBundle({
-      projectDir,
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
     });
     for (const [, , entry] of relocatedDiagnostics) {
-      for (const path of [entry, `legacy/${entry}`]) {
+      for (const path of [entry, `earlier/${entry}`, `legacy/${entry}`]) {
         const staged = readZipEntry(zipPath, path);
         expect(staged).not.toContain('private-note');
         expect(staged).toContain('doc#');
@@ -158,7 +204,7 @@ describe('collectStandardBundle — relocated project diagnostics', () => {
 
 describe('collectStandardBundle — diagnostic-report staging count', () => {
   test('counts what reached the zip, not what the sweep selected', async () => {
-    const projectDir = makeProjectDir();
+    const brainDir = makeBrainDir();
     const reportsDir = makeTmpDir();
     const present = join(reportsDir, 'OpenKnowledge-present.ips');
     writeFileSync(
@@ -168,7 +214,8 @@ describe('collectStandardBundle — diagnostic-report staging count', () => {
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath } = await collectStandardBundle({
-      projectDir,
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
       diagnosticReports: {
@@ -188,28 +235,35 @@ describe('collectStandardBundle — diagnostic-report staging count', () => {
   });
 });
 
-describe('collectStandardBundle — project bundle', () => {
+describe('collectStandardBundle — brain bundle', () => {
+  beforeEach(() => {
+    const home = makeTmpDir();
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+  });
+
   test('packages lock/spawn-error, local sink logs, and sysinfo into the zip', async () => {
-    const projectDir = makeProjectDir();
-    writeAt(projectDir, '.ok/local/server.lock', '{"pid":1234}\n');
-    writeAt(projectDir, '.ok/local/last-spawn-error.log', 'spawn failed\n');
+    const brainDir = makeBrainDir();
+    writeAt(brainLockDir(brainDir), 'server.lock', '{"pid":1234}\n');
+    writeAt(brainDir, '.openknowledge/local/last-spawn-error.log', 'spawn failed\n');
     writeAt(
-      projectDir,
-      '.ok/local/acp-launch-failures.log',
+      brainLockDir(brainDir),
+      'acp-launch-failures.log',
       '=== acp launch failure 2026-09-23T12:00:00.000Z thread=t agent=codex-acp source=registry reason=connect ===\n',
     );
-    writeAt(projectDir, '.ok/local/logs/server-current.jsonl', '{"level":30}\n');
+    writeAt(brainDir, '.openknowledge/local/logs/server-current.jsonl', '{"level":30}\n');
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath, summary } = await collectStandardBundle({
-      projectDir,
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
     });
 
     expect(zipPath).toBe(outputPath);
     expect(existsSync(zipPath)).toBe(true);
-    expect(summary.projectSlug).toBe('bundle-proj');
+    expect(summary.projectSlug).toBe(TEST_BRAIN_KEY);
 
     const entries = listZipEntries(zipPath);
     expect(entries).toContain('lockdir/server.lock');
@@ -226,13 +280,14 @@ describe('collectStandardBundle — project bundle', () => {
   });
 
   test('last-server-crash.json is packaged from the lock dir when the server recorded a crash', async () => {
-    const projectDir = makeProjectDir();
+    const brainDir = makeBrainDir();
     const body = '{"origin":"uncaughtException","error":{"name":"Error","message":"boom"}}\n';
-    writeAt(projectDir, '.ok/local/last-server-crash.json', body);
+    writeAt(brainLockDir(brainDir), 'last-server-crash.json', body);
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath } = await collectStandardBundle({
-      projectDir,
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
     });
@@ -243,12 +298,13 @@ describe('collectStandardBundle — project bundle', () => {
   });
 
   test('MANIFEST.json mirrors the returned summary', async () => {
-    const projectDir = makeProjectDir();
-    writeAt(projectDir, '.ok/local/server.lock', '{"pid":1}\n');
+    const brainDir = makeBrainDir();
+    writeAt(brainLockDir(brainDir), 'server.lock', '{"pid":1}\n');
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath, summary } = await collectStandardBundle({
-      projectDir,
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
     });
@@ -261,28 +317,19 @@ describe('collectStandardBundle — project bundle', () => {
     expect(summary.files).toContain('lockdir/server.lock');
     expect(summary.files).toContain('sysinfo.json');
   });
-
-  test('falls back to a hashed slug when .ok exists without a config name', async () => {
-    const projectDir = makeTmpDir();
-    writeAt(projectDir, '.ok/local/server.lock', '{}\n');
-    const outputPath = join(makeTmpDir(), 'report.zip');
-
-    const { summary } = await collectStandardBundle({ projectDir, redact: true, outputPath });
-
-    expect(summary.projectSlug).toMatch(/^[0-9a-f]{12}$/);
-  });
 });
 
 describe('collectStandardBundle — redaction', () => {
   const secret = `ghp_${'a'.repeat(40)}`;
 
   test('scrubs a seeded secret and records the audit', async () => {
-    const projectDir = makeProjectDir();
-    writeAt(projectDir, '.ok/local/last-spawn-error.log', `token ${secret} leaked\n`);
+    const brainDir = makeBrainDir();
+    writeAt(brainDir, '.openknowledge/local/last-spawn-error.log', `token ${secret} leaked\n`);
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath, summary } = await collectStandardBundle({
-      projectDir,
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
     });
@@ -300,12 +347,13 @@ describe('collectStandardBundle — redaction', () => {
   });
 
   test('redact: false leaves content unmodified and the audit empty', async () => {
-    const projectDir = makeProjectDir();
-    writeAt(projectDir, '.ok/local/last-spawn-error.log', `token ${secret} leaked\n`);
+    const brainDir = makeBrainDir();
+    writeAt(brainDir, '.openknowledge/local/last-spawn-error.log', `token ${secret} leaked\n`);
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath, summary } = await collectStandardBundle({
-      projectDir,
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
       redact: false,
       outputPath,
     });
@@ -321,10 +369,10 @@ describe('collectStandardBundle — redaction', () => {
   });
 });
 
-const CLI_LOG_MATCHING_SLUG =
-  '{"level":30,"time":"2026-08-05T10:00:00.000Z","pid":51000,"runtime":"cli","project":"bundle-proj","name":"cli","command":"start"}\n';
-const CLI_LOG_OTHER_PROJECT =
-  '{"level":30,"time":"2026-08-04T10:00:00.000Z","pid":50000,"runtime":"cli","project":"someone-else","name":"cli","command":"start"}\n';
+const TEST_BRAIN_KEY = 'local/brn_00000000-0000-4000-8000-000000000001';
+const CLI_LOG_MATCHING_BRAIN = `{"level":30,"time":"2026-08-05T10:00:00.000Z","pid":51000,"runtime":"cli","brain":"${TEST_BRAIN_KEY}","name":"cli","command":"start"}\n`;
+const CLI_LOG_OTHER_BRAIN =
+  '{"level":30,"time":"2026-08-04T10:00:00.000Z","pid":50000,"runtime":"cli","brain":"local/brn_00000000-0000-4000-8000-000000000002","name":"cli","command":"start"}\n';
 const DESKTOP_LOG_LINE =
   '{"level":30,"time":"2026-08-05T10:00:00.000Z","pid":46323,"runtime":"desktop","name":"desktop","subsystem":"boot","event":"desktop.boot","version":"0.48.7"}\n';
 const MCP_MIRROR_LINE = '2026-08-05T10:00:00.000Z [mcp] stdio server ready\n';
@@ -346,15 +394,19 @@ describe('collectStandardBundle — user-level logs', () => {
     expect(entries).not.toContain('logs/notes.txt');
   });
 
-  test('narrows user logs to those mentioning the project slug when any match', async () => {
+  test('narrows user logs to those mentioning the requested brain when any match', async () => {
     const userLogsDir = makeTmpDir();
-    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), '{"project":"bundle-proj"}\n');
-    writeFileSync(join(userLogsDir, 'cli.2026-08-04.log'), '{"project":"someone-else"}\n');
-    const projectDir = makeProjectDir('bundle-proj');
+    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), `{"brain":"${TEST_BRAIN_KEY}"}\n`);
+    writeFileSync(
+      join(userLogsDir, 'cli.2026-08-04.log'),
+      '{"brain":"local/brn_00000000-0000-4000-8000-000000000002"}\n',
+    );
+    const brainDir = makeBrainDir();
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath } = await collectStandardBundle({
-      projectDir,
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
       userLogsDir,
@@ -365,15 +417,41 @@ describe('collectStandardBundle — user-level logs', () => {
     expect(entries).not.toContain('logs/cli.2026-08-04.log');
   });
 
-  test('keeps every user log when none mention the project slug', async () => {
+  test('keeps matching brain logs and excludes other brains', async () => {
     const userLogsDir = makeTmpDir();
-    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), 'no slug here\n');
-    writeFileSync(join(userLogsDir, 'cli.2026-08-04.log'), 'none here either\n');
-    const projectDir = makeProjectDir('bundle-proj');
+    writeFileSync(join(userLogsDir, 'cli.2026-08-06.log'), `{"brain":"${TEST_BRAIN_KEY}"}\n`);
+    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), `{"brain":"${TEST_BRAIN_KEY}"}\n`);
+    writeFileSync(
+      join(userLogsDir, 'cli.2026-08-04.log'),
+      '{"brain":"local/brn_00000000-0000-4000-8000-000000000002"}\n',
+    );
+    const brainDir = makeBrainDir();
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath } = await collectStandardBundle({
-      projectDir,
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
+      redact: true,
+      outputPath,
+      userLogsDir,
+    });
+
+    const entries = listZipEntries(zipPath);
+    expect(entries).toContain('logs/cli.2026-08-06.log');
+    expect(entries).toContain('logs/cli.2026-08-05.log');
+    expect(entries).not.toContain('logs/cli.2026-08-04.log');
+  });
+
+  test('keeps every user log when none mention the requested brain', async () => {
+    const userLogsDir = makeTmpDir();
+    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), 'no brain here\n');
+    writeFileSync(join(userLogsDir, 'cli.2026-08-04.log'), 'none here either\n');
+    const brainDir = makeBrainDir();
+    const outputPath = join(makeTmpDir(), 'report.zip');
+
+    const { zipPath } = await collectStandardBundle({
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
       userLogsDir,
@@ -384,16 +462,17 @@ describe('collectStandardBundle — user-level logs', () => {
     expect(entries).toContain('logs/cli.2026-08-04.log');
   });
 
-  test('keeps log families that cannot carry a project slug when another log matches', async () => {
+  test('keeps log families that cannot carry a brain key when another log matches', async () => {
     const userLogsDir = makeTmpDir();
-    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_SLUG);
+    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_BRAIN);
     writeFileSync(join(userLogsDir, 'desktop.2026-08-05.log'), DESKTOP_LOG_LINE);
     writeFileSync(join(userLogsDir, 'mcp.2026-08-05.log'), MCP_MIRROR_LINE);
-    const projectDir = makeProjectDir('bundle-proj');
+    const brainDir = makeBrainDir();
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath, summary } = await collectStandardBundle({
-      projectDir,
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
       userLogsDir,
@@ -410,17 +489,18 @@ describe('collectStandardBundle — user-level logs', () => {
     expect(manifest.files).toContain('logs/mcp.2026-08-05.log');
   });
 
-  test('still excludes a project-taggable log belonging to another project', async () => {
+  test('still excludes a brain-taggable log belonging to another brain', async () => {
     const userLogsDir = makeTmpDir();
-    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_SLUG);
-    writeFileSync(join(userLogsDir, 'cli.2026-08-04.log'), CLI_LOG_OTHER_PROJECT);
+    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_BRAIN);
+    writeFileSync(join(userLogsDir, 'cli.2026-08-04.log'), CLI_LOG_OTHER_BRAIN);
     writeFileSync(join(userLogsDir, 'desktop.2026-08-05.log'), DESKTOP_LOG_LINE);
     writeFileSync(join(userLogsDir, 'mcp.2026-08-05.log'), MCP_MIRROR_LINE);
-    const projectDir = makeProjectDir('bundle-proj');
+    const brainDir = makeBrainDir();
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath } = await collectStandardBundle({
-      projectDir,
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
       userLogsDir,
@@ -433,18 +513,19 @@ describe('collectStandardBundle — user-level logs', () => {
     expect(entries).not.toContain('logs/cli.2026-08-04.log');
   });
 
-  test('keeps a desktop log whose captured console mentions another project', async () => {
+  test('keeps a desktop log whose captured console mentions another brain', async () => {
     const userLogsDir = makeTmpDir();
-    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_SLUG);
+    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_BRAIN);
     writeFileSync(
       join(userLogsDir, 'desktop.2026-08-05.log'),
       DESKTOP_LOG_WITH_FOREIGN_SLUG_IN_CONSOLE,
     );
-    const projectDir = makeProjectDir('bundle-proj');
+    const brainDir = makeBrainDir();
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath } = await collectStandardBundle({
-      projectDir,
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
       userLogsDir,
@@ -457,17 +538,18 @@ describe('collectStandardBundle — user-level logs', () => {
 
   test('keeps a log family the collector does not recognize', async () => {
     const userLogsDir = makeTmpDir();
-    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_SLUG);
-    writeFileSync(join(userLogsDir, 'cli.2026-08-04.log'), CLI_LOG_OTHER_PROJECT);
+    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_BRAIN);
+    writeFileSync(join(userLogsDir, 'cli.2026-08-04.log'), CLI_LOG_OTHER_BRAIN);
     writeFileSync(
       join(userLogsDir, 'future-writer.2026-08-05.log'),
       'a writer nobody listed yet\n',
     );
-    const projectDir = makeProjectDir('bundle-proj');
+    const brainDir = makeBrainDir();
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath } = await collectStandardBundle({
-      projectDir,
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
       userLogsDir,
@@ -481,13 +563,14 @@ describe('collectStandardBundle — user-level logs', () => {
 
   test('narrows rotated CLI logs too', async () => {
     const userLogsDir = makeTmpDir();
-    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_SLUG);
-    writeFileSync(join(userLogsDir, 'cli.2026-08-04.log.1'), CLI_LOG_OTHER_PROJECT);
-    const projectDir = makeProjectDir('bundle-proj');
+    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_BRAIN);
+    writeFileSync(join(userLogsDir, 'cli.2026-08-04.log.1'), CLI_LOG_OTHER_BRAIN);
+    const brainDir = makeBrainDir();
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath } = await collectStandardBundle({
-      projectDir,
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
       userLogsDir,
@@ -501,13 +584,14 @@ describe('collectStandardBundle — user-level logs', () => {
   test('an unreadable taggable entry does not drop its siblings', async () => {
     const userLogsDir = makeTmpDir();
     mkdirSync(join(userLogsDir, 'cli.2026-08-04.log'));
-    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_SLUG);
+    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_BRAIN);
     writeFileSync(join(userLogsDir, 'desktop.2026-08-05.log'), DESKTOP_LOG_LINE);
-    const projectDir = makeProjectDir('bundle-proj');
+    const brainDir = makeBrainDir();
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath } = await collectStandardBundle({
-      projectDir,
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
       userLogsDir,
@@ -523,13 +607,14 @@ describe('collectStandardBundle — user-level logs', () => {
   test('an unreadable taggable entry does not suppress the keep-all fallback', async () => {
     const userLogsDir = makeTmpDir();
     mkdirSync(join(userLogsDir, 'cli.2026-08-03.log'));
-    writeFileSync(join(userLogsDir, 'cli.2026-08-04.log'), CLI_LOG_OTHER_PROJECT);
+    writeFileSync(join(userLogsDir, 'cli.2026-08-04.log'), CLI_LOG_OTHER_BRAIN);
     writeFileSync(join(userLogsDir, 'desktop.2026-08-05.log'), DESKTOP_LOG_LINE);
-    const projectDir = makeProjectDir('bundle-proj');
+    const brainDir = makeBrainDir();
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath } = await collectStandardBundle({
-      projectDir,
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
       userLogsDir,
@@ -541,28 +626,28 @@ describe('collectStandardBundle — user-level logs', () => {
   });
 });
 
-describe('collectUserLogFiles — shared collector', () => {
-  test('keeps log families that cannot carry a project slug', () => {
+describe('collectUserLogs — shared collector', () => {
+  test('keeps log families that cannot carry a brain key', () => {
     const userLogsDir = makeTmpDir();
-    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_SLUG);
+    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_BRAIN);
     writeFileSync(join(userLogsDir, 'desktop.2026-08-05.log'), DESKTOP_LOG_LINE);
     writeFileSync(join(userLogsDir, 'mcp.2026-08-05.log'), MCP_MIRROR_LINE);
 
-    const names = collectUserLogFiles('bundle-proj', userLogsDir)
-      .map((f) => basename(f))
+    const names = collectUserLogs(TEST_BRAIN_KEY, userLogsDir)
+      .files.map((f) => basename(f))
       .sort();
 
     expect(names).toEqual(['cli.2026-08-05.log', 'desktop.2026-08-05.log', 'mcp.2026-08-05.log']);
   });
 
-  test('still narrows the taggable family to the requested project', () => {
+  test('still narrows the taggable family to the requested brain', () => {
     const userLogsDir = makeTmpDir();
-    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_SLUG);
-    writeFileSync(join(userLogsDir, 'cli.2026-08-04.log'), CLI_LOG_OTHER_PROJECT);
+    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_BRAIN);
+    writeFileSync(join(userLogsDir, 'cli.2026-08-04.log'), CLI_LOG_OTHER_BRAIN);
     writeFileSync(join(userLogsDir, 'desktop.2026-08-05.log'), DESKTOP_LOG_LINE);
 
-    const names = collectUserLogFiles('bundle-proj', userLogsDir)
-      .map((f) => basename(f))
+    const names = collectUserLogs(TEST_BRAIN_KEY, userLogsDir)
+      .files.map((f) => basename(f))
       .sort();
 
     expect(names).toEqual(['cli.2026-08-05.log', 'desktop.2026-08-05.log']);
@@ -704,7 +789,8 @@ describe('collectShipItLogFiles — Squirrel.Mac install logs', () => {
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath } = await collectStandardBundle({
-      projectDir: makeProjectDir('bundle-proj'),
+      brainDir: makeBrainDir(),
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
       userLogsDir,
@@ -717,13 +803,14 @@ describe('collectShipItLogFiles — Squirrel.Mac install logs', () => {
   test('discloses the ShipIt log in its own paragraph, not the daily user-wide list', async () => {
     const userLogsDir = makeTmpDir();
     const cachesDir = makeTmpDir();
-    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_SLUG);
+    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_BRAIN);
     writeFileSync(join(userLogsDir, 'desktop.2026-08-05.log'), DESKTOP_LOG_LINE);
     writeAt(cachesDir, `${DESKTOP_BUNDLE_ID}.ShipIt/ShipIt_stderr.log`, 'swap\n');
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath } = await collectStandardBundle({
-      projectDir: makeProjectDir('bundle-proj'),
+      brainDir: makeBrainDir(),
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
       userLogsDir,
@@ -765,7 +852,8 @@ describe('collectShipItLogFiles — Squirrel.Mac install logs', () => {
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath } = await collectStandardBundle({
-      projectDir: makeProjectDir('bundle-proj'),
+      brainDir: makeBrainDir(),
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
       userLogsDir: makeTmpDir(),
@@ -776,43 +864,43 @@ describe('collectShipItLogFiles — Squirrel.Mac install logs', () => {
   });
 });
 
-describe('collectStandardBundle — narrowing diagnostics', () => {
-  test('counts only the taggable logs the slug ruled out', async () => {
+describe('collectStandardBundle — bundle scope disclosure', () => {
+  test('discloses a requested brain with no matching CLI logs and the widened collection', async () => {
     const userLogsDir = makeTmpDir();
-    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_SLUG);
-    writeFileSync(join(userLogsDir, 'cli.2026-08-04.log'), CLI_LOG_OTHER_PROJECT);
-    writeFileSync(join(userLogsDir, 'cli.2026-08-03.log.1'), CLI_LOG_OTHER_PROJECT);
+    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), '{"brain":"<no-brain>"}\n');
+    writeFileSync(join(userLogsDir, 'cli.2026-08-04.log'), '{"brain":"<no-brain>"}\n');
     writeFileSync(join(userLogsDir, 'desktop.2026-08-05.log'), DESKTOP_LOG_LINE);
-    const projectDir = makeProjectDir('bundle-proj');
     const outputPath = join(makeTmpDir(), 'report.zip');
 
-    const infoPayloads: Record<string, unknown>[] = [];
-    const logger: BundleLogger = {
-      info: (payload) => {
-        infoPayloads.push(payload);
-      },
-      warn: () => {},
-    };
+    const { zipPath, summary } = await collectStandardBundle({
+      brainKey: TEST_BRAIN_KEY,
+      redact: true,
+      outputPath,
+      userLogsDir,
+    });
 
-    await collectStandardBundle({ projectDir, redact: true, outputPath, userLogsDir, logger });
-
-    const collected = infoPayloads.find((p) => 'logFilesExcludedByProjectSlug' in p);
-    expect(collected?.logFilesExcludedByProjectSlug).toBe(2);
-    expect(collected?.logFileCount).toBe(2);
+    const entries = listZipEntries(zipPath);
+    expect(summary.projectSlug).toBe(TEST_BRAIN_KEY);
+    expect(summary.logSelection).toBe('widened');
+    expect(entries).toContain('logs/cli.2026-08-05.log');
+    expect(entries).toContain('logs/cli.2026-08-04.log');
+    const readme = readZipEntry(zipPath, 'README.md');
+    expect(readme).toContain(`Project: ${TEST_BRAIN_KEY}`);
+    expect(readme).toContain('No CLI log mentioned the requested brain');
+    expect(readme).toContain('every eligible log was collected');
   });
-});
 
-describe('collectStandardBundle — bundle scope disclosure', () => {
   test('names the retained user-wide log families in a project-scoped bundle', async () => {
     const userLogsDir = makeTmpDir();
-    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_SLUG);
+    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_BRAIN);
     writeFileSync(join(userLogsDir, 'desktop.2026-08-05.log'), DESKTOP_LOG_LINE);
     writeFileSync(join(userLogsDir, 'mcp.2026-08-05.log'), MCP_MIRROR_LINE);
-    const projectDir = makeProjectDir('bundle-proj');
+    const brainDir = makeBrainDir();
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath } = await collectStandardBundle({
-      projectDir,
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
       userLogsDir,
@@ -830,14 +918,15 @@ describe('collectStandardBundle — bundle scope disclosure', () => {
     expect(listed).toEqual(['logs/desktop.2026-08-05.log', 'logs/mcp.2026-08-05.log']);
   });
 
-  test('omits the scope note when only project-taggable logs were collected', async () => {
+  test('omits the scope note when only brain-taggable logs were collected', async () => {
     const userLogsDir = makeTmpDir();
-    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_SLUG);
-    const projectDir = makeProjectDir('bundle-proj');
+    writeFileSync(join(userLogsDir, 'cli.2026-08-05.log'), CLI_LOG_MATCHING_BRAIN);
+    const brainDir = makeBrainDir();
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath } = await collectStandardBundle({
-      projectDir,
+      brainDir,
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
       userLogsDir,
@@ -856,7 +945,8 @@ describe('collectStandardBundle — bundle scope disclosure', () => {
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath } = await collectStandardBundle({
-      projectDir: makeProjectDir('bundle-proj'),
+      brainDir: makeBrainDir(),
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
       userLogsDir: makeTmpDir(),
@@ -867,6 +957,7 @@ describe('collectStandardBundle — bundle scope disclosure', () => {
     const privacy = readme.slice(readme.indexOf('## Privacy'));
     expect(privacy).toContain('Send history:');
     expect(privacy).toContain('names the other projects reports were filed');
+    expect(privacy).toContain('notes, including notes of reports that were never sent');
     expect(
       privacy.match(/^- state\/bug-reports\/2026-08-19T16-42-03-547Z-bugreport\.yaml$/gm),
     ).toHaveLength(1);
@@ -902,7 +993,8 @@ describe('collectStandardBundle — bundle scope disclosure', () => {
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath } = await collectStandardBundle({
-      projectDir: makeProjectDir('bundle-proj'),
+      brainDir: makeBrainDir(),
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
       userLogsDir: makeTmpDir(),
@@ -925,7 +1017,8 @@ describe('collectStandardBundle — bundle scope disclosure', () => {
     const outputPath = join(makeTmpDir(), 'report.zip');
 
     const { zipPath } = await collectStandardBundle({
-      projectDir: makeProjectDir('bundle-proj'),
+      brainDir: makeBrainDir(),
+      brainKey: TEST_BRAIN_KEY,
       redact: true,
       outputPath,
       userLogsDir: makeTmpDir(),
@@ -956,6 +1049,27 @@ describe('collectStandardBundle — bundle scope disclosure', () => {
     expect(listed).toHaveLength(MAX_BUNDLED_LEDGER_REPORTS * 2);
     expect(listed).not.toContain(`${nthBase(bases, 0)}.yaml`);
     expect(listed).toContain(`${nthBase(bases, -1)}.yaml`);
+  });
+
+  test('an unreadable ledger directory is logged rather than read as no reports', () => {
+    const notADir = join(makeTmpDir('ok-bugreport-ledger-'), 'bug-reports');
+    writeFileSync(notADir, '');
+    const logger = { info: vi.fn(), warn: vi.fn() };
+
+    expect(collectBugReportLedgerFiles(notADir, logger)).toEqual([]);
+    expect(logger.warn).toHaveBeenCalledWith(
+      { errCode: 'ENOTDIR' },
+      'bug-report: could not read the bug-report ledger',
+    );
+  });
+
+  test('a ledger directory that does not exist yet is not a failure', () => {
+    const logger = { info: vi.fn(), warn: vi.fn() };
+
+    expect(
+      collectBugReportLedgerFiles(join(makeTmpDir('ok-bugreport-ledger-'), 'absent'), logger),
+    ).toEqual([]);
+    expect(logger.warn).not.toHaveBeenCalled();
   });
 });
 
@@ -993,23 +1107,23 @@ describe('collectStandardBundle — system-wide (no projectDir)', () => {
 });
 
 describe('defaultBugReportZipPath', () => {
-  test('derives ~/.ok/bug-reports/<timestamp>-bugreport.zip with : and . replaced', () => {
+  test('derives ~/.openknowledge/bug-reports/<timestamp>-bugreport.zip with : and . replaced', () => {
     const path = defaultBugReportZipPath(new Date('2026-07-10T01:02:03.456Z'));
     expect(path).toBe(
-      join(homedir(), '.ok', 'bug-reports', '2026-07-10T01-02-03-456Z-bugreport.zip'),
+      join(homedir(), '.openknowledge', 'bug-reports', '2026-07-10T01-02-03-456Z-bugreport.zip'),
     );
-    expect(okBugReportsDir()).toBe(join(homedir(), '.ok', 'bug-reports'));
+    expect(okBugReportsDir()).toBe(join(homedir(), '.openknowledge', 'bug-reports'));
   });
 });
 
 describe('collectStandardBundle — document names are a Detailed-diagnostics field', () => {
   const scrollLog = [
-    '{"level":30,"msg":"ok-outline-nav-dispatch","docName":"notes/salary-negotiation.md","index":3}',
-    '{"level":30,"msg":"ok-scroll-restore","docName":"notes/salary-negotiation.md","top":120}',
-    '{"level":30,"msg":"ok-outline-nav","docName":"private/board-deck.md","index":0}',
+    '{"level":30,"msg":"ok-outline-nav-dispatch","documentPath":"notes/salary-negotiation.md","index":3}',
+    '{"level":30,"msg":"ok-scroll-restore","documentPath":"notes/salary-negotiation.md","top":120}',
+    '{"level":30,"msg":"ok-outline-nav","documentPath":"private/board-deck.md","index":0}',
   ].join('\n');
 
-  test('replaces every docName with a digest that still groups one document', async () => {
+  test('replaces every documentPath with a digest that still groups one document', async () => {
     const userLogsDir = makeTmpDir();
     writeAt(userLogsDir, 'desktop.2026-08-27.log', `${scrollLog}\n`);
     const outputPath = join(makeTmpDir(), 'report.zip');
@@ -1028,13 +1142,13 @@ describe('collectStandardBundle — document names are a Detailed-diagnostics fi
       .split('\n')
       .map(
         (line) =>
-          JSON.parse(line) as { msg: string; docName: string; index?: number; top?: number },
+          JSON.parse(line) as { msg: string; documentPath: string; index?: number; top?: number },
       );
     expect(records).toHaveLength(3);
-    expect(records.every((r) => /^doc#[0-9a-f]{12}$/.test(r.docName))).toBe(true);
+    expect(records.every((r) => /^doc#[0-9a-f]{12}$/.test(r.documentPath))).toBe(true);
 
-    expect(records[0].docName).toBe(records[1].docName);
-    expect(records[0].docName).not.toBe(records[2].docName);
+    expect(records[0].documentPath).toBe(records[1].documentPath);
+    expect(records[0].documentPath).not.toBe(records[2].documentPath);
 
     expect(records[0].index).toBe(3);
     expect(records[1].top).toBe(120);
@@ -1057,7 +1171,7 @@ describe('collectStandardBundle — document names are a Detailed-diagnostics fi
     writeAt(
       userLogsDir,
       'desktop.2026-08-27.log',
-      '{"level":30,"msg":"ok-scroll-restore","docName":"notes/she said \\"hi\\".md","top":9}\n',
+      '{"level":30,"msg":"ok-scroll-restore","documentPath":"notes/she said \\"hi\\".md","top":9}\n',
     );
     const outputPath = join(makeTmpDir(), 'report.zip');
 
@@ -1065,16 +1179,16 @@ describe('collectStandardBundle — document names are a Detailed-diagnostics fi
 
     const staged = readZipEntry(outputPath, 'logs/desktop.2026-08-27.log');
     expect(staged).not.toContain('she said');
-    const record = JSON.parse(staged.trim()) as { docName: string; top: number };
-    expect(record.docName).toMatch(/^doc#[0-9a-f]{12}$/);
+    const record = JSON.parse(staged.trim()) as { documentPath: string; top: number };
+    expect(record.documentPath).toMatch(/^doc#[0-9a-f]{12}$/);
     expect(record.top).toBe(9);
   });
-  test('revealDocNames ships the names as written — the Detailed-diagnostics tier', async () => {
+  test('revealPaths ships the names as written — the Detailed-diagnostics tier', async () => {
     const userLogsDir = makeTmpDir();
     writeAt(userLogsDir, 'desktop.2026-08-27.log', `${scrollLog}\n`);
     const outputPath = join(makeTmpDir(), 'report.zip');
 
-    await collectStandardBundle({ redact: true, outputPath, userLogsDir, revealDocNames: true });
+    await collectStandardBundle({ redact: true, outputPath, userLogsDir, revealPaths: true });
 
     const staged = readZipEntry(outputPath, 'logs/desktop.2026-08-27.log');
     expect(staged).toContain('notes/salary-negotiation.md');
@@ -1086,7 +1200,7 @@ describe('collectStandardBundle — document names are a Detailed-diagnostics fi
       userLogsDir,
       'desktop.2026-08-27.log',
       `${[
-        '{"level":30,"msg":"ok-scroll-restore","docName":"notes/salary-negotiation.md","top":1}',
+        '{"level":30,"msg":"ok-scroll-restore","documentPath":"notes/salary-negotiation.md","top":1}',
         '{"level":30,"msg":"[syncPromise] notes/salary-negotiation.md resolved synchronously (warm provider)"}',
       ].join('\n')}\n`,
     );
@@ -1099,13 +1213,13 @@ describe('collectStandardBundle — document names are a Detailed-diagnostics fi
     const records = staged
       .trim()
       .split('\n')
-      .map((line) => JSON.parse(line) as { msg: string; docName?: string });
-    const digest = records[0].docName as string;
+      .map((line) => JSON.parse(line) as { msg: string; documentPath?: string });
+    const digest = records[0].documentPath as string;
     expect(digest).toMatch(/^doc#[0-9a-f]{12}$/);
     expect(records[1].msg).toBe(`[syncPromise] ${digest} resolved synchronously (warm provider)`);
   });
 
-  test('masks documentName, which does not contain the literal docName', async () => {
+  test('masks documentName, which does not contain the literal documentPath', async () => {
     const userLogsDir = makeTmpDir();
     writeAt(
       userLogsDir,
@@ -1123,14 +1237,76 @@ describe('collectStandardBundle — document names are a Detailed-diagnostics fi
     expect(record.msg).toBe(`[persistence] Failed to save ${record.documentName}`);
   });
 
+  test('masks the names and folders an upload records while keeping its id', async () => {
+    const userLogsDir = makeTmpDir();
+    writeAt(
+      userLogsDir,
+      'desktop.2026-08-27.log',
+      `${[
+        '{"level":30,"event":"ok-upload-attempt","uploadId":"u-1","entry":"file-tree","targetFolder":"clients/acme-merger","assetName":"gate.png","size":12}',
+        '{"level":30,"event":"ok-upload-stored","uploadId":"u-1","route":"local","assetPath":"clients/acme-merger/gate.png","deduped":false}',
+        '{"level":30,"event":"ok-upload-failed","uploadId":"u-2","route":"local","reason":"refused","status":413}',
+      ].join('\n')}\n`,
+    );
+    const outputPath = join(makeTmpDir(), 'report.zip');
+
+    await collectStandardBundle({ redact: true, outputPath, userLogsDir });
+
+    const staged = readZipEntry(outputPath, 'logs/desktop.2026-08-27.log');
+    expect(staged).not.toContain('acme-merger');
+    expect(staged).not.toContain('gate.png');
+    const [attempt, stored, failed] = staged
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(attempt).toMatchObject({ uploadId: 'u-1', entry: 'file-tree', size: 12 });
+    expect(attempt?.targetFolder).toMatch(/^doc#[0-9a-f]{12}$/);
+    expect(attempt?.assetName).toMatch(/^doc#[0-9a-f]{12}$/);
+    expect(stored).toMatchObject({ uploadId: 'u-1', route: 'local', deduped: false });
+    expect(stored?.assetPath).toMatch(/^doc#[0-9a-f]{12}$/);
+    expect(failed).toEqual({
+      level: 30,
+      event: 'ok-upload-failed',
+      uploadId: 'u-2',
+      route: 'local',
+      reason: 'refused',
+      status: 413,
+    });
+  });
+
+  test('an upload folder or file name that matches log text is hidden only where it is named', async () => {
+    const userLogsDir = makeTmpDir();
+    writeAt(
+      userLogsDir,
+      'desktop.2026-08-27.log',
+      `${[
+        '{"level":30,"time":1,"event":"ok-upload-attempt","uploadId":"u-1","targetFolder":"upload","assetName":"time"}',
+        '{"level":30,"time":2,"event":"ok-upload-stored","uploadId":"u-1","assetPath":"upload/time"}',
+      ].join('\n')}\n`,
+    );
+    const outputPath = join(makeTmpDir(), 'report.zip');
+
+    await collectStandardBundle({ redact: true, outputPath, userLogsDir });
+
+    const [attempt, stored] = readZipEntry(outputPath, 'logs/desktop.2026-08-27.log')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(attempt).toMatchObject({ time: 1, event: 'ok-upload-attempt', uploadId: 'u-1' });
+    expect(attempt?.targetFolder).toMatch(/^doc#[0-9a-f]{12}$/);
+    expect(attempt?.assetName).toMatch(/^doc#[0-9a-f]{12}$/);
+    expect(stored).toMatchObject({ time: 2, event: 'ok-upload-stored', uploadId: 'u-1' });
+    expect(stored?.assetPath).toMatch(/^doc#[0-9a-f]{12}$/);
+  });
+
   test('a name that is a prefix of another does not corrupt the longer one', async () => {
     const userLogsDir = makeTmpDir();
     writeAt(
       userLogsDir,
       'desktop.2026-08-27.log',
       `${[
-        '{"level":30,"docName":"notes/plan","msg":"opened notes/plan"}',
-        '{"level":30,"docName":"notes/plan-b","msg":"opened notes/plan-b"}',
+        '{"level":30,"documentPath":"notes/plan","msg":"opened notes/plan"}',
+        '{"level":30,"documentPath":"notes/plan-b","msg":"opened notes/plan-b"}',
       ].join('\n')}\n`,
     );
     const outputPath = join(makeTmpDir(), 'report.zip');
@@ -1143,8 +1319,8 @@ describe('collectStandardBundle — document names are a Detailed-diagnostics fi
     const records = staged
       .trim()
       .split('\n')
-      .map((line) => JSON.parse(line) as { docName: string; msg: string });
-    expect(records[0].docName).not.toBe(records[1].docName);
-    expect(records[1].msg).toBe(`opened ${records[1].docName}`);
+      .map((line) => JSON.parse(line) as { documentPath: string; msg: string });
+    expect(records[0].documentPath).not.toBe(records[1].documentPath);
+    expect(records[1].msg).toBe(`opened ${records[1].documentPath}`);
   });
 });

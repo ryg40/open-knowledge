@@ -1,5 +1,4 @@
-import { setTimeout as wait } from 'node:timers/promises';
-import { normalizeBridge } from '@inkeep/open-knowledge-core';
+import { normalizeBridge } from '@inkeep/openknowledge-core';
 import { updateYFragment } from '@tiptap/y-tiptap';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
@@ -127,10 +126,9 @@ afterAll(async () => {
 describe('byte-sacred source-mode typing inside indented JSX', () => {
   for (const { name, seed, anchor } of SHAPES) {
     test(`${name}: a source-mode keystroke stays byte-verbatim (no Observer-A normalization write-back)`, async () => {
-      const docName = `e2-${name.replace(/[^a-z0-9]/gi, '-')}-${crypto.randomUUID()}`;
-      await agentWriteMd(server.port, seed, { docName, position: 'replace' });
-      await wait(300);
-      const client = await createTestClient(server.port, docName);
+      const documentPath = `e2-${name.replace(/[^a-z0-9]/gi, '-')}-${crypto.randomUUID()}.md`;
+      await agentWriteMd(server.port, seed, { documentPath, position: 'replace' });
+      const client = await createTestClient(server.port, documentPath);
       try {
         const ytext = client.doc.getText('source');
         await awaitDocQuiescence(client.doc);
@@ -142,7 +140,7 @@ describe('byte-sacred source-mode typing inside indented JSX', () => {
         const expectedAfterTyping = ytext.toString();
         await awaitDocQuiescence(client.doc);
 
-        const serverBytes = getServerState(server, docName)?.ytext.toString() ?? '';
+        const serverBytes = getServerState(server, documentPath)?.ytext.toString() ?? '';
         expect(serverBytes).toBe(expectedAfterTyping);
       } finally {
         await client.cleanup();
@@ -156,10 +154,9 @@ const WYSIWYG_SHAPES = SHAPES.filter((s) => s.name.startsWith('A') || s.name.sta
 describe('byte-sacred WYSIWYG-commit channel on indented JSX', () => {
   for (const { name, seed } of WYSIWYG_SHAPES) {
     test(`${name}: a WYSIWYG fragment commit does not re-indent / normalize the container in Y.Text`, async () => {
-      const docName = `e2w-${name.replace(/[^a-z0-9]/gi, '-')}-${crypto.randomUUID()}`;
-      await agentWriteMd(server.port, seed, { docName, position: 'replace' });
-      await wait(300);
-      const client = await createTestClient(server.port, docName);
+      const documentPath = `e2w-${name.replace(/[^a-z0-9]/gi, '-')}-${crypto.randomUUID()}.md`;
+      await agentWriteMd(server.port, seed, { documentPath, position: 'replace' });
+      const client = await createTestClient(server.port, documentPath);
       try {
         const ytext = client.doc.getText('source');
         await awaitDocQuiescence(client.doc);
@@ -169,7 +166,7 @@ describe('byte-sacred WYSIWYG-commit channel on indented JSX', () => {
         applyWysiwygEdit(client, landed.replace('Content one.', 'Content one, edited.'));
         await awaitDocQuiescence(client.doc);
 
-        const serverBytes = getServerState(server, docName)?.ytext.toString() ?? '';
+        const serverBytes = getServerState(server, documentPath)?.ytext.toString() ?? '';
         expect(serverBytes).toContain('Content one, edited.');
         expect(serverBytes).toBe(landed.replace('Content one.', 'Content one, edited.'));
       } finally {

@@ -14,11 +14,11 @@ export function transcriptItemId(item: RenderedItem, index: number): string {
       return `consent:${item.requestId}`;
     case 'pi_bridge':
       return `pi-bridge:${item.prompt?.requestId ?? index}`;
+    case 'project_trust':
+      return `project-trust:${item.requestId}`;
     case 'notice':
       return `notice:${index}`;
     case 'agent_notice':
       return `agent-notice:${index}`;
-    case 'browser_unavailable':
-      return `browser-unavailable:${item.seq}`;
   }
 }

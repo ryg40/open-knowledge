@@ -1,19 +1,19 @@
 # Locale review and promotion
 
-OpenKnowledge enumerates thirteen interface locales and offers eleven of them in the language
+OpenKnowledge enumerates fourteen interface locales and offers twelve of them in the language
 picker. The two it withholds are withheld for a layout reason, not a translation one. This file
-records which of the eleven a reader of the language has actually read, which is a different
+records which of the twelve a reader of the language has actually read, which is a different
 question from which ones are offered, and it is the file to update when that changes.
 
 Completeness is not the bar and never was. Every catalog in `src/locales/` is full, because the
-agent that writes a string writes its twelve translations in the same change. What most of them
+agent that writes a string writes its thirteen translations in the same change. What most of them
 have not had is a reader — someone who reads the language telling us the words are right.
 
 **Being unread does not hold a language back from the picker.** It used to, and the effect was
 backwards: the people who could tell us a translation was wrong were the same people who could
-never encounter it, because it was not offered to them. So the eleven ship, they ship labelled as
+never encounter it, because it was not offered to them. So the twelve ship, they ship labelled as
 machine-translated where that is what they are, and corrections come back through
-[the translation page](https://openknowledge.ai/docs/contribute/translations) as detailed issues.
+[the translation page](https://openknowledge.com/docs/contribute/translations) as detailed issues.
 
 What that does not do is let us claim they are reviewed. The table below is the whole of that
 claim, and most rows say `unreviewed` for as long as that is true.
@@ -35,11 +35,12 @@ claim, and most rows say `unreviewed` for as long as that is true.
 | `ur` | اردو | unreviewed | — | — | right-to-left layout |
 | `ko` | 한국어 | unreviewed | — | — | — |
 | `pl` | polski | unreviewed | — | — | — |
+| `ru` | русский | unreviewed | — | — | — |
 
 `source` is the catalog whose `msgstr` is the English text itself; there is nothing to review.
 
-`unreviewed` is a complete, machine-checked catalog no native reader has seen. Ten of thirteen,
-and eight of those ten are offered in the picker anyway. That pairing is the honest state of
+`unreviewed` is a complete, machine-checked catalog no native reader has seen. Eleven of fourteen,
+and nine of those eleven are offered in the picker anyway. That pairing is the honest state of
 this project's interface translations and the reason this file exists.
 
 `reviewed` is the bar this file describes: someone who reads the language read it and said so
@@ -86,13 +87,13 @@ and document bodies keep their own direction. What remains, measured against a r
   and path separators in `ar` and `ur`. `troubleshootingText` resolves every note to a plain
   `string | null` before the connection dialog renders it, so there is no seam at which a token
   could be isolated. The fix is for the resolver itself to return a node, letting each token
-  render as `<code dir="ltr">`; deferred with the rest of the layout work (PRD-8630).
+  render as `<code dir="ltr">`. This is part of the remaining layout work.
 
-A green `pnpm check` is not evidence against any of this. The logical-property lint rule carries
-a documented pre-rule backlog — a file-level `biome-ignore-all` on the 81 chrome files that
-predate it, covering around 148 utilities — and the shadcn primitives under `components/ui/` are
-exempt from it entirely while holding well over a hundred physical utilities of their own. The
-rule is a ratchet on new code, not a statement about the code already there.
+The [`ok/no-physical-direction-utility` rule](../../../../lint-plugins/ok-rules/README.md#no-physical-direction-utility)
+checks scoped JSX class attributes for physical margin, padding and inset utilities. Its
+file-level `oxlint-disable` directives track the pre-rule backlog, and the rule scope excludes
+the shadcn primitives under `components/ui/`. A green lint run confirms the rule's covered cases.
+Check the layout issues above in a running right-to-left app.
 
 None of that is a reason not to review the words. It is a reason not to offer the language while
 the layout renders them wrongly, and it is why the packet below is a file rather than an
@@ -116,19 +117,17 @@ One Markdown file, no links into a checkout. The reviewer needs a text editor an
 no clone, no install, no running app. That constraint is the point: the people who can do this
 review are not necessarily people who can run the repo.
 
-It samples roughly a hundred strings out of ~3,900, chosen by a fixed rule: the whole locked
-glossary, then the glossary words in real messages, then the highest-traffic chrome, shortest
-strings first. Asking for 3,900 gets the request declined or skimmed, and a skimmed review of
-everything is worth less than a real review of the part that matters. The script's header states
-the rule; so does the packet, so the reviewer knows what they are being handed.
+The packet includes the locked glossary, a sample of messages using those terms, and messages
+from common interface surfaces. It reports the current catalog size and explains the selection
+under **How this sample was chosen**. The sample keeps the review small enough to read closely.
 
 A contributor who *can* run the app should also run it in their language — the picker offers
-eleven of them directly, and `OK_LANG=ar ok start` activates the other two. That is a better
+twelve of them directly, and setting `appearance.language` to `ar` or `ur` runs the other two. That is a better
 review than the packet. The packet exists so that not being able to do it is not a blocker.
 
 ### 2. Send it out
 
-Community translation feedback goes through detailed issues in `inkeep/open-knowledge`. Attach
+Community translation feedback goes through detailed issues in `inkeep/openknowledge`. Attach
 the packet, or paste it into the issue thread. Ask for what the packet asks for: a list of
 numbered strings to change, and what they should say.
 
@@ -152,19 +151,35 @@ reader of the language read it, not that they had nothing to say.
 
 ## Offering a locale
 
-One line, in `packages/core/src/i18n/locales.ts` — adding the tag to `PICKER_LOCALES`. Everything
-downstream derives from that tuple:
+To offer a deferred locale, resolve its layout blocker, then update the locale lists and review
+table together:
 
-- The Settings picker renders `PICKER_LOCALES`, so the language appears with no UI edit.
-- `scripts/check-i18n-picker-completeness.mjs` reads the same tuple and gates the new locale
-  absolutely — a picker entry backed by a partial catalog fails CI from that commit on.
+- In `packages/core/src/i18n/locales.ts`, remove the tag from `LAYOUT_DEFERRED_LOCALES` and add it
+  to `PICKER_LOCALES` in supported-locale order. The Settings picker renders `PICKER_LOCALES`.
+- Update the direction check in `packages/core/src/i18n/locales.test.ts` to reflect the resolved
+  layout support. It currently requires `LAYOUT_DEFERRED_LOCALES` to equal every locale whose
+  direction is `rtl`.
+- Clear the locale's `Blocked by` cell in the table above. The packet tests require a recorded
+  blocker for each deferred locale and reject a blocker for an offered locale.
+- Expect the locale to become auto-detectable. `AUTO_DETECTABLE_LOCALES` holds every supported
+  locale outside `LAYOUT_DEFERRED_LOCALES`, so an OS or browser language can now select it. Tests
+  that hold a deferred locale out of detection name it directly, so update the cases that name the
+  locale you offer. `packages/core/src/i18n/resolve-locale.test.ts` and
+  `packages/desktop/tests/main/boot-locale.test.ts` each have one case for `ar-EG` and a separate
+  case for `ur-PK`. `packages/app/src/lib/use-apply-config-language.browser.test.tsx` covers only
+  `ar`.
+- Promoting the last deferred locale empties `LAYOUT_DEFERRED_LOCALES`. `readLocaleTuple` in
+  `scripts/generate-locale-review-packet.mjs` rejects an empty tuple, so packet generation and the
+  packet tests fail until that reader accepts one.
+- `scripts/check-i18n-picker-completeness.mjs` gates every enumerated locale, offered or not, so
+  the catalog behind a new picker entry is already complete: a `SUPPORTED_LOCALES` entry backed
+  by a partial catalog fails CI from the commit that adds it.
 - `packages/app/tests/meta/supported-locales-sync.test.ts` already pins `SUPPORTED_LOCALES`
   against the Lingui config, so the catalog behind the tuple is guaranteed to exist.
 
-The tuple is pinned equal to the enumerated set minus `LAYOUT_DEFERRED_LOCALES`, so in practice
-a locale is offered as soon as it is enumerated and carries no blocker. Holding a new one back
-means recording a blocker for it, in the table and in the tuple, where a reader can see what the
-reason is.
+The locale tests require `PICKER_LOCALES` to equal the supported set minus
+`LAYOUT_DEFERRED_LOCALES`. To hold a new locale back for layout, record it in the deferred set
+and name its blocker in the table.
 
 Recording a review is the separate change described above, and it moves the picker in neither
 direction: an unreviewed locale is already offered, and a review that comes back with
@@ -173,6 +188,9 @@ not usable as it stands is the one answer worth acting on that way, and worth wr
 
 ## Adding a locale nobody asked for
 
-Don't. Every enumerated locale costs a translation on every new string, forever. Thirteen is
-already more than the review capacity this project has; adding a fourteenth makes the ratio
+Don't. Every enumerated locale costs a translation on every new string, forever. Fourteen is
+already more than the review capacity this project has; adding a fifteenth makes the ratio
 worse, not better. The signal worth acting on is a person who wants the language and will read it.
+
+`ru` came from that signal: a team member asked for Russian on 2026-11-18. Its row stays
+`unreviewed` until a reader's check is recorded above.

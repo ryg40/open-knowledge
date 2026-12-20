@@ -1,4 +1,4 @@
-import type { CatalogSkill, SkillsListEntry } from '@inkeep/open-knowledge-core';
+import type { CatalogSkill, SkillsListEntry } from '@inkeep/openknowledge-core';
 import { describe, expect, test } from 'vitest';
 import { bucketForDetected, bucketForSkill, bucketKey } from './skill-provenance-bucket';
 
@@ -142,7 +142,7 @@ describe('bucketForSkill — plugin identity', () => {
       path: '.agents/skills/linux-vm/SKILL.md',
       installed: true,
       hosts: ['agents'],
-      plugin: { name: 'ok', marketplace: 'inkeep-agents-private', provider: 'claude' },
+      plugin: { name: 'ok', marketplace: 'acme-demo-marketplace', provider: 'claude' },
     } as never);
     expect(bucket).toEqual({ kind: 'plugin', id: 'ok', publisher: null, url: null });
   });

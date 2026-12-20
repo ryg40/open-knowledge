@@ -1,20 +1,24 @@
 import { hashFromSkillFile } from '@/lib/doc-hash';
-import { docNameToDialogSeed } from '@/lib/doc-paths';
-import { type ResolvedNavigationTarget, resolveNavigationTarget } from './navigation-targets';
+import { missingTargetDialogSeed } from '@/lib/doc-paths';
+import {
+  addressNameForNavigationTarget,
+  type ResolvedNavigationTarget,
+  resolveNavigationTarget,
+  type SkillFileNavigationTarget,
+} from './navigation-targets';
 
 type NavigableTarget = Extract<
   ResolvedNavigationTarget,
   { kind: 'doc' | 'folder-index' | 'folder' | 'large-file' }
 >;
-type SkillFileTarget = Extract<ResolvedNavigationTarget, { kind: 'skill-file' }>;
 type MissingTarget = Extract<ResolvedNavigationTarget, { kind: 'missing' }>;
 
 type LinkTargetIntent =
   | {
       kind: 'navigate';
       displayState: 'resolved' | 'folder';
-      resolvedTarget: NavigableTarget | SkillFileTarget;
-      hashDocName: string;
+      resolvedTarget: NavigableTarget | SkillFileNavigationTarget;
+      hashPath: string;
       hash: string | null;
     }
   | {
@@ -26,13 +30,13 @@ type LinkTargetIntent =
     };
 
 function skillFileNavigate(
-  target: SkillFileTarget,
+  target: SkillFileNavigationTarget,
 ): Extract<LinkTargetIntent, { kind: 'navigate' }> {
   return {
     kind: 'navigate',
     displayState: 'resolved',
     resolvedTarget: target,
-    hashDocName: target.target,
+    hashPath: target.target,
     hash: hashFromSkillFile({ scope: target.scope, name: target.name, path: target.path }),
   };
 }
@@ -75,7 +79,7 @@ export function resolveLinkTargetIntent(
       kind: 'navigate',
       displayState: resolvedTarget.kind === 'folder' ? 'folder' : 'resolved',
       resolvedTarget,
-      hashDocName: resolvedTarget.target,
+      hashPath: addressNameForNavigationTarget(resolvedTarget),
       hash: null,
     };
   }
@@ -94,14 +98,14 @@ export function resolveLinkTargetIntent(
       kind: 'navigate',
       displayState: resolvedFallback.kind === 'folder' ? 'folder' : 'resolved',
       resolvedTarget: resolvedFallback,
-      hashDocName: resolvedFallback.target,
+      hashPath: addressNameForNavigationTarget(resolvedFallback),
       hash: null,
     };
   }
   const finalMissingTarget: MissingTarget =
     resolvedFallback.kind === 'asset' ? { kind: 'missing', target } : resolvedFallback;
 
-  const seed = options.createDialogSeed ?? docNameToDialogSeed(finalMissingTarget.target);
+  const seed = options.createDialogSeed ?? missingTargetDialogSeed(finalMissingTarget.target);
   return {
     kind: 'create',
     displayState: 'missing',

@@ -49,7 +49,7 @@ function mountWithExternalLink(url: string): {
     content: `<p><a href="${url}">go</a></p>`,
     extensions: [
       StarterKit.configure({ link: false }),
-      InternalLink.configure({ docName: 'notes/test' }),
+      InternalLink.configure({ documentPath: 'notes/test.md' }),
     ],
   });
   liveEditors.add(editor);
@@ -102,7 +102,7 @@ describe('WYSIWYG external-link activation — desktop (bridge present)', () => 
     activate(true);
 
     expect(openExternal).toHaveBeenCalledTimes(1);
-    expect(openExternal).toHaveBeenCalledWith(url);
+    expect(openExternal).toHaveBeenCalledWith(url, { newWindow: true });
     expect(openWindow).not.toHaveBeenCalled();
   });
 });

@@ -9,8 +9,6 @@ function makeWindow() {
   const webContents = {
     undo: vi.fn(),
     toggleDevTools: vi.fn(),
-    getZoomLevel: vi.fn(() => 1),
-    setZoomLevel: vi.fn(),
   };
   const win = {
     webContents,
@@ -28,6 +26,8 @@ function makeDeps(overrides: Partial<MenuDispatchRoleDeps> = {}): MenuDispatchRo
     quit: vi.fn(),
     showAboutPanel: vi.fn(),
     resolveWindow: vi.fn(() => null),
+    reload: vi.fn(),
+    zoom: vi.fn(),
     devToolsAllowed: true,
     ...overrides,
   };
@@ -60,13 +60,39 @@ describe('applyMenuDispatchRole', () => {
     const deps = makeDeps({ resolveWindow: vi.fn(() => win as unknown as BrowserWindow) });
 
     applyMenuDispatchRole('undo', sender, deps);
-    applyMenuDispatchRole('zoomIn', sender, deps);
     applyMenuDispatchRole('toggleFullScreen', sender, deps);
 
     expect(deps.resolveWindow).toHaveBeenCalledWith(sender);
     expect(webContents.undo).toHaveBeenCalledTimes(1);
-    expect(webContents.setZoomLevel).toHaveBeenCalledWith(1.5);
     expect(win.setFullScreen).toHaveBeenCalledWith(true);
+  });
+
+  test('zoom roles ask main to zoom the resolved window', () => {
+    const { win } = makeWindow();
+    const deps = makeDeps({ resolveWindow: vi.fn(() => win as unknown as BrowserWindow) });
+
+    applyMenuDispatchRole('zoomIn', sender, deps);
+    applyMenuDispatchRole('zoomOut', sender, deps);
+    applyMenuDispatchRole('resetZoom', sender, deps);
+
+    expect(vi.mocked(deps.zoom).mock.calls).toEqual([
+      [win, 'zoomIn'],
+      [win, 'zoomOut'],
+      [win, 'resetZoom'],
+    ]);
+  });
+
+  test('reload and forceReload ask main for that reload of the resolved window', () => {
+    const { win } = makeWindow();
+    const deps = makeDeps({ resolveWindow: vi.fn(() => win as unknown as BrowserWindow) });
+
+    applyMenuDispatchRole('reload', sender, deps);
+    applyMenuDispatchRole('forceReload', sender, deps);
+
+    expect(vi.mocked(deps.reload).mock.calls).toEqual([
+      [win, 'reload'],
+      [win, 'reload-ignoring-cache'],
+    ]);
   });
 
   test('toggleDevTools toggles dev tools when they are allowed', () => {

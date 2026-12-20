@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { getLocalDir } from './config/paths.ts';
 import { mutateSkillPlacementsStore, readSkillPlacementsStore } from './skill-placements-store.ts';
 
 let base: string;
@@ -19,7 +20,7 @@ const recordAlpha = () =>
 
 beforeEach(() => {
   base = mkdtempSync(join(tmpdir(), 'ok-placements-'));
-  ledgerPath = join(base, '.ok', 'local', 'skill-placements.json');
+  ledgerPath = join(getLocalDir(base), 'skill-placements.json');
 });
 
 afterEach(() => {
@@ -36,6 +37,29 @@ describe('skill placements store', () => {
       { path: '.claude/skills/alpha', mode: 'copy' },
     ]);
     expect(JSON.parse(readFileSync(ledgerPath, 'utf-8')).schema).toBe(1);
+  });
+
+  test('a mutation that changes nothing leaves an absent ledger absent', async () => {
+    await mutateSkillPlacementsStore(base, (store) => {
+      if (store.skills.alpha === undefined) return;
+      delete store.skills.alpha;
+    });
+
+    expect(existsSync(ledgerPath)).toBe(false);
+  });
+
+  test('a mutation that changes nothing leaves a recorded ledger byte-identical', async () => {
+    const recorded = JSON.stringify({
+      schema: 1,
+      skills: { beta: [{ path: '.claude/skills/beta', mode: 'link' }] },
+    });
+    seedLedger(recorded);
+
+    await mutateSkillPlacementsStore(base, (store) => {
+      store.skills = { ...store.skills };
+    });
+
+    expect(readFileSync(ledgerPath, 'utf-8')).toBe(recorded);
   });
 
   test('a corrupt ledger still reads as an empty ledger', () => {

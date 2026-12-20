@@ -11,10 +11,8 @@ import {
 } from '../../scripts/compute-stable-version.mjs';
 import { gitCleanEnv } from '../../scripts/git-clean-env.mjs';
 import { describeHold, evaluateTree, gitReader, mainHoldReport } from './release-hold.mjs';
+import { lineMajor, lineTagsNewestFirst } from './release-line.mjs';
 import { createShippedFixCheck, refusalHeadline } from './shipped-fix-containment.mjs';
-
-const BETA_TAG_RE = /^v\d+\.\d+\.\d+-beta\.\d+$/;
-const STABLE_TAG_RE = /^v\d+\.\d+\.\d+$/;
 
 const FAST_SOAK_SECONDS = 3600;
 const BUG_LABEL = 'Bug';
@@ -25,13 +23,6 @@ const ATTACHMENTS_FOR_URL_QUERY = `query AttachmentsForURL($url: String!) {
     nodes { issue { identifier labels(first: 50) { nodes { name } } } }
   }
 }`;
-
-export function parseBetaTags(rawTagOutput) {
-  return rawTagOutput
-    .split('\n')
-    .map((s) => s.trim())
-    .filter((s) => BETA_TAG_RE.test(s));
-}
 
 function isFullyCut(meta) {
   const assets = Array.isArray(meta.assets) ? meta.assets : [];
@@ -178,7 +169,9 @@ export function screenReleaseHold({ target, fastTierCandidate, evaluate, log = (
   if (target) {
     const verdict = evaluate(target);
     if (verdict.held) {
-      log(`::warning::Not dispatching ${target}: ${describeHold(verdict, target)} This tick dispatches nothing.`);
+      log(
+        `::warning::Not dispatching ${target}: ${describeHold(verdict, target)} This tick dispatches nothing.`,
+      );
       screenedTarget = '';
     } else {
       log(describeHold(verdict, target));
@@ -195,7 +188,9 @@ export function screenReleaseHold({ target, fastTierCandidate, evaluate, log = (
     return { target: screenedTarget, fastTierCandidate: '' };
   }
   if (verdict.held) {
-    log(`::warning::Fast tier REFUSED for ${fastTierCandidate}: ${describeHold(verdict, fastTierCandidate)}`);
+    log(
+      `::warning::Fast tier REFUSED for ${fastTierCandidate}: ${describeHold(verdict, fastTierCandidate)}`,
+    );
     return { target: screenedTarget, fastTierCandidate: '' };
   }
   log(describeHold(verdict, fastTierCandidate));
@@ -251,20 +246,12 @@ export function memoizeVerdicts(evaluate) {
 }
 
 function resolveLatestStableSha() {
-  const out = execFileSync('git', ['tag', '--list', 'v*', '--sort=-version:refname'], {
+  const [newest] = lineTagsNewestFirst({ major: lineMajor() }).stable;
+  if (newest === undefined) return '';
+  return execFileSync('git', ['rev-parse', '--verify', `${newest}^{commit}`], {
     encoding: 'utf8',
     env: gitCleanEnv(),
-  });
-  for (const line of out.split('\n')) {
-    const t = line.trim();
-    if (STABLE_TAG_RE.test(t)) {
-      return execFileSync('git', ['rev-parse', '--verify', `${t}^{commit}`], {
-        encoding: 'utf8',
-        env: gitCleanEnv(),
-      }).trim();
-    }
-  }
-  return '';
+  }).trim();
 }
 
 function makeRealIsAlreadyShipped(latestStableSha) {
@@ -373,19 +360,16 @@ export function readUnshippedBumps({ betaTags, isAlreadyShipped, git, log = () =
     try {
       computeStablePromotion(beta, reading);
     } catch (err) {
-      log(`::warning::Could not read the changeset bumps of ${beta}; its fast-tier verdict will degrade: ${err.message}`);
+      log(
+        `::warning::Could not read the changeset bumps of ${beta}; its fast-tier verdict will degrade: ${err.message}`,
+      );
     }
   }
   return verdicts;
 }
 
 function realBetaTags() {
-  return parseBetaTags(
-    execFileSync('git', ['tag', '--list', 'v*-beta.*', '--sort=-version:refname'], {
-      encoding: 'utf8',
-      env: gitCleanEnv(),
-    }),
-  );
+  return lineTagsNewestFirst({ major: lineMajor() }).beta;
 }
 
 function readBumpsMain() {
@@ -489,7 +473,9 @@ async function main() {
   const unheld = screenReleaseHold({
     target: resolved.target,
     fastTierCandidate: resolved.candidate,
-    evaluate: memoizeVerdicts((tag) => evaluateTree({ candidate: `refs/tags/${tag}`, git: holdGit })),
+    evaluate: memoizeVerdicts((tag) =>
+      evaluateTree({ candidate: `refs/tags/${tag}`, git: holdGit }),
+    ),
     log: console.log,
   });
   const shippedFixCheck = createShippedFixCheck();

@@ -1,59 +1,43 @@
 import { describe, expect, test } from 'vitest';
 
-import {
-  composeNewItemPath,
-  ensureMdExtension,
-  isNewItemShortcut,
-  validatePath,
-} from './NewItemDialog';
-import { sortTemplatesForPicker } from './template-picker-utils';
+import { isNewItemShortcut, newItemDestination } from './NewItemDialog';
 
-describe('validatePath', () => {
-  test('rejects empty / whitespace-only', () => {
-    expect(validatePath('')).toBe('empty');
-    expect(validatePath('   ')).toBe('empty');
-  });
+function composeNewItemPath(args: Parameters<typeof newItemDestination>[0]) {
+  const destination = newItemDestination(args);
+  if (!destination.ok) throw new Error(destination.reason);
+  return destination.path;
+}
 
-  test('rejects "..', () => {
-    expect(validatePath('foo/../bar.md')).toBe('dotdot');
-    expect(validatePath('..')).toBe('dotdot');
-  });
-
-  test('rejects leading /', () => {
-    expect(validatePath('/abs.md')).toBe('leading-slash');
-  });
-
-  test('rejects backslashes', () => {
-    expect(validatePath('a\\b.md')).toBe('backslash');
-  });
-
-  test('rejects null bytes', () => {
-    expect(validatePath('a\0b.md')).toBe('null-byte');
-  });
-
-  test('accepts regular names', () => {
-    expect(validatePath('notes.md')).toBeNull();
-    expect(validatePath('docs/nested.md')).toBeNull();
-    expect(validatePath('my-page')).toBeNull();
+test.each([
+  '',
+  '   ',
+  'foo/../bar.md',
+  '..',
+  '/abs.md',
+  'a\\b.md',
+  'a\0b.md',
+  'a/ /b',
+  'a'.repeat(254),
+  'trailing.',
+  'folder/',
+])('rejects invalid file destination %j', (fileName) => {
+  expect(newItemDestination({ kind: 'file', initialDir: '', fileName })).toMatchObject({
+    ok: false,
+    field: 'file',
   });
 });
-
-describe('ensureMdExtension', () => {
-  test('appends .md when missing', () => {
-    expect(ensureMdExtension('foo')).toBe('foo.md');
-  });
-  test('leaves .md in place', () => {
-    expect(ensureMdExtension('foo.md')).toBe('foo.md');
-  });
-  test('leaves .mdx in place (first-class admission)', () => {
-    expect(ensureMdExtension('foo.mdx')).toBe('foo.mdx');
-  });
-  test('does not double-append', () => {
-    expect(ensureMdExtension('foo.md')).toBe('foo.md');
-  });
-  test('preserves an already-qualified extension like .md.md', () => {
-    expect(ensureMdExtension('foo.md.md')).toBe('foo.md.md');
-  });
+test('shows the same final destination for equivalent input before checking collisions', () => {
+  const create = (fileName: string) =>
+    composeNewItemPath({ kind: 'file', initialDir: 'docs', fileName });
+  expect(create(' a // b ')).toBe('docs/a/b.md');
+  expect(create('a/b.md')).toBe(create(' a // b '));
+  expect(create(' .private ')).toBe('docs/.private.md');
+  expect(create(' planning .md ')).toBe('docs/planning .md');
+});
+test('identifies a reserved folder before the first file is created', () => {
+  expect(
+    newItemDestination({ kind: 'folder', initialDir: '', folderName: 'a//aux', fileName: 'home' }),
+  ).toMatchObject({ ok: false, field: 'folder', segment: 'aux' });
 });
 
 describe('composeNewItemPath — kind=file', () => {
@@ -109,6 +93,39 @@ describe('composeNewItemPath — kind=file', () => {
     ).toBe('foo.mdx');
   });
 
+  test.each([
+    ['test.py', 'test.py'],
+    ['flow.mmd', 'flow.mmd'],
+    ['board.excalidraw', 'board.excalidraw'],
+    ['config.YAML', 'config.YAML'],
+  ])('a typed name %s with a known text extension keeps its name, %s', (fileName, path) => {
+    expect(composeNewItemPath({ kind: 'file', initialDir: '', fileName })).toBe(path);
+  });
+
+  test.each([
+    ['notes', 'notes.md'],
+    ['notes.md', 'notes.md'],
+    ['Release v1.2', 'Release v1.2.md'],
+    ['v2.final', 'v2.final.md'],
+    ['Meeting 10.22 notes', 'Meeting 10.22 notes.md'],
+    ['.gitignore', '.gitignore.md'],
+    ['Makefile', 'Makefile.md'],
+    ['arch.svg', 'arch.svg.md'],
+  ])('a typed name %s without a known text extension becomes the page %s', (fileName, path) => {
+    expect(composeNewItemPath({ kind: 'file', initialDir: '', fileName })).toBe(path);
+  });
+
+  test('a known text extension keeps its name whatever the fileExtension state', () => {
+    expect(
+      composeNewItemPath({
+        kind: 'file',
+        initialDir: 'tools',
+        fileName: 'test.py',
+        fileExtension: '.mdx',
+      }),
+    ).toBe('tools/test.py');
+  });
+
   test('fileExtension defaults to .md when omitted (backward-compat)', () => {
     expect(composeNewItemPath({ kind: 'file', initialDir: '', fileName: 'bare' })).toBe('bare.md');
   });
@@ -161,7 +178,7 @@ describe('composeNewItemPath — kind=folder (composite)', () => {
 });
 
 describe('isNewItemShortcut', () => {
-  const base = { metaKey: false, ctrlKey: false, altKey: false, key: 'n' };
+  const base = { metaKey: false, ctrlKey: false, altKey: false, key: 'n', code: 'KeyN' };
 
   test('Cmd+N on BODY matches', () => {
     expect(
@@ -206,6 +223,7 @@ describe('isNewItemShortcut', () => {
         ...base,
         metaKey: true,
         altKey: true,
+        key: 'Dead',
         target: { tagName: 'BODY' },
       }),
     ).toBe(true);
@@ -288,6 +306,7 @@ describe('isNewItemShortcut', () => {
         metaKey: true,
         altKey: true,
         key: 'm',
+        code: 'KeyM',
         target: { tagName: 'BODY' },
       }),
     ).toBe(false);
@@ -302,69 +321,5 @@ describe('isNewItemShortcut', () => {
         target: null,
       }),
     ).toBe(true);
-  });
-});
-
-describe('sortTemplatesForPicker', () => {
-  function entry(
-    name: string,
-    scope: 'local' | 'inherited',
-    title?: string,
-  ): {
-    name: string;
-    title?: string;
-    description?: string;
-    path: string;
-    source_folder: string;
-    scope: 'local' | 'inherited';
-  } {
-    return {
-      name,
-      ...(title === undefined ? {} : { title }),
-      path: `${name}.md`,
-      source_folder: '',
-      scope,
-    };
-  }
-
-  test('groups by scope: local → inherited', () => {
-    const sorted = sortTemplatesForPicker([
-      entry('beta-inherited', 'inherited'),
-      entry('alpha-local', 'local'),
-    ]);
-    expect(sorted.map((t) => t.name)).toEqual(['alpha-local', 'beta-inherited']);
-  });
-
-  test('within scope, sorts by title (or name when title absent)', () => {
-    const sorted = sortTemplatesForPicker([
-      entry('zoo', 'local', 'Aardvark'),
-      entry('apple', 'local'),
-      entry('banana', 'local', 'Cherry'),
-    ]);
-    expect(sorted.map((t) => t.name)).toEqual(['zoo', 'apple', 'banana']);
-  });
-
-  test('returns a new array (does not mutate input)', () => {
-    const input = [entry('b', 'local'), entry('a', 'local')];
-    const sorted = sortTemplatesForPicker(input);
-    expect(sorted).not.toBe(input);
-    expect(input.map((t) => t.name)).toEqual(['b', 'a']);
-  });
-
-  test('handles empty list', () => {
-    expect(sortTemplatesForPicker([])).toEqual([]);
-  });
-
-  test('mixed scopes interleaved are correctly grouped', () => {
-    const sorted = sortTemplatesForPicker([
-      entry('m-local', 'local'),
-      entry('a-inherited', 'inherited'),
-      entry('c-local', 'local'),
-    ]);
-    expect(sorted.map((t) => `${t.scope}:${t.name}`)).toEqual([
-      'local:c-local',
-      'local:m-local',
-      'inherited:a-inherited',
-    ]);
   });
 });

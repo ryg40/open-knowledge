@@ -1,4 +1,4 @@
-import { DocsDescription, DocsPage, DocsTitle } from 'fumadocs-ui/page';
+import { DocsPage, DocsTitle } from 'fumadocs-ui/page';
 import type { Metadata } from 'next';
 import { ChangelogTimeline } from '@/components/changelog-timeline';
 import { getChangelogSource } from '@/lib/changelog-source';
@@ -7,7 +7,7 @@ import { CHANGELOG_ROUTE, metaDescription, SITE_NAME, SITE_URL } from '@/lib/sit
 export const dynamic = 'force-static';
 
 const PAGE_TITLE = 'Changelog';
-const PAGE_DESCRIPTION = `Release notes for ${SITE_NAME}.`;
+const PAGE_DESCRIPTION = `Release notes for ${SITE_NAME} v1 and later.`;
 const RSS_ROUTE = `${CHANGELOG_ROUTE}/rss.xml`;
 
 export const metadata: Metadata = {
@@ -37,7 +37,6 @@ export default async function ChangelogPage() {
   return (
     <DocsPage toc={toc} tableOfContent={{ style: 'clerk' }} article={{ className: 'pb-12' }}>
       <DocsTitle>{PAGE_TITLE}</DocsTitle>
-      <DocsDescription>{PAGE_DESCRIPTION}</DocsDescription>
       <ChangelogTimeline releases={releases} />
     </DocsPage>
   );

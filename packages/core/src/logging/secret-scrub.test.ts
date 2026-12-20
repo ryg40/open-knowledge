@@ -4,13 +4,13 @@ import { redactSecrets, SECRET_PATTERN_NAMES, scrubSecrets } from './secret-scru
 describe('scrubbing a serialized JSON payload', () => {
   it('every replacement leaves the payload parseable with its other fields intact', () => {
     const payloads: Record<string, unknown>[] = [
-      { event: 'ok-fs-error', reason: 'EACCES on /Users/alice', docName: 'notes/a' },
+      { event: 'ok-fs-error', reason: 'EACCES on /Users/alice', documentPath: 'notes/a' },
       { home: '/Users/bob', db: 'postgres://u:p@h/x' },
-      { event: 'ok-x', detail: 'authorization: Bearer abc123', docName: 'notes/b' },
-      { event: 'ok-x', authorization: 'Bearer abc123', docName: 'notes/c' },
+      { event: 'ok-x', detail: 'authorization: Bearer abc123', documentPath: 'notes/b' },
+      { event: 'ok-x', authorization: 'Bearer abc123', documentPath: 'notes/c' },
       { a: '/home/alice', b: { c: 'x/y' } },
       { msg: 'content dir /Users/alice missing entry "plan"' },
-      { token: 'ghp_0123456789abcdefghijklmnopqrstuvwxyz', docName: 'notes/d' },
+      { token: 'ghp_0123456789abcdefghijklmnopqrstuvwxyz', documentPath: 'notes/d' },
     ];
     for (const payload of payloads) {
       const parsed = JSON.parse(scrubSecrets(JSON.stringify(payload))) as Record<string, unknown>;
@@ -256,6 +256,25 @@ describe('redactSecrets', () => {
     }
   });
 
+  it('catches AWS, OpenAI, Stripe and Atlassian keys right after a JSON escape and keeps the line parseable', () => {
+    const keys = [
+      `AKIA${'J'.repeat(16)}`,
+      `sk-${'f'.repeat(24)}`,
+      `sk-proj-${'a'.repeat(24)}`,
+      `sk_live_${'d'.repeat(24)}`,
+      `ATATT3x${'a'.repeat(24)}`,
+      `ATBB${'b'.repeat(24)}`,
+    ];
+    for (const key of keys) {
+      for (const before of ['\n', '\t', '\r', '\u001b']) {
+        const line = JSON.stringify({ msg: `upstream error:${before}${key}` });
+        const redacted = redactSecrets(line).redacted;
+        expect(redacted, line).not.toContain(key);
+        expect(() => JSON.parse(redacted)).not.toThrow();
+      }
+    }
+  });
+
   it('catches vendor tokens whatever character comes right before them', () => {
     const tokens = [
       `gho_${'a'.repeat(36)}`,
@@ -372,6 +391,26 @@ describe('redactSecrets', () => {
     expect(result.patterns).toContain('windows-home-path');
     expect(result.redacted).not.toContain('alice');
     expect(result.redacted).toBe(String.raw`opening ~\AppData`);
+  });
+
+  it('scrubs a lowercase Windows profile root written with forward slashes in a span line', () => {
+    const attribute = (key: string, stringValue: string) => ({ key, value: { stringValue } });
+    const line = JSON.stringify({
+      attributes: [
+        attribute('ok.worktree.gitdir', 'c:/users/alice/notes/.git/worktrees/topic'),
+        attribute('ok.home', 'c:/users/alice'),
+      ],
+    });
+
+    const result = redactSecrets(line);
+    expect(result.patterns).toContain('windows-home-path');
+    expect(result.redacted).not.toContain('alice');
+    expect(JSON.parse(result.redacted)).toEqual({
+      attributes: [
+        attribute('ok.worktree.gitdir', '~/notes/.git/worktrees/topic'),
+        attribute('ok.home', '~'),
+      ],
+    });
   });
 
   it('over-redacts prose after a terminal Windows profile root rather than leaking it', () => {

@@ -1,16 +1,17 @@
 /**
  * A doc whose source carries a lazy continuation (an unindented wrapped line inside a list item)
  * rests byte-divergent beyond every normalizeBridge class by design; the fragment still IS
- * `parse(ytext)` (precedent #38).
+ * `parse(ytext)` (precedent #ytext-is-truth).
  */
 
 import { setTimeout as wait } from 'node:timers/promises';
-import { BridgeInvariantViolationError } from '@inkeep/open-knowledge-core';
+import { BridgeInvariantViolationError } from '@inkeep/openknowledge-core';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import * as Y from 'yjs';
 import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
 import {
   assertBridgeInvariant,
+  awaitConvergedServerText,
   createTestClients,
   createTestServer,
   pollUntil,
@@ -42,7 +43,7 @@ function appendParagraph(client: TestClient, text: string): void {
 }
 
 async function captureDocEvents(
-  docName: string,
+  documentPath: string,
   eventName: string,
   fn: () => Promise<void>,
 ): Promise<Record<string, unknown>[]> {
@@ -66,7 +67,7 @@ async function captureDocEvents(
       }
     })
     .filter((e): e is Record<string, unknown> => e !== null)
-    .filter((e) => e.event === eventName && e['doc.name'] === docName);
+    .filter((e) => e.event === eventName && e['doc.name'] === documentPath);
 }
 
 describe('C16: lazy-continuation docs across clients', () => {
@@ -77,10 +78,10 @@ describe('C16: lazy-continuation docs across clients', () => {
         clients[0].ytext.insert(0, LAZY_SOURCE);
       });
       await pollUntil(() => clients[1].ytext.toString().includes('Body text stays.'), 5000);
-      await wait(500);
+      for (const c of clients) await awaitConvergedServerText(server, c);
 
       const events = await captureDocEvents(
-        clients[0].docName,
+        clients[0].documentPath,
         'bridge-split-brain-rederive',
         async () => {
           appendParagraph(clients[1], 'C16-CLIENT-B-WYSIWYG');
@@ -119,7 +120,7 @@ describe('C16: lazy-continuation docs across clients', () => {
         () => serializeFragment(clients[0].fragment).includes('Settled paragraph.'),
         5000,
       );
-      await wait(500);
+      await awaitConvergedServerText(server, clients[0]);
 
       const onesidedPairedOrigin = { context: { paired: true } };
       expect(() => {

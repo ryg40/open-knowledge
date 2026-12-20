@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import {
   getFileExtension,
-  hasSupportedDocumentExtension,
+  inlineDestination,
   replaceFileExtension,
   validateAndCoerceRenameDestination,
 } from './file-tree-rename-validation';
@@ -215,18 +215,6 @@ describe('validateAndCoerceRenameDestination — allow paths', () => {
   });
 });
 
-describe('hasSupportedDocumentExtension', () => {
-  test('recognizes managed markdown extensions case-insensitively', () => {
-    expect(hasSupportedDocumentExtension('foo.md')).toBe(true);
-    expect(hasSupportedDocumentExtension('foo.MDX')).toBe(true);
-  });
-
-  test('returns false for arbitrary file extensions', () => {
-    expect(hasSupportedDocumentExtension('foo.txt')).toBe(false);
-    expect(hasSupportedDocumentExtension('foo')).toBe(false);
-  });
-});
-
 describe('validateAndCoerceRenameDestination — folder short-circuit', () => {
   test('folder rename always allows the destination as-is (no extension to preserve)', () => {
     expect(validateAndCoerceRenameDestination('meetings', 'archived-meetings', true)).toEqual({
@@ -346,7 +334,7 @@ describe('validateAndCoerceRenameDestination — doubled document extension', ()
     });
   });
 
-  test('a doubled asset extension is left alone (no docName round-trip to break)', () => {
+  test('a doubled asset extension is left alone (no documentPath round-trip to break)', () => {
     expect(
       validateAndCoerceRenameDestination('media/photo.png', 'media/photo.png.png', false),
     ).toEqual({
@@ -369,10 +357,39 @@ describe('validateAndCoerceRenameDestination — doubled document extension', ()
     });
   });
 
-  test('a stem-less destination is left alone (docName `.md` still resolves to its own file)', () => {
+  test('a stem-less destination is left alone (documentPath `.md` still resolves to its own file)', () => {
     expect(validateAndCoerceRenameDestination('foo.md', '.md.md', false)).toEqual({
       kind: 'allow',
       destinationPath: '.md.md',
+    });
+  });
+});
+
+describe('inline destination', () => {
+  test('trims the typed leaf and validates the retained extension', () => {
+    expect(inlineDestination('docs/a.md', ' .private ', false)).toEqual({
+      ok: true,
+      path: 'docs/.private.md',
+    });
+    expect(inlineDestination('docs/a.md', 'x'.repeat(253), false)).toMatchObject({
+      ok: false,
+      reason: 'too-long',
+    });
+    expect(inlineDestination('docs/a.md', 'notes..v2.md', false)).toEqual({
+      ok: true,
+      path: 'docs/notes..v2.md',
+    });
+  });
+  test.each(['CON', 'bad.', 'a/b', 'a//b', 'a\t', 'what?.md'])(
+    'refuses %j as a filename',
+    (raw) => {
+      expect(inlineDestination('docs/a.md', raw, false).ok).toBe(false);
+    },
+  );
+  test('a rename cannot implicitly change an existing parent', () => {
+    expect(inlineDestination(' docs/a.md', ' ok ', false)).toMatchObject({
+      ok: false,
+      segment: ' docs',
     });
   });
 });

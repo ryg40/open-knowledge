@@ -1,13 +1,12 @@
 import { useSyncExternalStore } from 'react';
 
 export interface TimelineDiffView {
-  docName: string;
-  sha: string;
-  parentSha: string | null;
+  documentPath: string;
+  version: string;
+  parentVersion: string | null;
   laterEdits: number;
-  authorName: string;
-  relativeTime: string;
-  absoluteTime: string;
+  authorLabel: string;
+  timestamp: string;
 }
 
 let current: TimelineDiffView | null = null;
@@ -36,10 +35,10 @@ function subscribe(callback: () => void): () => void {
   };
 }
 
-function getSnapshot(): TimelineDiffView | null {
+export function getTimelineDiffSnapshot(): TimelineDiffView | null {
   return current;
 }
 
 export function useTimelineDiffView(): TimelineDiffView | null {
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  return useSyncExternalStore(subscribe, getTimelineDiffSnapshot, getTimelineDiffSnapshot);
 }

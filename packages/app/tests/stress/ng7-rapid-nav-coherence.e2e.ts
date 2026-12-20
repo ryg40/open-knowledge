@@ -34,7 +34,7 @@ test.describe('NG7 Pattern D — rapid-nav coherence', () => {
       (target: string) =>
         Boolean(window.__activeProvider?.isSynced) &&
         window.__activeProvider?.configuration?.name === target,
-      docB,
+      `${docB}.md`,
       { timeout: 30_000 },
     );
     await expect(
@@ -63,10 +63,10 @@ test.describe('NG7 Pattern D — rapid-nav coherence', () => {
             const detail = (m as unknown as { detail?: { devtools?: { properties?: unknown } } })
               .detail;
             const props = (detail?.devtools?.properties ?? []) as Array<[string, string]>;
-            return props.find(([k]) => k === 'docName')?.[1] === targetDoc;
+            return props.find(([k]) => k === 'documentPath')?.[1] === targetDoc;
           });
       },
-      { targetDoc: docA, since: navStartTime },
+      { targetDoc: `${docA}.md`, since: navStartTime },
       { timeout: 30_000 },
     );
     const aSettleMarks = await page.evaluate(
@@ -83,13 +83,13 @@ test.describe('NG7 Pattern D — rapid-nav coherence', () => {
             const detail = (m as unknown as { detail?: { devtools?: { properties?: unknown } } })
               .detail;
             const props = (detail?.devtools?.properties ?? []) as Array<[string, string]>;
-            const docName = props.find(([k]) => k === 'docName')?.[1];
+            const documentPath = props.find(([k]) => k === 'documentPath')?.[1];
             const reason = props.find(([k]) => k === 'reason')?.[1];
-            return { name: m.name, docName, reason };
+            return { name: m.name, documentPath, reason };
           })
-          .filter((m) => m.docName === targetDoc);
+          .filter((m) => m.documentPath === targetDoc);
       },
-      { targetDoc: docA, since: navStartTime },
+      { targetDoc: `${docA}.md`, since: navStartTime },
     );
     expect(aSettleMarks.length).toBeGreaterThanOrEqual(1);
     const validReasons = new Set([undefined, 'aborted']);

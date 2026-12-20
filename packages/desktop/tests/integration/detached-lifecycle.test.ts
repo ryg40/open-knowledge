@@ -1,19 +1,20 @@
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { SERVER_EXIT_LOG } from '@inkeep/open-knowledge-core';
-import { getLocalDir, isProcessAlive } from '@inkeep/open-knowledge-server';
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { SERVER_EXIT_LOG } from '@inkeep/openknowledge-core';
+import { getLocalDir, isProcessAlive } from '@inkeep/openknowledge-server';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { attachServerExitObserver } from '../../src/main/server-exit-observer.ts';
 import {
   createServerExitRecorder,
   type ServerExitRecord,
 } from '../../src/main/server-exit-record.ts';
-import { configureProjectGitRepositories } from '../support/git-fixture.test-helper.ts';
+import { configureBrainGitRepositories } from '../support/git-fixture.test-helper.ts';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CLI_MJS_PATH = resolve(HERE, '../../../cli/dist/cli.mjs');
@@ -61,17 +62,23 @@ function getPgid(pid: number): number | null {
 
 describe('detached-server lifecycle integration', () => {
   let tmpDir: string;
+  let isolatedHome: string;
 
   beforeEach(async () => {
     tmpDir = await mkdtemp(resolve(tmpdir(), 'ok-detached-lifecycle-'));
-    const okDir = resolve(tmpDir, '.ok');
+    isolatedHome = await mkdtemp(resolve(tmpdir(), 'ok-detached-home-'));
+    vi.stubEnv('HOME', isolatedHome);
+    vi.stubEnv('USERPROFILE', isolatedHome);
+    const okDir = resolve(tmpDir, '.openknowledge');
     mkdirSync(okDir, { recursive: true });
     writeFileSync(resolve(okDir, 'config.yml'), '', 'utf-8');
     writeFileSync(resolve(okDir, '.gitignore'), '', 'utf-8');
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await rm(tmpDir, { recursive: true, force: true });
+    await rm(isolatedHome, { recursive: true, force: true });
   });
 
   test('spawn-detached CLI is in its own process group + survives parent exit', async () => {
@@ -80,7 +87,9 @@ describe('detached-server lifecycle integration', () => {
         `CLI dist not built at ${CLI_MJS_PATH}. Run 'pnpm build' from packages/cli first.`,
       );
     }
-    const lockDir = resolve(tmpDir, '.ok', 'local');
+    const lockDir = getLocalDir(tmpDir);
+    const logPath = join(isolatedHome, 'server.log');
+    const logFd = openSync(logPath, 'w');
 
     const child = spawn(process.execPath, [CLI_MJS_PATH, 'start', '--port', '0'], {
       env: {
@@ -89,13 +98,22 @@ describe('detached-server lifecycle integration', () => {
         NODE_ENV: 'test',
       },
       detached: true,
-      stdio: 'ignore',
+      stdio: ['ignore', logFd, logFd],
       cwd: tmpDir,
     });
+    closeSync(logFd);
     child.unref();
 
+    let lock: ServerLockMetadata | null = null;
     try {
-      const lock = await waitForLock(lockDir);
+      try {
+        lock = await waitForLock(lockDir);
+      } catch (cause) {
+        throw new Error(
+          `Detached server failed to become ready:\n${readFileSync(logPath, 'utf8')}`,
+          { cause },
+        );
+      }
 
       expect(lock.port).toBeGreaterThan(0);
       expect(lock.pid).toBe(child.pid as number);
@@ -112,10 +130,10 @@ describe('detached-server lifecycle integration', () => {
         expect(pgid).not.toBe(myPgid);
       }
 
-      await configureProjectGitRepositories(tmpDir, `http://127.0.0.1:${lock.port}`);
+      await configureBrainGitRepositories(tmpDir, `http://127.0.0.1:${lock.port}`);
     } finally {
       child.kill('SIGKILL');
-      await wait(200);
+      if (child.exitCode === null && child.signalCode === null) await once(child, 'exit');
     }
   }, 60_000);
 
@@ -180,6 +198,7 @@ describe('detached-server lifecycle integration', () => {
     warnings: string[];
   }> {
     const lockDir = getLocalDir(tmpDir);
+    mkdirSync(lockDir, { recursive: true });
     const child = spawn(process.execPath, ['-e', script], { detached: true, stdio: 'ignore' });
     await new Promise<void>((res, rej) => {
       child.once('spawn', res);

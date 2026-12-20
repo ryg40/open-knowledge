@@ -1,4 +1,4 @@
-import { createTargetNamespace, toWikiLinkSlug } from '@inkeep/open-knowledge-core';
+import { createTargetNamespace, toWikiLinkSlug } from '@inkeep/openknowledge-core';
 import { beforeEach, describe, expect, test } from 'vitest';
 import {
   resetLinkValidationPolicyForTest,
@@ -72,7 +72,7 @@ describe('computeLinkResolutionState', () => {
 
   test('root-absolute doc href with cache, target exists → resolved', () => {
     expect(
-      computeLinkResolutionState('/docs/page.md', 'README', makeCache({ pages: ['docs/page'] })),
+      computeLinkResolutionState('/docs/page.md', 'README', makeCache({ pages: ['docs/page.md'] })),
     ).toBe('resolved');
   });
 
@@ -89,14 +89,14 @@ describe('computeLinkResolutionState', () => {
   });
 
   test('doc href with cache, target exists → resolved', () => {
-    const cache = makeCache({ pages: ['OTHER'] });
+    const cache = makeCache({ pages: ['OTHER.md'] });
     expect(computeLinkResolutionState('./OTHER.md', 'README', cache)).toBe('resolved');
   });
 
   test('doc href with cache, target missing → unresolved', () => {
-    const cache = makeCache({ pages: ['OTHER'] });
+    const cache = makeCache({ pages: ['OTHER.md'] });
     expect(computeLinkResolutionState('./NONEXISTENT.md', 'README', cache)).toBe('unresolved');
-    expect(computeLinkResolutionState('./bug-reports/dima/test/foo', 'README', cache)).toBe(
+    expect(computeLinkResolutionState('./bug-reports/alex/test/foo', 'README', cache)).toBe(
       'unresolved',
     );
   });
@@ -132,7 +132,7 @@ describe('computeLinkResolutionState', () => {
   });
 
   test('a document href spelled in NFC resolves to the NFD page', () => {
-    const cache = makeCache({ pages: ['people/Rene\u0301'], folderPaths: ['people'] });
+    const cache = makeCache({ pages: ['people/Rene\u0301.md'], folderPaths: ['people'] });
     expect(computeLinkResolutionState('./people/Ren\u00e9.md', 'README', cache)).toBe('resolved');
     expect(computeLinkResolutionState('./people/Ren\u00e9', 'README', cache)).toBe('resolved');
   });
@@ -197,18 +197,33 @@ describe('computeLinkResolutionState', () => {
     expect(computeLinkResolutionState('./data/example.csv', 'README', cache)).toBe('unresolved');
   });
 
+  test('an href with a file extension that names a document resolves to that document', () => {
+    const cache = makeCache({
+      pages: ['docs/script.py', 'code/data.json', 'code/Café.ts'],
+      assetPaths: ['media/photo.png'],
+      filePaths: [],
+    });
+    expect(computeLinkResolutionState('docs/script.py', 'R2Code', cache)).toBe('resolved');
+    expect(computeLinkResolutionState('code/data.json', 'R2Code', cache)).toBe('resolved');
+    expect(computeLinkResolutionState('../docs/script.py', 'code/Rel', cache)).toBe('resolved');
+    expect(computeLinkResolutionState('/docs/script.py', 'code/Rel', cache)).toBe('resolved');
+    expect(computeLinkResolutionState('code/Caf%C3%A9.ts', 'R2Code', cache)).toBe('resolved');
+    expect(computeLinkResolutionState('code/missing.py', 'R2Code', cache)).toBe('unresolved');
+    expect(computeLinkResolutionState('media/photo.png', 'R2Code', cache)).toBe('asset');
+  });
+
   test('doc href with cache, target is folder → folder', () => {
     const cache = makeCache({ pages: [], folderPaths: ['subfolder'] });
     expect(computeLinkResolutionState('./subfolder', 'README', cache)).toBe('folder');
   });
 
   test('relative href normalization matches classifyMarkdownHref', () => {
-    const cache = makeCache({ pages: ['topic/page'] });
+    const cache = makeCache({ pages: ['topic/page.md'] });
     expect(computeLinkResolutionState('./page.md', 'topic/other', cache)).toBe('resolved');
   });
 
   test('deterministic — repeated calls with same inputs produce same output', () => {
-    const cache = makeCache({ pages: ['A'] });
+    const cache = makeCache({ pages: ['A.md'] });
     const first = computeLinkResolutionState('./A.md', 'README', cache);
     const second = computeLinkResolutionState('./A.md', 'README', cache);
     const third = computeLinkResolutionState('./A.md', 'README', cache);
@@ -220,7 +235,7 @@ describe('computeLinkResolutionState', () => {
 
 describe('computeLinkResolutionAttrs', () => {
   test('returns data-resolution-state attr for valid href', () => {
-    const cache = makeCache({ pages: ['OTHER'] });
+    const cache = makeCache({ pages: ['OTHER.md'] });
     const mark = makeMarkInfo({ href: './OTHER.md' });
     const result = computeLinkResolutionAttrs(mark, cache, 'README');
     expect(result).toEqual({ 'data-resolution-state': 'resolved' });
@@ -281,8 +296,69 @@ describe('computeLinkResolutionAttrs', () => {
     });
   });
 
+  test('an inline wiki embed the server left unresolved resolves its folder target from the brain root by the wiki rule', () => {
+    const cache = makeCache({
+      pages: ['R2Wiki', 'sub/deep/Rel'],
+      assetPaths: ['media/photo.png', 'Assets/Mixed/pic.png'],
+      filePaths: [],
+    });
+    const embed = (target: string) =>
+      makeMarkInfo({ href: target, target, sourceForm: 'wikiembed' });
+    expect(computeLinkResolutionAttrs(embed('assets/mixed/pic.png'), cache, 'R2Wiki')).toEqual({
+      'data-resolution-state': 'asset',
+    });
+    expect(computeLinkResolutionAttrs(embed('media/photo.png'), cache, 'sub/deep/Rel')).toEqual({
+      'data-resolution-state': 'asset',
+    });
+    expect(computeLinkResolutionAttrs(embed('media/nothere.png'), cache, 'R2Wiki')).toEqual({
+      'data-resolution-state': 'unresolved',
+    });
+  });
+
+  test('an inline wiki embed of a bare file name the server left unresolved resolves to that file', () => {
+    const cache = makeCache({
+      pages: ['R2Wiki'],
+      assetPaths: ['media/photo.png', 'a/b/twin.png', 'zz/twin.png'],
+      filePaths: [],
+    });
+    const embed = (target: string) =>
+      makeMarkInfo({ href: target, target, sourceForm: 'wikiembed' });
+    expect(computeLinkResolutionAttrs(embed('photo.png'), cache, 'R2Wiki')).toEqual({
+      'data-resolution-state': 'asset',
+    });
+    expect(computeLinkResolutionAttrs(embed('twin.png'), cache, 'a/Near')).toEqual({
+      'data-resolution-state': 'asset',
+    });
+    expect(computeLinkResolutionAttrs(embed('nothere.png'), cache, 'R2Wiki')).toEqual({
+      'data-resolution-state': 'unresolved',
+    });
+  });
+
+  test('an inline wiki embed of a file name a text document holds resolves to that document, and one only a page name carries does not', () => {
+    const cache: PageListCacheSnapshot = {
+      ...makeCache({
+        pages: ['R2Wiki', 'data/report.csv', 'scripts/run.py'],
+        assetPaths: [],
+        filePaths: [],
+      }),
+      pageExtensions: new Map([
+        ['R2Wiki', '.md'],
+        ['data/report.csv', ''],
+        ['scripts/run.py', '.md'],
+      ]),
+    };
+    const embed = (target: string) =>
+      makeMarkInfo({ href: target, target, sourceForm: 'wikiembed' });
+    expect(computeLinkResolutionAttrs(embed('report.csv'), cache, 'R2Wiki')).toEqual({
+      'data-resolution-state': 'resolved',
+    });
+    expect(computeLinkResolutionAttrs(embed('run.py'), cache, 'R2Wiki')).toEqual({
+      'data-resolution-state': 'unresolved',
+    });
+  });
+
   test('plain link mark (sourceForm=null) still gets decoration', () => {
-    const cache = makeCache({ pages: ['OTHER'] });
+    const cache = makeCache({ pages: ['OTHER.md'] });
     const mark = makeMarkInfo({ href: './OTHER.md', sourceForm: null });
     expect(computeLinkResolutionAttrs(mark, cache, 'README')).toEqual({
       'data-resolution-state': 'resolved',
@@ -291,13 +367,13 @@ describe('computeLinkResolutionAttrs', () => {
 });
 
 describe('makeLinkResolutionAttrsComputer', () => {
-  test('returns a function that captures sourceDocName', () => {
+  test('returns a function that captures sourceDocumentPath', () => {
     const computer = makeLinkResolutionAttrsComputer('my-doc');
     expect(typeof computer).toBe('function');
   });
 
-  test('bound computer delegates to computeLinkResolutionAttrs with captured docName', () => {
-    const cache = makeCache({ pages: ['my-doc/child'] });
+  test('bound computer delegates to computeLinkResolutionAttrs with captured documentPath', () => {
+    const cache = makeCache({ pages: ['my-doc/child.md'] });
     const computer = makeLinkResolutionAttrsComputer('my-doc/parent');
     const mark = makeMarkInfo({ href: './child.md' });
     expect(computer(mark, cache)).toEqual({ 'data-resolution-state': 'resolved' });
@@ -314,15 +390,17 @@ describe('makeLinkResolutionAttrsComputer', () => {
     expect(computer(makeMarkInfo({ href: './X.md' }), null)).toEqual({
       'data-resolution-state': 'loading',
     });
-    expect(computer(makeMarkInfo({ href: './X.md' }), makeCache({ pages: ['X'] }))).toEqual({
+    expect(computer(makeMarkInfo({ href: './X.md' }), makeCache({ pages: ['X.md'] }))).toEqual({
       'data-resolution-state': 'resolved',
     });
-    expect(computer(makeMarkInfo({ href: './MISSING.md' }), makeCache({ pages: ['X'] }))).toEqual({
+    expect(
+      computer(makeMarkInfo({ href: './MISSING.md' }), makeCache({ pages: ['X.md'] })),
+    ).toEqual({
       'data-resolution-state': 'unresolved',
     });
   });
 
-  test('different docNames produce different closures', () => {
+  test('different documentPaths produce different closures', () => {
     const computer1 = makeLinkResolutionAttrsComputer('doc-a');
     const computer2 = makeLinkResolutionAttrsComputer('doc-b');
     expect(computer1).not.toBe(computer2);
@@ -336,8 +414,8 @@ describe('makeLinkResolutionAttrsComputer', () => {
 });
 
 describe('skill-internal relative links', () => {
-  const SKILL_DOC = '.agents/skills/bake-lume-golden/SKILL';
-  const REF = '.agents/skills/bake-lume-golden/references/per-layer-diagnosis';
+  const SKILL_DOC = '.agents/skills/bake-lume-golden/SKILL.md';
+  const REF = '.agents/skills/bake-lume-golden/references/per-layer-diagnosis.md';
 
   test("a skill's own references/ link resolves against the page cache", () => {
     const cache = makeCache({

@@ -1,16 +1,15 @@
-import type { Principal } from '@inkeep/open-knowledge-core';
-import { parseAgentBodyFields, resolveAgentType } from './agent-id.ts';
+import { parseAgentBodyFields } from './agent-id.ts';
 import { type NormalizedSummary, normalizeSummary } from './agent-write-summary.ts';
+import type { LocalPrincipal } from './principal.ts';
 
 interface ActorMetadata {
   principalId?: string;
-  agentType?: string;
   clientName?: string;
   clientVersion?: string;
   label?: string;
 }
 
-type ActorIdentity =
+export type ActorIdentity =
   | {
       kind: 'agent';
       writerId: string;
@@ -38,7 +37,7 @@ type ActorIdentity =
 
 export function extractActorIdentity(
   body: Record<string, unknown>,
-  getPrincipal: (() => Principal | null) | undefined,
+  getPrincipal: (() => LocalPrincipal | null) | undefined,
 ): ActorIdentity {
   const summary = normalizeSummary(body.summary);
   if (summary.kind === 'invalid') {
@@ -59,7 +58,6 @@ export function extractActorIdentity(
       label: fields.label,
       actor: {
         principalId: principal?.id,
-        agentType: resolveAgentType(fields.clientName),
         clientName: fields.clientName,
         clientVersion: fields.clientVersion,
         label: fields.label,
@@ -72,7 +70,7 @@ export function extractActorIdentity(
     return {
       kind: 'principal',
       writerId: principal.id,
-      displayName: principal.display_name,
+      displayName: principal.displayName,
       colorSeed: principal.id,
       actor: { principalId: principal.id },
       summary,

@@ -1,4 +1,4 @@
-import type { OkBugReportListRow, OkBugReportSendResult } from '@inkeep/open-knowledge-core';
+import type { OkBugReportListRow, OkBugReportSendResult } from '@inkeep/openknowledge-core';
 import { propagation, trace } from '@opentelemetry/api';
 import { W3CTraceContextPropagator } from '@opentelemetry/core';
 import {
@@ -7,6 +7,7 @@ import {
   SimpleSpanProcessor,
 } from '@opentelemetry/sdk-trace-base';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { installWebStorageInNode } from '@/editor/stored-names.test-helper';
 import {
   type BugReportSendBridge,
   type BugReportSendOperation,
@@ -15,6 +16,7 @@ import {
   type CreatedBugReport,
   createBugReportSendManager,
 } from '@/lib/bug-report-send-manager';
+import type { ContactEmailStore } from './contact-email-store';
 
 const ZIP_PATH = '/Users/x/Library/ok/reports/ok-report-2026-08-18-120000.zip';
 const OPERATION_ID = 'ok-report-2026-08-18-120000.zip';
@@ -24,7 +26,7 @@ const OTHER_OPERATION_ID = 'ok-report-2026-08-18-130000.zip';
 const FAILED_RESULT: OkBugReportSendResult = {
   ok: false,
   reason: 'send-failed',
-  fallback: { mailtoUrl: 'mailto:support@inkeep.com?subject=failed' },
+  fallback: { mailtoUrl: 'mailto:support@openknowledge.com?subject=failed' },
 };
 
 function createDeferredBridge() {
@@ -101,6 +103,7 @@ function sendingFill(operation: BugReportSendOperation | undefined): number {
 
 describe('bug-report send manager', () => {
   beforeEach(() => {
+    installWebStorageInNode();
     vi.useFakeTimers();
   });
 
@@ -181,6 +184,33 @@ describe('bug-report send manager', () => {
     await stub.settle(FAILED_RESULT);
   });
 
+  test('a history retry sends the email it is given in place of the remembered one', async () => {
+    const stub = createDeferredBridge();
+    const remembered: ContactEmailStore = {
+      getSnapshot: () => ({ email: 'typed@example.com' }),
+      subscribe: () => () => {},
+      remember: () => {},
+      forget: () => {},
+      syncFromStorage: () => {},
+      install: () => {},
+    };
+    const manager = createBugReportSendManager(() => stub.bridge, remembered);
+
+    manager.startBugReportSend({ kind: 'history-row', row: historyRow() });
+    manager.startBugReportSend({
+      kind: 'history-row',
+      row: historyRow({ zipPath: OTHER_ZIP_PATH }),
+      email: 'account@example.com',
+    });
+
+    expect(stub.calls.map((call) => call.metadata.email)).toEqual([
+      'typed@example.com',
+      'account@example.com',
+    ]);
+    await stub.settle(FAILED_RESULT, 0);
+    await stub.settle(FAILED_RESULT, 1);
+  });
+
   test('the no-intake email draft resolves without failure framing', async () => {
     const stub = createDeferredBridge();
     const manager = createBugReportSendManager(() => stub.bridge);
@@ -189,13 +219,13 @@ describe('bug-report send manager', () => {
     await stub.settle({
       ok: false,
       reason: 'email-draft',
-      fallback: { mailtoUrl: 'mailto:support@inkeep.com?subject=draft' },
+      fallback: { mailtoUrl: 'mailto:support@openknowledge.com?subject=draft' },
     });
 
     expect(manager.get(OPERATION_ID)).toEqual(
       expect.objectContaining({
         status: 'email-draft',
-        mailtoUrl: 'mailto:support@inkeep.com?subject=draft',
+        mailtoUrl: 'mailto:support@openknowledge.com?subject=draft',
       }),
     );
   });
@@ -210,7 +240,7 @@ describe('bug-report send manager', () => {
     expect(manager.get(OPERATION_ID)).toEqual(
       expect.objectContaining({
         status: 'failed',
-        mailtoUrl: 'mailto:support@inkeep.com?subject=failed',
+        mailtoUrl: 'mailto:support@openknowledge.com?subject=failed',
       }),
     );
   });
@@ -223,7 +253,7 @@ describe('bug-report send manager', () => {
     await stub.settle({
       ok: false,
       reason: 'send-in-flight',
-      fallback: { mailtoUrl: 'mailto:support@inkeep.com?subject=inflight' },
+      fallback: { mailtoUrl: 'mailto:support@openknowledge.com?subject=inflight' },
     });
 
     expect(manager.get(OPERATION_ID)?.status).toBe('already-sending');

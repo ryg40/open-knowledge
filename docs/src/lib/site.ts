@@ -1,6 +1,14 @@
-import { STABLE_DMG_URL } from './download-links';
+import { internalCommand, isolatedBuild } from './isolated-build';
 
-export const SITE_URL = 'https://openknowledge.ai';
+export const ISOLATED = isolatedBuild();
+export const CLI_COMMAND = ISOLATED ? internalCommand(ISOLATED.id) : 'openknowledge';
+const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || 'https://openknowledge.ai';
+if (siteUrl !== 'https://openknowledge.ai' && siteUrl !== 'https://openknowledge.com') {
+  throw new Error(
+    `NEXT_PUBLIC_SITE_URL must be https://openknowledge.ai or https://openknowledge.com, got ${JSON.stringify(siteUrl)}`,
+  );
+}
+export const SITE_URL = ISOLATED?.site ?? siteUrl;
 
 export function absoluteSiteUrl(path: string): string {
   return new URL(path, SITE_URL).href;
@@ -8,7 +16,7 @@ export function absoluteSiteUrl(path: string): string {
 export const SITE_NAME = 'OpenKnowledge';
 export const TWITTER_HANDLE = '@OpenKnowledge';
 
-export const GITHUB_URL = 'https://github.com/inkeep/open-knowledge';
+export const GITHUB_URL = 'https://github.com/inkeep/openknowledge';
 export const DISCORD_URL = 'https://discord.gg/VRKk2EaGHN';
 export const CHANGELOG_ROUTE = '/docs/changelog';
 export const LEGAL_ROUTE = '/legal';
@@ -36,16 +44,9 @@ export function metaDescription(
   return `${cut.trimEnd()}…`;
 }
 
-export const DOWNLOAD_URL = STABLE_DMG_URL;
-
 const DOWNLOAD_ROUTE = '/download/stable';
 
-export type DownloadCta =
-  | 'docs-content'
-  | 'docs-sidebar'
-  | 'continue-page'
-  | 'share-splash-fallback'
-  | 'share-splash';
+export type DownloadCta = 'docs-content' | 'docs-sidebar';
 
 export function downloadRouteForCta(cta: DownloadCta): string {
   return `${DOWNLOAD_ROUTE}?utm_content=${encodeURIComponent(cta)}`;

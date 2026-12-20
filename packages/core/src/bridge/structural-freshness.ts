@@ -1,3 +1,4 @@
+import { createJsxSourceCache } from '../markdown/jsx-source-cache.ts';
 import { authoredImageUrl } from '../markdown/resolve-image-url.ts';
 import { type PmStructuralNode, structuralDivergence } from './pm-structural-equivalence.ts';
 
@@ -106,6 +107,7 @@ function firstJsxComponent(root: PmStructuralNode): PmStructuralNode | undefined
 
 export interface StructuralFreshnessCheckerOptions {
   parse: (sourceRaw: string) => PmStructuralNode;
+  canonicalName?: (componentName: string) => string;
   cacheLimit?: number;
 }
 
@@ -113,24 +115,34 @@ export interface StructuralFreshnessChecker {
   isDiverged(node: PmStructuralNode): boolean;
 }
 
+function withCanonicalNames(
+  node: PmStructuralNode,
+  canonicalName: (componentName: string) => string,
+): PmStructuralNode {
+  const name = node.attrs?.componentName;
+  const canonical = typeof name === 'string' ? canonicalName(name) : name;
+  return {
+    ...node,
+    ...(canonical !== name ? { attrs: { ...node.attrs, componentName: canonical } } : {}),
+    ...(node.content
+      ? { content: node.content.map((child) => withCanonicalNames(child, canonicalName)) }
+      : {}),
+  };
+}
+
 export function createStructuralFreshnessChecker(
   opts: StructuralFreshnessCheckerOptions,
 ): StructuralFreshnessChecker {
-  const cacheLimit = opts.cacheLimit ?? 2048;
-  const reparseCache = new Map<string, PmStructuralNode | null>();
+  const reparseCache = createJsxSourceCache<PmStructuralNode | null>(
+    opts.cacheLimit ?? 2048,
+    (node) => JSON.stringify(node).length,
+  );
 
-  const reparsedStripped = (sourceRaw: string): PmStructuralNode | null => {
-    const cached = reparseCache.get(sourceRaw);
-    if (cached !== undefined) return cached;
-    const found = firstJsxComponent(opts.parse(sourceRaw));
-    const value = found ? stripResolverDerivedAttrs(stripMdastPositions(found)) : null;
-    if (reparseCache.size >= cacheLimit) {
-      const oldest = reparseCache.keys().next().value;
-      if (oldest !== undefined) reparseCache.delete(oldest);
-    }
-    reparseCache.set(sourceRaw, value);
-    return value;
-  };
+  const reparsedStripped = (sourceRaw: string): PmStructuralNode | null =>
+    reparseCache(sourceRaw, (ownedSource) => {
+      const found = firstJsxComponent(opts.parse(ownedSource));
+      return found ? stripResolverDerivedAttrs(stripMdastPositions(found)) : null;
+    });
 
   return {
     isDiverged(node) {
@@ -141,7 +153,8 @@ export function createStructuralFreshnessChecker(
       if (typeof sourceRaw !== 'string' || sourceRaw.length === 0) return false;
       const reparsed = reparsedStripped(sourceRaw);
       if (!reparsed) return false;
-      const live = stripResolverDerivedAttrs(stripMdastPositions(node));
+      const stripped = stripResolverDerivedAttrs(stripMdastPositions(node));
+      const live = opts.canonicalName ? withCanonicalNames(stripped, opts.canonicalName) : stripped;
       return structuralDivergence(reparsed, withExactStandInsRestored(reparsed, live));
     },
   };

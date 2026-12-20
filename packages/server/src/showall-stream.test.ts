@@ -1,17 +1,17 @@
 import { chmodSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ASSET_EXTENSIONS, type DocumentListEntry } from '@inkeep/open-knowledge-core';
+import { ASSET_EXTENSIONS, type DocumentListEntry } from '@inkeep/openknowledge-core';
 import { afterAll, afterEach, describe, expect, test, vi } from 'vitest';
 import { createTempDirFactory } from '../../../test-support/temp-dir.test-helper.ts';
+import { createContentFilter, createContentFilterAsync } from './content-filter.ts';
+import { getLogger } from './logger.ts';
 import {
   __getShowAllWalkStatsForTesting,
   __resetShowAllWalkStatsForTesting,
   type StreamShowAllOpts,
   streamShowAllEntries,
   walkContentDirForShowAll,
-} from './api-extension.ts';
-import { createContentFilter, createContentFilterAsync } from './content-filter.ts';
-import { getLogger } from './logger.ts';
+} from './show-all-walk.ts';
 
 const makeTempDir = createTempDirFactory(afterAll);
 
@@ -150,17 +150,14 @@ describe('streamShowAllEntries — abort + laziness', () => {
 });
 
 function entryPath(e: DocumentListEntry): string {
-  return e.kind === 'document' ? e.docName : e.path;
+  return e.kind === 'document' ? e.documentPath : e.path;
 }
 
-describe('streamShowAllEntries — .okignore', () => {
-  test('root patterns hide matching folders from the all-files sidebar', async () => {
-    const dir = realpathSync(makeTempDir('ok-showall-okignore-'));
-    mkdirSync(join(dir, 'src', 'adapters'), { recursive: true });
+describe('streamShowAllEntries — ignore rules', () => {
+  test('the all-files sidebar lists .gitignored folders and built-in skip folders', async () => {
+    const dir = realpathSync(makeTempDir('ok-showall-ignore-file-'));
+    mkdirSync(join(dir, 'src'));
     writeFileSync(join(dir, 'src', 'main.rs'), 'fn main() {}\n');
-    writeFileSync(join(dir, 'src', 'adapters', 'mod.rs'), 'pub mod adapter;\n');
-    mkdirSync(join(dir, 'example'));
-    writeFileSync(join(dir, 'example', 'demo.rs'), 'fn demo() {}\n');
     mkdirSync(join(dir, 'target'));
     writeFileSync(join(dir, 'target', 'debug.bin'), 'build output\n');
     mkdirSync(join(dir, 'generated'));
@@ -168,78 +165,27 @@ describe('streamShowAllEntries — .okignore', () => {
     writeFileSync(join(dir, 'Cargo.toml'), '[package]\nname = "demo"\n');
     writeFileSync(join(dir, '.gitignore'), '/generated/\n');
 
-    const contentFilter = createContentFilter({ projectDir: dir, contentDir: dir });
-    writeFileSync(join(dir, '.okignore'), '/src/\n/example/\n');
-    expect((await contentFilter.rebuildIgnorePatterns()).ok).toBe(true);
+    for (const contentFilter of [
+      createContentFilter({ projectDir: dir, contentDir: dir }),
+      await createContentFilterAsync({ projectDir: dir, contentDir: dir }),
+    ]) {
+      expect(contentFilter.isDirExcluded('generated')).toBe(true);
+      const { entries } = await drain(
+        streamShowAllEntries({
+          contentDir: dir,
+          contentFilter,
+          dirFilter: null,
+          maxEntries: 50_000,
+          maxDepth: 1,
+        }),
+      );
+      const paths = entries.map(entryPath);
 
-    const { entries } = await drain(
-      streamShowAllEntries({
-        contentDir: dir,
-        contentFilter,
-        dirFilter: null,
-        maxEntries: 50_000,
-        maxDepth: 1,
-      }),
-    );
-    const paths = entries.map(entryPath);
-
-    expect(paths).not.toContain('src');
-    expect(paths).not.toContain('example');
-    expect(paths).toContain('target');
-    expect(paths).toContain('generated');
-    expect(paths).toContain('Cargo.toml');
-  });
-
-  test('async content filters apply the same all-files hide rules', async () => {
-    const dir = realpathSync(makeTempDir('ok-showall-okignore-async-'));
-    mkdirSync(join(dir, 'src'));
-    writeFileSync(join(dir, 'src', 'main.rs'), 'fn main() {}\n');
-    mkdirSync(join(dir, 'target'));
-    writeFileSync(join(dir, 'target', 'debug.bin'), 'build output\n');
-    writeFileSync(join(dir, '.okignore'), '/src/\n');
-
-    const contentFilter = await createContentFilterAsync({
-      projectDir: dir,
-      contentDir: dir,
-    });
-    const { entries } = await drain(
-      streamShowAllEntries({
-        contentDir: dir,
-        contentFilter,
-        dirFilter: null,
-        maxEntries: 50_000,
-        maxDepth: 1,
-      }),
-    );
-    const paths = entries.map(entryPath);
-
-    expect(paths).not.toContain('src');
-    expect(paths).toContain('target');
-  });
-
-  test('nested .okignore patterns hide matching folders from the all-files sidebar', async () => {
-    const dir = realpathSync(makeTempDir('ok-showall-okignore-nested-'));
-    mkdirSync(join(dir, 'docs', 'drafts'), { recursive: true });
-    writeFileSync(join(dir, 'docs', 'drafts', 'wip.md'), '# Draft\n');
-    writeFileSync(join(dir, 'docs', 'guide.md'), '# Guide\n');
-    writeFileSync(join(dir, 'docs', '.okignore'), 'drafts/\n');
-
-    const contentFilter = createContentFilter({ projectDir: dir, contentDir: dir });
-    const { entries } = await drain(
-      streamShowAllEntries({
-        contentDir: dir,
-        contentFilter,
-        dirFilter: null,
-        maxEntries: 50_000,
-        maxDepth: 2,
-      }),
-    );
-    const paths = entries.map(entryPath);
-
-    expect(paths).toContain('docs');
-    expect(paths).toContain('docs/guide');
-    expect(paths).not.toContain('docs/drafts');
-    expect(paths).not.toContain('docs/drafts/wip');
+      expect(paths).toContain('src');
+      expect(paths).toContain('target');
+      expect(paths).toContain('generated');
+      expect(paths).toContain('Cargo.toml');
+    }
   });
 });
 
@@ -259,7 +205,7 @@ describe('streamShowAllEntries — level-order emission (PRD-6858)', () => {
     for (let f = 0; f < 5; f++) {
       const name = `root-file-${f}`;
       writeFileSync(join(dir, `${name}.md`), `# ${name}\n`);
-      rootDocs.push(name);
+      rootDocs.push(`${name}.md`);
     }
     return { dir, rootFolders, rootDocs };
   }
@@ -317,7 +263,7 @@ describe('streamShowAllEntries — level-order emission (PRD-6858)', () => {
     expect(truncated).toBe(false);
 
     const paths = entries.map(entryPath);
-    expect(paths.toSorted()).toEqual(['full', 'hollow', 'top']);
+    expect(paths.toSorted()).toEqual(['full', 'hollow', 'top.md']);
 
     const full = entries.find((e) => e.kind === 'folder' && e.path === 'full');
     const hollow = entries.find((e) => e.kind === 'folder' && e.path === 'hollow');
@@ -325,7 +271,7 @@ describe('streamShowAllEntries — level-order emission (PRD-6858)', () => {
     expect(hollow?.kind === 'folder' && hollow.hasChildren).toBe(false);
   });
 
-  test('co-located .md and .mdx emit separate extension-qualified document rows', async () => {
+  test('co-located .md and .mdx emit separate document rows', async () => {
     const dir = realpathSync(makeTempDir('ok-showall-doc-ext-collision-'));
     writeFileSync(join(dir, 'foo.md'), '# Markdown\n');
     writeFileSync(join(dir, 'foo.mdx'), '# MDX\n');
@@ -343,19 +289,19 @@ describe('streamShowAllEntries — level-order emission (PRD-6858)', () => {
     const docs = entries.filter((e) => e.kind === 'document');
     expect(
       docs
-        .map((doc) => ({ docName: doc.docName, docExt: doc.docExt, size: doc.size }))
-        .toSorted((a, b) => a.docName.localeCompare(b.docName)),
+        .map((doc) => ({ documentPath: doc.documentPath, docExt: doc.docExt, size: doc.size }))
+        .toSorted((a, b) => a.documentPath.localeCompare(b.documentPath)),
     ).toEqual([
-      { docName: 'bar', docExt: '.mdx', size: Buffer.byteLength('# Bar\n') },
-      { docName: 'foo.md', docExt: '.md', size: Buffer.byteLength('# Markdown\n') },
-      { docName: 'foo.mdx', docExt: '.mdx', size: Buffer.byteLength('# MDX\n') },
+      { documentPath: 'bar.mdx', docExt: '.mdx', size: Buffer.byteLength('# Bar\n') },
+      { documentPath: 'foo.md', docExt: '.md', size: Buffer.byteLength('# Markdown\n') },
+      { documentPath: 'foo.mdx', docExt: '.mdx', size: Buffer.byteLength('# MDX\n') },
     ]);
     expect(entries.some((entry) => entry.kind === 'folder' && entry.path === 'folder.mdx')).toBe(
       true,
     );
   });
 
-  test('escaping same-stem symlink does not force admitted document to extension-qualified row', async () => {
+  test('an escaping same-stem symlink leaves only the admitted document row', async () => {
     const dir = realpathSync(makeTempDir('ok-showall-doc-ext-symesc-'));
     const outside = realpathSync(makeTempDir('ok-showall-doc-ext-outside-'));
     writeFileSync(join(dir, 'foo.md'), '# Markdown\n');
@@ -371,8 +317,8 @@ describe('streamShowAllEntries — level-order emission (PRD-6858)', () => {
     expect(truncated).toBe(false);
 
     const docs = entries.filter((e) => e.kind === 'document');
-    expect(docs.map((doc) => ({ docName: doc.docName, docExt: doc.docExt }))).toEqual([
-      { docName: 'foo', docExt: '.md' },
+    expect(docs.map((doc) => ({ documentPath: doc.documentPath, docExt: doc.docExt }))).toEqual([
+      { documentPath: 'foo.md', docExt: '.md' },
     ]);
   });
 });
@@ -389,7 +335,7 @@ describe('streamShowAllEntries — cap accounting boundary quirks', () => {
 
     const { entries, truncated } = await drain(streamShowAllEntries(streamOptsFor(dir, CAP)));
     expect(entries.length).toBe(CAP);
-    expect(entries.map(entryPath).toSorted()).toEqual(['f-0', 'f-1', 'f-2', 'sub']);
+    expect(entries.map(entryPath).toSorted()).toEqual(['f-0.md', 'f-1.md', 'f-2.md', 'sub']);
     expect(truncated).toBe(true);
   });
 
@@ -429,10 +375,10 @@ describe('streamShowAllEntries — unreadable directory mid-queue', () => {
         );
 
         const paths = entries.map(entryPath);
-        expect(paths).not.toContain('locked/hidden');
-        expect(paths).toContain('root');
+        expect(paths).not.toContain('locked/hidden.md');
+        expect(paths).toContain('root.md');
         expect(paths).toContain('open');
-        expect(paths).toContain('open/visible');
+        expect(paths).toContain('open/visible.md');
         expect(truncated).toBe(false);
 
         const lockedWarn = warnSpy.mock.calls.find(
@@ -459,8 +405,12 @@ describe('streamShowAllEntries — .base/.canvas mediaKind', () => {
 
     const { entries } = await drain(streamShowAllEntries(streamOptsFor(dir, 50_000)));
 
-    const baseEntry = entries.find((e) => e.kind === 'asset' && e.docName === 'Characters.base');
-    const canvasEntry = entries.find((e) => e.kind === 'asset' && e.docName === 'Board.canvas');
+    const baseEntry = entries.find(
+      (e) => e.kind === 'asset' && e.documentPath === 'Characters.base',
+    );
+    const canvasEntry = entries.find(
+      (e) => e.kind === 'asset' && e.documentPath === 'Board.canvas',
+    );
 
     expect(baseEntry).toBeDefined();
     expect(baseEntry?.kind === 'asset' && baseEntry.mediaKind).toBe('text');
@@ -488,7 +438,9 @@ describe('streamShowAllEntries — symlinked directories', () => {
   }
 
   function pathsOf(entries: DocumentListEntry[]): string[] {
-    return entries.map((e) => (e.kind === 'folder' ? (e.path ?? '') : (e.docName ?? e.path ?? '')));
+    return entries.map((e) =>
+      e.kind === 'folder' ? (e.path ?? '') : (e.documentPath ?? e.path ?? ''),
+    );
   }
 
   test('emits each symlinked directory as a folder without recursing into it', async () => {
@@ -503,8 +455,8 @@ describe('streamShowAllEntries — symlinked directories', () => {
       expect(f?.hasChildren).toBe(true);
     }
     const paths = pathsOf(entries);
-    expect(paths).toContain('canonical-folder/note-one');
-    expect(paths).toContain('canonical-folder/nested/deep');
+    expect(paths).toContain('canonical-folder/note-one.md');
+    expect(paths).toContain('canonical-folder/nested/deep.md');
     expect(paths.some((p) => p.startsWith('alias-A/'))).toBe(false);
     expect(paths.some((p) => p.startsWith('alias-B/'))).toBe(false);
   });
@@ -515,7 +467,7 @@ describe('streamShowAllEntries — symlinked directories', () => {
       streamShowAllEntries({ ...streamOptsFor(dir, 50_000), dirFilter: 'alias-A' }),
     );
     const paths = pathsOf(entries);
-    expect(paths).toContain('alias-A/note-one');
+    expect(paths).toContain('alias-A/note-one.md');
     expect(paths).toContain('alias-A/nested');
   });
 
@@ -549,24 +501,27 @@ describe('streamShowAllEntries — showOk reveal', () => {
   function makeOkFixture(): string {
     const dir = realpathSync(makeTempDir('ok-showall-showok-'));
     writeFileSync(join(dir, 'note.md'), '# note\n');
-    mkdirSync(join(dir, '.ok', 'templates'), { recursive: true });
-    writeFileSync(join(dir, '.ok', 'config.yml'), 'content:\n  dir: .\n');
-    writeFileSync(join(dir, '.ok', 'templates', 'daily.md'), '# Daily\n');
-    mkdirSync(join(dir, '.ok', 'skills', 'demo'), { recursive: true });
-    writeFileSync(join(dir, '.ok', 'skills', 'demo', 'SKILL.md'), '# Demo skill\n');
-    mkdirSync(join(dir, '.ok', 'worktrees', 'checkout'), { recursive: true });
-    writeFileSync(join(dir, '.ok', 'worktrees', 'checkout', 'README.md'), '# checkout\n');
-    mkdirSync(join(dir, '.ok', 'local'), { recursive: true });
-    writeFileSync(join(dir, '.ok', 'local', 'server.lock'), '{}\n');
-    mkdirSync(join(dir, 'notes', '.ok'), { recursive: true });
+    mkdirSync(join(dir, '.openknowledge', 'templates'), { recursive: true });
+    writeFileSync(join(dir, '.openknowledge', 'config.yml'), '');
+    writeFileSync(join(dir, '.openknowledge', 'templates', 'daily.md'), '# Daily\n');
+    mkdirSync(join(dir, '.openknowledge', 'skills', 'demo'), { recursive: true });
+    writeFileSync(join(dir, '.openknowledge', 'skills', 'demo', 'SKILL.md'), '# Demo skill\n');
+    mkdirSync(join(dir, '.openknowledge', 'worktrees', 'checkout'), { recursive: true });
+    writeFileSync(
+      join(dir, '.openknowledge', 'worktrees', 'checkout', 'README.md'),
+      '# checkout\n',
+    );
+    mkdirSync(join(dir, '.openknowledge', 'local'), { recursive: true });
+    writeFileSync(join(dir, '.openknowledge', 'local', 'server.lock'), '{}\n');
+    mkdirSync(join(dir, 'notes', '.openknowledge'), { recursive: true });
     writeFileSync(join(dir, 'notes', 'page.md'), '# page\n');
-    writeFileSync(join(dir, 'notes', '.ok', 'frontmatter.yml'), 'title: Notes\n');
+    writeFileSync(join(dir, 'notes', '.openknowledge', 'frontmatter.yml'), 'title: Notes\n');
     mkdirSync(join(dir, 'node_modules', 'pkg'), { recursive: true });
     writeFileSync(join(dir, 'node_modules', 'pkg', 'x.md'), '# x\n');
     return dir;
   }
 
-  test('showOk surfaces .ok rows in place, excluding worktrees and local at every depth', async () => {
+  test('showOk surfaces .openknowledge rows in place, excluding worktrees and local at every depth', async () => {
     const dir = makeOkFixture();
     const { entries, truncated } = await drain(
       streamShowAllEntries({ ...streamOptsFor(dir, 50_000), showOk: true }),
@@ -574,59 +529,70 @@ describe('streamShowAllEntries — showOk reveal', () => {
     expect(truncated).toBe(false);
 
     const paths = entries.map(entryPath);
-    expect(paths).toContain('note');
-    expect(paths).toContain('.ok');
-    expect(paths).toContain('.ok/config.yml');
-    expect(paths).toContain('.ok/templates');
-    expect(paths).toContain('.ok/templates/daily');
-    expect(paths).toContain('.ok/skills/demo/SKILL');
-    expect(paths).toContain('notes/.ok');
-    expect(paths).toContain('notes/.ok/frontmatter.yml');
-    expect(paths.some((p) => p.startsWith('.ok/worktrees'))).toBe(false);
-    expect(paths.some((p) => p.startsWith('.ok/local'))).toBe(false);
+    expect(paths).toContain('note.md');
+    expect(paths).toContain('.openknowledge');
+    expect(paths).toContain('.openknowledge/config.yml');
+    expect(paths).toContain('.openknowledge/templates');
+    expect(paths).toContain('.openknowledge/templates/daily.md');
+    expect(paths).toContain('.openknowledge/skills/demo/SKILL.md');
+    expect(paths).toContain('notes/.openknowledge');
+    expect(paths).toContain('notes/.openknowledge/frontmatter.yml');
+    expect(paths.some((p) => p.startsWith('.openknowledge/worktrees'))).toBe(false);
+    expect(paths.some((p) => p.startsWith('.openknowledge/local'))).toBe(false);
     expect(paths.some((p) => p.startsWith('node_modules'))).toBe(false);
 
-    const daily = entries.find((e) => e.kind === 'document' && e.docName === '.ok/templates/daily');
+    const daily = entries.find(
+      (e) => e.kind === 'document' && e.documentPath === '.openknowledge/templates/daily.md',
+    );
     expect(daily).toBeDefined();
-    const config = entries.find((e) => e.kind === 'asset' && e.path === '.ok/config.yml');
+    const config = entries.find(
+      (e) => e.kind === 'asset' && e.path === '.openknowledge/config.yml',
+    );
     expect(config).toBeDefined();
   });
 
-  test('without showOk the same fixture yields no .ok rows (default unchanged)', async () => {
+  test('without showOk the same fixture yields no .openknowledge rows (default unchanged)', async () => {
     const dir = makeOkFixture();
     const { entries } = await drain(streamShowAllEntries(streamOptsFor(dir, 50_000)));
     const paths = entries.map(entryPath);
-    expect(paths.some((p) => p === '.ok' || p.includes('.ok/') || p.endsWith('/.ok'))).toBe(false);
-    expect(paths).toContain('note');
-    expect(paths).toContain('notes/page');
+    expect(
+      paths.some(
+        (p) =>
+          p === '.openknowledge' || p.includes('.openknowledge/') || p.endsWith('/.openknowledge'),
+      ),
+    ).toBe(false);
+    expect(paths).toContain('note.md');
+    expect(paths).toContain('notes/page.md');
   });
 
-  test('maxDepth=1 with showOk yields the .ok folder and its probe sees admitted children', async () => {
+  test('maxDepth=1 with showOk yields the .openknowledge folder and its probe sees admitted children', async () => {
     const dir = makeOkFixture();
     const { entries } = await drain(
       streamShowAllEntries({ ...streamOptsFor(dir, 50_000), showOk: true, maxDepth: 1 }),
     );
-    expect(entries.map(entryPath).toSorted()).toEqual(['.ok', 'note', 'notes']);
-    const okFolder = entries.find((e) => e.kind === 'folder' && e.path === '.ok');
+    expect(entries.map(entryPath).toSorted()).toEqual(['.openknowledge', 'note.md', 'notes']);
+    const okFolder = entries.find((e) => e.kind === 'folder' && e.path === '.openknowledge');
     expect(okFolder?.kind === 'folder' && okFolder.hasChildren).toBe(true);
   });
 
-  test('dirFilter=.ok with showOk lists the .ok children lazily, minus the excluded pair', async () => {
+  test('dirFilter=.openknowledge with showOk lists the .openknowledge children lazily, minus the excluded pair', async () => {
     const dir = makeOkFixture();
     const { entries } = await drain(
       streamShowAllEntries({
         ...streamOptsFor(dir, 50_000),
         showOk: true,
-        dirFilter: '.ok',
+        dirFilter: '.openknowledge',
         maxDepth: 1,
       }),
     );
     expect(entries.map(entryPath).toSorted()).toEqual([
-      '.ok/config.yml',
-      '.ok/skills',
-      '.ok/templates',
+      '.openknowledge/config.yml',
+      '.openknowledge/skills',
+      '.openknowledge/templates',
     ]);
-    const templates = entries.find((e) => e.kind === 'folder' && e.path === '.ok/templates');
+    const templates = entries.find(
+      (e) => e.kind === 'folder' && e.path === '.openknowledge/templates',
+    );
     expect(templates?.kind === 'folder' && templates.hasChildren).toBe(true);
   });
 });

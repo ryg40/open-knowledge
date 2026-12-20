@@ -5,12 +5,14 @@ import { AGENTS } from '@/components/agent-icons';
 import { mcpInstallMarkdown } from '@/components/mcp-install';
 import { LAYERS, PATHS } from '@/components/overview-blocks';
 import { verifyExecMarkdown } from '@/components/verify-exec';
+import { type ComponentPropRow, componentPropRows } from '@/lib/component-type-table';
 import {
   DOWNLOAD_PAGE_HREF,
   DOWNLOAD_TARGETS,
   WEB_APP_HREF,
   WEB_APP_LABEL,
 } from '@/lib/download-targets';
+import { reviewedHtmlPreviews } from '@/lib/html-preview-catalogue';
 import { parseAttributeLiteral } from '@/lib/mdx-attribute-literal';
 import {
   type ComponentDisposition,
@@ -166,16 +168,11 @@ function fence(info: string, body: string): string {
 }
 
 const htmlPreview: ComponentDisposition = (node, api) => {
-  const encoded = api.attribute(node, 'code');
-  if (!encoded)
-    throw new Error('<HtmlPreview> carries its block in a `code` attribute, which is missing.');
-  const html = Buffer.from(encoded, 'base64').toString('utf8');
-  const canonical = (value: string) =>
-    value.replace(/\s+/g, '').replaceAll('-', '+').replaceAll('_', '/').replace(/=+$/, '');
-  if (canonical(Buffer.from(html, 'utf8').toString('base64')) !== canonical(encoded)) {
-    throw new Error('<HtmlPreview> `code` is not valid base64.');
-  }
-  return fence('html preview', html.replace(/\n$/, ''));
+  const id = api.attribute(node, 'id');
+  if (!id || !/^[a-f0-9]{64}$/.test(id)) throw new Error('<HtmlPreview> needs a valid preview id.');
+  const preview = reviewedHtmlPreviews().get(id);
+  if (!preview) throw new Error('<HtmlPreview> id is not in the reviewed catalogue.');
+  return fence('html preview', preview.markup.replace(/\n$/, ''));
 };
 
 const mermaid: ComponentDisposition = (node, api) => {
@@ -200,31 +197,47 @@ const typeTable: ComponentDisposition = (node, api) => {
     throw new Error('<TypeTable type={…}> must be an object of prop descriptors.');
   }
 
-  const rows = Object.entries(props).map(([name, descriptor]) => {
-    if (typeof descriptor !== 'object' || descriptor === null || Array.isArray(descriptor)) {
-      throw new Error(`<TypeTable type={…}> descriptor for \`${name}\` must be an object.`);
-    }
-    const field = (key: string) => {
-      const value = descriptor[key];
-      if (value === undefined || value === null) return '';
-      if (typeof value === 'object') {
-        throw new Error(
-          `<TypeTable type={…}> \`${name}.${key}\` must be a string, number or boolean.`,
-        );
+  return propTable(
+    Object.entries(props).map(([name, descriptor]) => {
+      if (typeof descriptor !== 'object' || descriptor === null || Array.isArray(descriptor)) {
+        throw new Error(`<TypeTable type={…}> descriptor for \`${name}\` must be an object.`);
       }
-      return String(value);
-    };
-    return `| ${codeCell(name)} | ${codeCell(field('type'))} | ${
-      descriptor.required ? 'yes' : 'no'
-    } | ${codeCell(field('default'))} | ${tableCell(field('description'))} |`;
-  });
+      const field = (key: string) => {
+        const value = descriptor[key];
+        if (value === undefined || value === null) return '';
+        if (typeof value === 'object') {
+          throw new Error(
+            `<TypeTable type={…}> \`${name}.${key}\` must be a string, number or boolean.`,
+          );
+        }
+        return String(value);
+      };
+      return {
+        name,
+        type: field('type'),
+        required: Boolean(descriptor.required),
+        default: field('default'),
+        description: field('description'),
+      };
+    }),
+  );
+};
 
+function propTable(rows: readonly ComponentPropRow[]): string {
   return [
     '| Prop | Type | Required | Default | Description |',
     '| --- | --- | --- | --- | --- |',
-    ...rows,
+    ...rows.map(
+      (row) =>
+        `| ${codeCell(row.name)} | ${codeCell(row.type)} | ${row.required ? 'yes' : 'no'} | ${codeCell(
+          row.default ?? '',
+        )} | ${tableCell(row.description ?? '')} |`,
+    ),
   ].join('\n');
-};
+}
+
+const componentTypeTable: ComponentDisposition = (node, api) =>
+  propTable(componentPropRows(requiredLiteral(node, api, 'name')));
 
 const downloadButton: ComponentDisposition = (_node, api) => {
   const builds = DOWNLOAD_TARGETS.map(
@@ -233,7 +246,7 @@ const downloadButton: ComponentDisposition = (_node, api) => {
   return [
     ...builds,
     `- ${markdownLink(WEB_APP_LABEL, api.url(WEB_APP_HREF))}`,
-    `- ${markdownLink('All builds and checksums', DOWNLOAD_PAGE_HREF)}`,
+    `- ${markdownLink('All builds', DOWNLOAD_PAGE_HREF)}`,
   ].join('\n');
 };
 
@@ -279,6 +292,7 @@ export const DOCS_SERIALIZER_REGISTRY: SerializerRegistry = {
   CalloutPreview: callout,
   Card: card,
   Cards: cards,
+  ComponentTypeTable: componentTypeTable,
   CopyPrompt: (node, api) => titledBlockquote(undefined, api.children(node)),
   CtaButton: (node, api) => {
     const href = api.attribute(node, 'href');
@@ -309,6 +323,8 @@ export const DOCS_SERIALIZER_REGISTRY: SerializerRegistry = {
   WhereToStart: whereToStart,
 
   Accordions: 'flatten',
+  PublicInstall: 'flatten',
+  PublicOnly: 'flatten',
   CalloutContainer: 'flatten',
   CalloutDescription: 'flatten',
   CalloutTitle: 'flatten',
@@ -331,7 +347,6 @@ export const DOCS_SERIALIZER_REGISTRY: SerializerRegistry = {
   VideoPreview: 'drop',
 
   Clock: iconLabel,
-  Cloud: iconLabel,
   InlineIcon: iconLabel,
   Undo2: iconLabel,
 

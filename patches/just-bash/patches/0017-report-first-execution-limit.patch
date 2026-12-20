@@ -1,0 +1,457 @@
+diff --git a/packages/just-bash/package.json b/packages/just-bash/package.json
+index 78fdefb7..90c8ef51 100644
+--- a/packages/just-bash/package.json
++++ b/packages/just-bash/package.json
+@@ -68,5 +68,5 @@
+     "build:lib": "esbuild dist/index.js --bundle --splitting --platform=node --format=esm --minify --outdir=dist/bundle --chunk-names=chunks/[name]-[hash] --banner:js='import{createRequire} from\"node:module\";const require=createRequire(import.meta.url);' --external:diff --external:sprintf-js --external:turndown --external:sql.js --external:run --external:@mongodb-js/zstd --external:node-liblzma --external:seek-bzip --external:guarded-fetch",
+     "build:lib:cjs": "esbuild dist/index.js --bundle --platform=node --format=cjs --minify --outfile=dist/bundle/index.cjs --external:diff --external:sprintf-js --external:turndown --external:sql.js --external:run --external:@mongodb-js/zstd --external:node-liblzma --external:seek-bzip --external:guarded-fetch",
+-    "build:browser": "esbuild dist/browser.js --bundle --platform=browser --format=esm --minify --outfile=dist/bundle/browser.js --external:diff --external:sprintf-js --external:turndown --external:guarded-fetch --external:node:zlib --external:@mongodb-js/zstd --external:node-liblzma --external:seek-bzip --define:__BROWSER__=true --alias:node:async_hooks=./src/shims/browser-unsupported.js --alias:node:dns=./src/shims/browser-unsupported.js --alias:node:module=./src/shims/browser-unsupported.js",
++    "build:browser": "esbuild dist/browser.js --bundle --platform=browser --format=esm --minify --outfile=dist/bundle/browser.js --external:diff --external:sprintf-js --external:turndown --external:guarded-fetch --external:node:zlib --external:@mongodb-js/zstd --external:node-liblzma --external:seek-bzip --define:__BROWSER__=true --external:node:async_hooks --alias:node:dns=./src/shims/browser-unsupported.js --alias:node:module=./src/shims/browser-unsupported.js",
+     "build:cli": "esbuild dist/cli/just-bash.js --bundle --splitting --platform=node --format=esm --minify --outdir=dist/bin --entry-names=[name] --chunk-names=chunks/[name]-[hash] --banner:js='#!/usr/bin/env node\nimport{createRequire} from\"node:module\";const require=createRequire(import.meta.url);' --external:sql.js --external:run --external:@mongodb-js/zstd --external:node-liblzma --external:seek-bzip",
+     "build:shell": "esbuild dist/cli/shell.js --bundle --splitting --platform=node --format=esm --minify --outdir=dist/bin/shell --entry-names=[name] --chunk-names=chunks/[name]-[hash] --banner:js='#!/usr/bin/env node\nimport{createRequire} from\"node:module\";const require=createRequire(import.meta.url);' --external:sql.js --external:run --external:@mongodb-js/zstd --external:node-liblzma --external:seek-bzip",
+diff --git a/packages/just-bash/src/Bash.ts b/packages/just-bash/src/Bash.ts
+index eb008cc0..20c52f00 100644
+--- a/packages/just-bash/src/Bash.ts
++++ b/packages/just-bash/src/Bash.ts
+@@ -41,11 +41,14 @@ import {
+ } from "./helpers/env.js";
+ import {
++  activeLimits,
+   ArithmeticError,
+   ExecutionAbortedError,
+   ExecutionLimitError,
+   ExitError,
++  type LimitLatch,
+   PosixFatalError,
+ } from "./interpreter/errors.js";
+ import { cloneArrays } from "./interpreter/helpers/array.js";
++import { getErrorCode, getErrorMessage } from "./interpreter/helpers/errors.js";
+ import {
+   buildBashopts,
+@@ -650,4 +653,15 @@ export class Bash {
+     commandLine: string,
+     options?: ExecOptions,
++  ): Promise<BashExecResult> {
++    const latch: LimitLatch = {};
++    return activeLimits.run(latch, () =>
++      this.execAndClose(commandLine, options, latch),
++    );
++  }
++
++  private async execAndClose(
++    commandLine: string,
++    options: ExecOptions | undefined,
++    latch: LimitLatch,
+   ): Promise<BashExecResult> {
+     const executionScope = new ExecutionScope(this.limits, options?.signal);
+@@ -670,5 +684,15 @@ export class Bash {
+         // The execution error remains the more useful and compatible failure.
+       }
+-      throw error;
++      if (latch.firstLimitType === undefined || getErrorCode(error) === undefined) {
++        throw error;
++      }
++      const failed: BashExecResult = {
++        stdout: "",
++        stderr: `bash: ${sanitizeErrorMessage(getErrorMessage(error))}\n`,
++        exitCode: 1,
++        env: mapToRecordWithExtras(this.state.env, options?.env),
++        limitType: latch.firstLimitType,
++      };
++      return commandLine.trim() ? this.logResult(failed) : failed;
+     }
+
+@@ -685,4 +709,7 @@ export class Bash {
+       };
+     }
++    if (latch.firstLimitType !== undefined) {
++      finalResult = { ...finalResult, limitType: latch.firstLimitType };
++    }
+     return commandLine.trim() ? this.logResult(finalResult) : finalResult;
+   }
+diff --git a/packages/just-bash/src/commands/awk/builtins.ts b/packages/just-bash/src/commands/awk/builtins.ts
+index a3a977a0..88b48304 100644
+--- a/packages/just-bash/src/commands/awk/builtins.ts
++++ b/packages/just-bash/src/commands/awk/builtins.ts
+@@ -620,4 +620,5 @@ export function formatPrintf(
+   values: AwkValue[],
+   maxBytes: number = DEFAULT_AWK_STRING_LIMIT,
++  limitType: "string_length" | "output_size" = "string_length",
+ ): string {
+   let valueIdx = 0;
+@@ -631,5 +632,5 @@ export function formatPrintf(
+       throw new ExecutionLimitError(
+         `formatted string size limit exceeded (${maxBytes} bytes)`,
+-        "string_length",
++        limitType,
+       );
+     }
+diff --git a/packages/just-bash/src/commands/awk/interpreter/statements.ts b/packages/just-bash/src/commands/awk/interpreter/statements.ts
+index 05193b08..51183e9e 100644
+--- a/packages/just-bash/src/commands/awk/interpreter/statements.ts
++++ b/packages/just-bash/src/commands/awk/interpreter/statements.ts
+@@ -29,5 +29,5 @@ function checkAwkOutputSize(ctx: AwkRuntimeContext): void {
+     throw new ExecutionLimitError(
+       `awk: output size limit exceeded (${ctx.maxOutputSize} bytes)`,
+-      "string_length",
++      "output_size",
+       ctx.output,
+     );
+@@ -264,5 +264,10 @@ async function executePrintf(
+       ? Math.max(0, ctx.maxOutputSize - utf8ByteLength(ctx.output))
+       : undefined;
+-  const text = formatPrintf(formatStr, values, remainingOutput);
++  const text = formatPrintf(
++    formatStr,
++    values,
++    remainingOutput,
++    remainingOutput === undefined ? "string_length" : "output_size",
++  );
+
+   if (output) {
+diff --git a/packages/just-bash/src/commands/jq/jq.ts b/packages/just-bash/src/commands/jq/jq.ts
+index 6dab32ec..606a8cfe 100644
+--- a/packages/just-bash/src/commands/jq/jq.ts
++++ b/packages/just-bash/src/commands/jq/jq.ts
+@@ -576,5 +576,5 @@ export const jqCommand: RuntimeCommand = {
+           throw new ExecutionLimitError(
+             `output size limit exceeded (${maxStringLength} bytes)`,
+-            "string_length",
++            "output_size",
+           );
+         }
+@@ -593,5 +593,4 @@ export const jqCommand: RuntimeCommand = {
+           sortKeys,
+           useTab,
+-          limitKind: "string_length",
+         });
+         const textBytes = utf8ByteLength(text);
+@@ -602,5 +601,5 @@ export const jqCommand: RuntimeCommand = {
+           throw new ExecutionLimitError(
+             `output size limit exceeded (${maxStringLength} bytes)`,
+-            "string_length",
++            "output_size",
+           );
+         }
+diff --git a/packages/just-bash/src/commands/printf/escapes.ts b/packages/just-bash/src/commands/printf/escapes.ts
+index 847f8771..9cb6b3ee 100644
+--- a/packages/just-bash/src/commands/printf/escapes.ts
++++ b/packages/just-bash/src/commands/printf/escapes.ts
+@@ -150,4 +150,5 @@ export function applyWidth(
+   precision: number,
+   maxBytes: number = DEFAULT_MAX_FORMAT_BYTES,
++  limitType: "string_length" | "output_size" = "string_length",
+ ): string {
+   assertFormattingInteger(width, maxBytes, "width");
+@@ -169,5 +170,5 @@ export function applyWidth(
+       throw new ExecutionLimitError(
+         `formatted value size limit exceeded (${maxBytes} bytes)`,
+-        "string_length",
++        limitType,
+       );
+     }
+@@ -184,5 +185,5 @@ export function applyWidth(
+     throw new ExecutionLimitError(
+       `formatted value size limit exceeded (${maxBytes} bytes)`,
+-      "string_length",
++      limitType,
+     );
+   }
+diff --git a/packages/just-bash/src/commands/printf/printf.ts b/packages/just-bash/src/commands/printf/printf.ts
+index 251eeb20..9ba05fd2 100644
+--- a/packages/just-bash/src/commands/printf/printf.ts
++++ b/packages/just-bash/src/commands/printf/printf.ts
+@@ -266,5 +266,5 @@ export const printfCommand: RuntimeCommand = {
+           throw new ExecutionLimitError(
+             `printf: output size limit exceeded (${maxOutputBytes} bytes)`,
+-            "string_length",
++            "output_size",
+           );
+         }
+@@ -390,5 +390,5 @@ function formatOnce(
+       throw new ExecutionLimitError(
+         `printf: output size limit exceeded (${maxOutputBytes} bytes)`,
+-        "string_length",
++        "output_size",
+       );
+     }
+@@ -458,4 +458,5 @@ function formatOnce(
+           precision,
+           maxOutputBytes - resultBytes,
++          "output_size",
+         );
+
+@@ -903,5 +904,5 @@ function shellQuote(str: string, maxOutputBytes: number): string {
+       throw new ExecutionLimitError(
+         `printf: output size limit exceeded (${maxOutputBytes} bytes)`,
+-        "string_length",
++        "output_size",
+       );
+     }
+@@ -913,5 +914,5 @@ function shellQuote(str: string, maxOutputBytes: number): string {
+       throw new ExecutionLimitError(
+         `printf: output size limit exceeded (${maxOutputBytes} bytes)`,
+-        "string_length",
++        "output_size",
+       );
+     }
+@@ -954,5 +955,5 @@ function shellQuote(str: string, maxOutputBytes: number): string {
+       throw new ExecutionLimitError(
+         `printf: output size limit exceeded (${maxOutputBytes} bytes)`,
+-        "string_length",
++        "output_size",
+       );
+     }
+@@ -1034,5 +1035,5 @@ function formatString(
+   // Use shared width/alignment utility
+   const width = leftJustify ? -widthVal : widthVal;
+-  return applyWidth(str, width, precision, maxOutputBytes);
++  return applyWidth(str, width, precision, maxOutputBytes, "output_size");
+ }
+
+@@ -1055,5 +1056,11 @@ function formatQuoted(
+   const width = match[2] ? parseInt(match[2], 10) : 0;
+
+-  return applyWidth(quoted, leftJustify ? -width : width, -1, maxOutputBytes);
++  return applyWidth(
++    quoted,
++    leftJustify ? -width : width,
++    -1,
++    maxOutputBytes,
++    "output_size",
++  );
+ }
+
+@@ -1145,5 +1152,5 @@ function processBEscapes(
+     throw new ExecutionLimitError(
+       `printf: output size limit exceeded (${maxOutputBytes} bytes)`,
+-      "string_length",
++      "output_size",
+     );
+   }
+diff --git a/packages/just-bash/src/commands/rg/gitignore.ts b/packages/just-bash/src/commands/rg/gitignore.ts
+index 5f451690..fe9babed 100644
+--- a/packages/just-bash/src/commands/rg/gitignore.ts
++++ b/packages/just-bash/src/commands/rg/gitignore.ts
+@@ -102,5 +102,5 @@ export class GitignoreParser {
+       throw new ExecutionLimitError(
+         `regular expression pattern length limit exceeded (${MAX_GITIGNORE_PATTERN_LENGTH})`,
+-        "string_length",
++        "regex_size",
+       );
+     }
+diff --git a/packages/just-bash/src/commands/sed/sed-regex.ts b/packages/just-bash/src/commands/sed/sed-regex.ts
+index edfed0ec..c8af6918 100644
+--- a/packages/just-bash/src/commands/sed/sed-regex.ts
++++ b/packages/just-bash/src/commands/sed/sed-regex.ts
+@@ -37,5 +37,5 @@ export function breToEre(pattern: string): string {
+     throw new ExecutionLimitError(
+       `regular expression pattern length limit exceeded (${DEFAULT_MAX_REGEX_PATTERN_LENGTH})`,
+-      "string_length",
++      "regex_size",
+     );
+   }
+@@ -271,5 +271,5 @@ export function normalizeForJs(pattern: string): string {
+     throw new ExecutionLimitError(
+       `regular expression pattern length limit exceeded (${DEFAULT_MAX_REGEX_PATTERN_LENGTH})`,
+-      "string_length",
++      "regex_size",
+     );
+   }
+diff --git a/packages/just-bash/src/interpreter/conditionals.ts b/packages/just-bash/src/interpreter/conditionals.ts
+index bf4624fc..e457b419 100644
+--- a/packages/just-bash/src/interpreter/conditionals.ts
++++ b/packages/just-bash/src/interpreter/conditionals.ts
+@@ -122,5 +122,5 @@ export async function evaluateConditional(
+               throw new ExecutionLimitError(
+                 `regular expression pattern length limit exceeded (${DEFAULT_MAX_REGEX_PATTERN_LENGTH})`,
+-                "string_length",
++                "regex_size",
+               );
+             }
+@@ -559,5 +559,5 @@ export function matchPattern(
+     throw new ExecutionLimitError(
+       `regular expression pattern length limit exceeded (${DEFAULT_MAX_REGEX_PATTERN_LENGTH})`,
+-      "string_length",
++      "regex_size",
+     );
+   }
+diff --git a/packages/just-bash/src/interpreter/errors.ts b/packages/just-bash/src/interpreter/errors.ts
+index 6974d080..edf56cda 100644
+--- a/packages/just-bash/src/interpreter/errors.ts
++++ b/packages/just-bash/src/interpreter/errors.ts
+@@ -12,6 +12,19 @@
+  * as they propagate through the execution stack.
+  */
++import { AsyncLocalStorage } from "node:async_hooks";
+ import { utf8ByteLength } from "../encoding.js";
+
++export interface LimitLatch {
++  firstLimitType?: ExecutionLimitError["limitType"];
++}
++
++export const activeLimits: AsyncLocalStorage<LimitLatch> =
++  new AsyncLocalStorage();
++
++export function recordLimit(limitType: ExecutionLimitError["limitType"]): void {
++  const latch = activeLimits.getStore();
++  if (latch) latch.firstLimitType ??= limitType;
++}
++
+ /**
+  * Base class for all control flow errors.
+@@ -212,4 +225,5 @@ export class ExecutionLimitError extends ControlFlowError {
+       | "iterations"
+       | "string_length"
++      | "regex_size"
+       | "glob_operations"
+       | "substitution_depth"
+@@ -221,4 +235,5 @@ export class ExecutionLimitError extends ControlFlowError {
+   ) {
+     super(message, stdout, stderr);
++    recordLimit(limitType);
+     this.stderr = stderr || `bash: ${message}\n`;
+   }
+diff --git a/packages/just-bash/src/interpreter/expansion/pattern.ts b/packages/just-bash/src/interpreter/expansion/pattern.ts
+index 79043e9a..8e5604ad 100644
+--- a/packages/just-bash/src/interpreter/expansion/pattern.ts
++++ b/packages/just-bash/src/interpreter/expansion/pattern.ts
+@@ -74,5 +74,5 @@ export function patternToRegex(
+     throw new ExecutionLimitError(
+       `regular expression pattern length limit exceeded (${DEFAULT_MAX_REGEX_PATTERN_LENGTH})`,
+-      "string_length",
++      "regex_size",
+     );
+   }
+diff --git a/packages/just-bash/src/interpreter/streaming-pipeline.ts b/packages/just-bash/src/interpreter/streaming-pipeline.ts
+index 859c86b6..51113531 100644
+--- a/packages/just-bash/src/interpreter/streaming-pipeline.ts
++++ b/packages/just-bash/src/interpreter/streaming-pipeline.ts
+@@ -175,5 +175,5 @@ export async function executeStreamingPipeline(
+               throw new ExecutionLimitError(
+                 "pipeline: buffered input size limit exceeded",
+-                "string_length",
++                "output_size",
+               );
+             }
+@@ -200,5 +200,5 @@ export async function executeStreamingPipeline(
+                 throw new ExecutionLimitError(
+                   "pipeline: input size limit exceeded",
+-                  "string_length",
++                  "output_size",
+                 );
+               }
+@@ -217,5 +217,5 @@ export async function executeStreamingPipeline(
+               throw new ExecutionLimitError(
+                 "pipeline: chunk size limit exceeded",
+-                "string_length",
++                "output_size",
+               );
+             }
+diff --git a/packages/just-bash/src/network/browser-build.test.ts b/packages/just-bash/src/network/browser-build.test.ts
+index 68a21744..b2bf4f45 100644
+--- a/packages/just-bash/src/network/browser-build.test.ts
++++ b/packages/just-bash/src/network/browser-build.test.ts
+@@ -37,5 +37,5 @@ beforeAll(async () => {
+       `--outfile=${outfile}`,
+       "--define:__BROWSER__=true",
+-      "--alias:node:async_hooks=./src/shims/browser-unsupported.js",
++      "--external:node:async_hooks",
+       "--alias:node:dns=./src/shims/browser-unsupported.js",
+       "--alias:node:module=./src/shims/browser-unsupported.js",
+diff --git a/packages/just-bash/src/parser/lexer.ts b/packages/just-bash/src/parser/lexer.ts
+index 332b3ef6..92c4fa73 100644
+--- a/packages/just-bash/src/parser/lexer.ts
++++ b/packages/just-bash/src/parser/lexer.ts
+@@ -11,4 +11,5 @@
+  */
+
++import { recordLimit } from "../interpreter/errors.js";
+ import { readHeredocDelimiter } from "./parser-substitution.js";
+
+@@ -2106,6 +2107,7 @@ export class Lexer {
+         // Check heredoc size limit to prevent memory exhaustion
+         if (content.length > this.maxHeredocSize) {
++          recordLimit("string_length");
+           throw new LexerError(
+-            `Heredoc size limit exceeded (${this.maxHeredocSize} bytes)`,
++            `Heredoc size limit exceeded (${this.maxHeredocSize} characters)`,
+             startLine,
+             startColumn,
+diff --git a/packages/just-bash/src/regex/regex-size-limit.test.ts b/packages/just-bash/src/regex/regex-size-limit.test.ts
+index d4aa4bc7..a8308123 100644
+--- a/packages/just-bash/src/regex/regex-size-limit.test.ts
++++ b/packages/just-bash/src/regex/regex-size-limit.test.ts
+@@ -115,4 +115,5 @@ describe("regular expression size limit", () => {
+     expect(result.stderr).toBe(`${prefix}: ${MESSAGE}\n`);
+     expect(result.exitCode).toBe(exitCode);
++    expect(result.limitType).toBe("regex_size");
+     expect(result.stdout).toBe("");
+   });
+diff --git a/packages/just-bash/src/regex/user-regex.ts b/packages/just-bash/src/regex/user-regex.ts
+index 59340b5d..f9d62afb 100644
+--- a/packages/just-bash/src/regex/user-regex.ts
++++ b/packages/just-bash/src/regex/user-regex.ts
+@@ -137,5 +137,5 @@ export function assertPatternLength(
+     throw new ExecutionLimitError(
+       `regular expression pattern length limit exceeded (${maximum})`,
+-      "string_length",
++      "regex_size",
+     );
+   }
+diff --git a/packages/just-bash/src/shell/glob-to-regex.ts b/packages/just-bash/src/shell/glob-to-regex.ts
+index 3e7c2a33..213e111e 100644
+--- a/packages/just-bash/src/shell/glob-to-regex.ts
++++ b/packages/just-bash/src/shell/glob-to-regex.ts
+@@ -141,5 +141,5 @@ export function globignorePatternToRegex(pattern: string): RegexLike {
+     throw new ExecutionLimitError(
+       `regular expression pattern length limit exceeded (${DEFAULT_MAX_REGEX_PATTERN_LENGTH})`,
+-      "string_length",
++      "regex_size",
+     );
+   }
+diff --git a/packages/just-bash/src/shell/glob.ts b/packages/just-bash/src/shell/glob.ts
+index e34b52cc..1b8c1d40 100644
+--- a/packages/just-bash/src/shell/glob.ts
++++ b/packages/just-bash/src/shell/glob.ts
+@@ -841,5 +841,5 @@ export class GlobExpander {
+       throw new ExecutionLimitError(
+         `regular expression pattern length limit exceeded (${DEFAULT_MAX_REGEX_PATTERN_LENGTH})`,
+-        "string_length",
++        "regex_size",
+       );
+     }
+diff --git a/packages/just-bash/src/types.ts b/packages/just-bash/src/types.ts
+index 2617f0c6..adb299a8 100644
+--- a/packages/just-bash/src/types.ts
++++ b/packages/just-bash/src/types.ts
+@@ -3,4 +3,5 @@ import type { ByteString } from "./encoding.js";
+ import type { CommandExecutionBudget } from "./execution-scope.js";
+ import type { IFileSystem } from "./fs/interface.js";
++import type { ExecutionLimitError } from "./interpreter/errors.js";
+ import type { ExecutionLimits } from "./limits.js";
+ import type { SecureFetch } from "./network/index.js";
+@@ -66,4 +67,5 @@ export interface ExecResult {
+ /** Result from BashEnv.exec() - always includes env */
+ export interface BashExecResult extends ExecResult {
++  readonly limitType?: ExecutionLimitError["limitType"];
+   env: Record<string, string>;
+   metadata?: Record<string, unknown>;
+diff --git a/packages/just-bash/src/utils/glob.ts b/packages/just-bash/src/utils/glob.ts
+index 85648e10..742246a6 100644
+--- a/packages/just-bash/src/utils/glob.ts
++++ b/packages/just-bash/src/utils/glob.ts
+@@ -65,5 +65,5 @@ export function matchGlob(
+     throw new ExecutionLimitError(
+       `regular expression pattern length limit exceeded (${MAX_GLOB_PATTERN_LENGTH})`,
+-      "string_length",
++      "regex_size",
+     );
+   }
+@@ -171,5 +171,5 @@ function globToRegex(pattern: string, ignoreCase?: boolean): RegexLike {
+     throw new ExecutionLimitError(
+       `regular expression pattern length limit exceeded (${MAX_GLOB_PATTERN_LENGTH})`,
+-      "string_length",
++      "regex_size",
+     );
+   }

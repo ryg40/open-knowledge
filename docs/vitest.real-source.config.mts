@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import mdx from 'fumadocs-mdx/vite';
 import type { Plugin } from 'vite';
 import { defineConfig } from 'vitest/config';
-import { okVitestBase } from '../test-support/vitest.base';
+import { okVitestBase } from '../test-support/vitest.base.ts';
 import * as Config from './source.config.ts';
 
 const docsRoot = fileURLToPath(new URL('.', import.meta.url));
@@ -40,6 +40,10 @@ export default defineConfig(async () => ({
   ],
   test: {
     ...okVitestBase.test,
+    globalSetup: [
+      ...okVitestBase.test.globalSetup,
+      fileURLToPath(new URL('./scripts/generate-code-pages.ts', import.meta.url)),
+    ],
     include: ['src/**/*.real-source.test.ts'],
     css: false,
     server: { deps: { inline: [/fumadocs-ui/] } },

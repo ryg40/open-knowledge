@@ -1,12 +1,12 @@
-import { skillFileLiveDocName, skillLiveDocName } from '@inkeep/open-knowledge-core/constants/cc1';
+import { skillFileLivePath, skillLivePath } from '@inkeep/openknowledge-core/constants/cc1';
 import {
   stripFrontmatter,
   unwrapFrontmatterFences,
-} from '@inkeep/open-knowledge-core/extensions/frontmatter';
-import { extractFrontmatterTags } from '@inkeep/open-knowledge-core/frontmatter/tags';
-import type { SkillScope } from '@inkeep/open-knowledge-core/schemas/api';
-import type { SkillPreview as SkillPreviewData } from '@inkeep/open-knowledge-core/skills-catalog/schema';
-import { estimateSkillCost } from '@inkeep/open-knowledge-core/skills-catalog/skill-cost';
+} from '@inkeep/openknowledge-core/extensions/frontmatter';
+import { extractFrontmatterTags } from '@inkeep/openknowledge-core/frontmatter/tags';
+import type { SkillScope } from '@inkeep/openknowledge-core/schemas/api';
+import type { SkillPreview as SkillPreviewData } from '@inkeep/openknowledge-core/skills-catalog/schema';
+import { estimateSkillCost } from '@inkeep/openknowledge-core/skills-catalog/skill-cost';
 import { Trans, useLingui } from '@lingui/react/macro';
 import { AlignLeft, Eye, Gauge, Tag, Type } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
@@ -18,8 +18,14 @@ import { SkillModeBanner } from '@/components/SkillModeBanner';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useFindInViewer } from '@/hooks/use-find-in-viewer';
 import { subscribeToSkillsChanged } from '@/lib/documents-events';
+import { isPagePath } from '@/lib/listed-entry';
+import { cacheSkillCardCost, clearSkillCardCostCache } from '@/lib/skill-card-cost';
 import { skillTint } from '@/lib/skill-tint';
-import { fetchSkillPreview } from '@/lib/skills-api';
+import {
+  fetchDetectedSkillPreview,
+  fetchInstalledSkillPreview,
+  fetchSkillPreview,
+} from '@/lib/skills-api';
 
 const SKILL_MD = 'SKILL.md';
 
@@ -41,6 +47,8 @@ interface Props {
   noPreviewFallback?: ReactNode;
   selectedPath?: string;
   scope?: SkillScope;
+  installedScope?: SkillScope;
+  detectedScope?: SkillScope;
   onPreviewMeta?: (preview: SkillPreviewData) => void;
   banner?: ReactNode;
   onBundlePathClick?: (path: string) => boolean;
@@ -57,39 +65,61 @@ export function SkillBundlePreview({
   banner,
   selectedPath: selectedPathProp,
   scope,
+  installedScope,
+  detectedScope,
   onBundlePathClick,
   onPreviewMeta,
 }: Props) {
   const { t } = useLingui();
-  const cacheKey = `${source}::${name}`;
+  const cacheKey = `${installedScope ?? ''}::${source}::${name}`;
   const [preview, setPreview] = useState<SkillPreviewData | null>(
     () => previewCache.get(cacheKey) ?? null,
   );
   const [previewLoaded, setPreviewLoaded] = useState(() => previewCache.has(cacheKey));
+  const [loadError, setLoadError] = useState<string | null>(null);
   const selectedPath = selectedPathProp ?? SKILL_MD;
   const rootRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const { findOpen, setFindOpen } = useFindInViewer(rootRef);
 
   useEffect(() => {
-    const key = `${source}::${name}`;
-    const controller = new AbortController();
-    if (!previewCache.has(key)) {
-      void fetchSkillPreview({ source, name }, controller.signal).then((res) => {
-        if (controller.signal.aborted) return;
+    const key = `${installedScope ?? ''}::${source}::${name}`;
+    let controller = new AbortController();
+    const load = () => {
+      const { signal } = controller;
+      const request = installedScope
+        ? fetchInstalledSkillPreview({ scope: installedScope, name }, signal)
+        : detectedScope
+          ? fetchDetectedSkillPreview({ scope: detectedScope, source }, signal)
+          : fetchSkillPreview({ source, name }, signal);
+      void request.then((res) => {
+        if (signal.aborted) return;
         if (res.ok) {
           previewCache.set(key, res);
+          if (!installedScope) cacheSkillCardCost(source, name, res);
           setPreview(res);
+          setLoadError(null);
+        } else if (installedScope) {
+          setPreview(null);
+          setLoadError(res.error);
         }
         setPreviewLoaded(true);
       });
-    }
-    const unsub = subscribeToSkillsChanged(() => previewCache.clear());
+    };
+    if (!previewCache.has(key)) load();
+    const unsub = subscribeToSkillsChanged(() => {
+      previewCache.clear();
+      clearSkillCardCostCache();
+      if (!installedScope) return;
+      controller.abort();
+      controller = new AbortController();
+      load();
+    });
     return () => {
       controller.abort();
       unsub();
     };
-  }, [source, name]);
+  }, [installedScope, detectedScope, source, name]);
 
   useEffect(() => {
     if (preview) onPreviewMeta?.(preview);
@@ -109,7 +139,7 @@ export function SkillBundlePreview({
           return {
             path: f.relPath,
             content: f.content ?? t`(binary file, not previewable)`,
-            md: f.content !== null && /\.mdx?$/.test(f.relPath),
+            md: f.content !== null && isPagePath(f.relPath),
           };
         })();
 
@@ -174,16 +204,8 @@ export function SkillBundlePreview({
               flow
               fileName={selected.path}
               text={selected.content}
-              linkBaseDocName={
-                scope
-                  ? skillFileLiveDocName(
-                      scope,
-                      name,
-                      selectedPath === SKILL_MD ? 'SKILL' : selectedPath,
-                    )
-                  : undefined
-              }
-              skillPathLinkDocName={scope ? skillLiveDocName(scope, name) : undefined}
+              linkBasePath={scope ? skillFileLivePath(scope, name, selectedPath) : undefined}
+              skillPathLinkPath={scope ? skillLivePath(scope, name) : undefined}
               onBundlePathClick={onBundlePathClick}
             />
           ) : selected ? (
@@ -207,14 +229,20 @@ export function SkillBundlePreview({
         </div>
       ) : (
         <div className="flex flex-1 items-center justify-center p-4">
-          {noPreviewFallback ?? (
-            <div
-              className={`flex aspect-[2/1] w-full max-w-xl flex-col justify-end rounded-xl border border-border bg-gradient-to-br p-5 ${skillTint(tintKey)}`}
-              aria-hidden
-            >
-              <span className="truncate font-semibold text-2xl text-foreground">{name}</span>
-              <span className="truncate text-foreground text-sm">{subtitle}</span>
-            </div>
+          {installedScope && loadError ? (
+            <p role="alert" className="text-muted-foreground text-sm">
+              {t`Couldn't load this skill: ${loadError}`}
+            </p>
+          ) : (
+            (noPreviewFallback ?? (
+              <div
+                className={`flex aspect-[2/1] w-full max-w-xl flex-col justify-end rounded-xl border border-border bg-gradient-to-br p-5 ${skillTint(tintKey)}`}
+                aria-hidden
+              >
+                <span className="truncate font-semibold text-2xl text-foreground">{name}</span>
+                <span className="truncate text-foreground text-sm">{subtitle}</span>
+              </div>
+            ))
           )}
         </div>
       )}

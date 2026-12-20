@@ -5,6 +5,7 @@ import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
 import {
   agentWriteMd,
   assertBridgeInvariant,
+  awaitConvergedServerText,
   createTestClient,
   createTestClients,
   createTestServer,
@@ -44,7 +45,7 @@ async function assertConverged(clients: TestClient[], markers: string[]): Promis
     }
   }
 
-  await wait(500);
+  for (const c of clients) await awaitConvergedServerText(server, c);
 
   for (const c of clients) {
     for (const marker of markers) {
@@ -62,8 +63,10 @@ async function assertConverged(clients: TestClient[], markers: string[]): Promis
 
 describe('C6: mode-switch mid-debounce', () => {
   test('WYSIWYG edit then immediate source edit — both contributions preserved', async () => {
-    const docName = `c6-basic-${crypto.randomUUID()}`;
-    const client = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const documentPath = `c6-basic-${crypto.randomUUID()}.md`;
+    const client = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
       appendParagraph(client, 'C6-WYSIWYG-BEFORE-SWITCH');
 
@@ -78,8 +81,10 @@ describe('C6: mode-switch mid-debounce', () => {
   });
 
   test('WYSIWYG edit, short wait, then source edit — debounce settles correctly', async () => {
-    const docName = `c6-short-wait-${crypto.randomUUID()}`;
-    const client = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const documentPath = `c6-short-wait-${crypto.randomUUID()}.md`;
+    const client = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
       appendParagraph(client, 'C6-WYSIWYG-SHORT');
 
@@ -96,15 +101,17 @@ describe('C6: mode-switch mid-debounce', () => {
   });
 
   test('WYSIWYG + source switch on seeded document — no seed content loss', async () => {
-    const docName = `c6-seeded-${crypto.randomUUID()}`;
-    const client = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const documentPath = `c6-seeded-${crypto.randomUUID()}.md`;
+    const client = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
       await agentWriteMd(server.port, '# C6 Seeded\n\nExisting content.', {
-        docName,
+        documentPath,
         position: 'replace',
       });
       await pollUntil(() => client.ytext.toString().includes('Existing content'), 5000);
-      await wait(500);
+      await awaitConvergedServerText(server, client);
 
       appendParagraph(client, 'C6-SEEDED-WYSIWYG');
 
@@ -126,10 +133,10 @@ describe('C6: mode-switch mid-debounce', () => {
   });
 
   test('two clients: A switches mode mid-debounce while B types WYSIWYG — convergence', async () => {
-    const docName = `c6-two-client-${crypto.randomUUID()}`;
+    const documentPath = `c6-two-client-${crypto.randomUUID()}.md`;
     const clients = await createTestClients(server.port, {
       count: 2,
-      docName,
+      documentPath,
       perClientOptions: { skipInvariantWatcher: true },
     });
     try {
@@ -147,12 +154,14 @@ describe('C6: mode-switch mid-debounce', () => {
   });
 
   test('multiple rapid mode switches — all edits survive', async () => {
-    const docName = `c6-rapid-switch-${crypto.randomUUID()}`;
-    const client = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const documentPath = `c6-rapid-switch-${crypto.randomUUID()}.md`;
+    const client = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
-      await agentWriteMd(server.port, '# Rapid Switch\n', { docName, position: 'replace' });
+      await agentWriteMd(server.port, '# Rapid Switch\n', { documentPath, position: 'replace' });
       await pollUntil(() => client.ytext.toString().includes('Rapid Switch'), 5000);
-      await wait(500);
+      await awaitConvergedServerText(server, client);
 
       appendParagraph(client, 'C6-RAPID-W1');
 
@@ -166,7 +175,7 @@ describe('C6: mode-switch mid-debounce', () => {
           serializeFragment(client.fragment).includes('C6-RAPID-S1'),
         5000,
       );
-      await wait(300);
+      await awaitConvergedServerText(server, client);
 
       appendParagraph(client, 'C6-RAPID-W2');
 
@@ -184,12 +193,17 @@ describe('C6: mode-switch mid-debounce', () => {
   });
 
   test('mode switch with concurrent agent write — all three surfaces converge', async () => {
-    const docName = `c6-agent-switch-${crypto.randomUUID()}`;
-    const client = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const documentPath = `c6-agent-switch-${crypto.randomUUID()}.md`;
+    const client = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
-      await agentWriteMd(server.port, '# Agent Switch Test\n', { docName, position: 'replace' });
+      await agentWriteMd(server.port, '# Agent Switch Test\n', {
+        documentPath,
+        position: 'replace',
+      });
       await pollUntil(() => client.ytext.toString().includes('Agent Switch Test'), 5000);
-      await wait(500);
+      await awaitConvergedServerText(server, client);
 
       appendParagraph(client, 'C6-AGENT-WYSIWYG');
 
@@ -203,10 +217,10 @@ describe('C6: mode-switch mid-debounce', () => {
           serializeFragment(client.fragment).includes('C6-AGENT-SOURCE'),
         5000,
       );
-      await wait(400);
+      await awaitConvergedServerText(server, client);
 
       await agentWriteMd(server.port, '\n\nC6-AGENT-SERVER-WRITE\n', {
-        docName,
+        documentPath,
         position: 'append',
       });
 

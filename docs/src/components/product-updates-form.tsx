@@ -8,7 +8,7 @@ import { MarketingButton } from '@/components/marketing-button';
 import { Input } from '@/components/ui/input';
 
 const subscribeSchema = z.object({
-  email: z.email({ message: 'Please enter a valid email address.' }),
+  email: z.email({ error: 'Please enter a valid email address.' }),
 });
 
 type SubscribeValues = z.infer<typeof subscribeSchema>;
@@ -50,7 +50,7 @@ export function ProductUpdatesForm() {
   }
 
   return (
-    <div className="mt-6 border-t border-fd-border pt-4">
+    <div className="mt-6 mb-22.5 border-t border-fd-border pt-4">
       <p className="mb-2 text-1sm font-medium text-fd-foreground">Product updates</p>
       {subscribed ? (
         <p

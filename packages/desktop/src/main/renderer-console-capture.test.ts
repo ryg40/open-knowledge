@@ -1,4 +1,4 @@
-import { RENDERER_LOG_MAX_MESSAGE_BYTES } from '@inkeep/open-knowledge-core';
+import { RENDERER_LOG_MAX_MESSAGE_BYTES } from '@inkeep/openknowledge-core';
 import { describe, expect, test } from 'vitest';
 import {
   attachRendererConsoleCapture,
@@ -73,7 +73,7 @@ describe('attachRendererConsoleCapture', () => {
       level: 'warning',
       message: JSON.stringify({
         event: 'ok-provider-server-driven-close-reauth',
-        docName: 'notes',
+        documentPath: 'notes',
         reason: 'Failed to connect',
       }),
       sourceId: 'app.js',
@@ -86,7 +86,7 @@ describe('attachRendererConsoleCapture', () => {
     expect(call.level).toBe('warn');
     expect(call.msg).toBe('ok-provider-server-driven-close-reauth');
     expect(call.data.reason).toBe('Failed to connect');
-    expect(call.data.docName).toBe('notes');
+    expect(call.data.documentPath).toBe('notes');
     expect(call.data.source).toBe('renderer-console');
     expect(call.data.transport).toBe('electron');
     expect(call.data.sourceId).toBe('app.js');
@@ -115,6 +115,31 @@ describe('attachRendererConsoleCapture', () => {
     expect(call.data.transport).toBe('electron');
     expect(call.data.sourceId).toBe('real.js');
     expect(call.data.lineNumber).toBe(7);
+  });
+
+  test("keeps a structured event's own source as eventSource beside the renderer-console tag", () => {
+    const wc = makeFakeWebContents();
+    const spy = makeSpyLogger();
+    attachRendererConsoleCapture(wc, { getLogger: spy.getLogger });
+    wc.emit({
+      level: 'warning',
+      message: JSON.stringify({ event: 'ok-app-update-required', source: 'client-outdated' }),
+    });
+    const call = spy.calls[0];
+    if (!call) throw new Error('expected exactly one log call');
+    expect(call.msg).toBe('ok-app-update-required');
+    expect(call.data.source).toBe('renderer-console');
+    expect(call.data.eventSource).toBe('client-outdated');
+  });
+
+  test('adds no eventSource when the structured event has no source', () => {
+    const wc = makeFakeWebContents();
+    const spy = makeSpyLogger();
+    attachRendererConsoleCapture(wc, { getLogger: spy.getLogger });
+    wc.emit({ level: 'info', message: JSON.stringify({ event: 'evt', documentPath: 'notes' }) });
+    const call = spy.calls[0];
+    if (!call) throw new Error('expected exactly one log call');
+    expect(call.data).not.toHaveProperty('eventSource');
   });
 
   test('logs a plain string message as the body', () => {
@@ -177,14 +202,14 @@ describe('attachRendererConsoleCapture', () => {
       message: JSON.stringify({
         event: 'ok-provider-auth-failed',
         detail: 'authorization: Bearer abc123secret',
-        docName: 'notes/plan',
+        documentPath: 'notes/plan',
       }),
     });
 
     const call = spy.calls[0];
     if (!call) throw new Error('expected exactly one log call');
     expect(call.msg).toBe('ok-provider-auth-failed');
-    expect(call.data.docName).toBe('notes/plan');
+    expect(call.data.documentPath).toBe('notes/plan');
     expect(JSON.stringify(call.data)).not.toContain('abc123secret');
   });
 

@@ -1,222 +1,232 @@
 ---
 title: CLI & web app
 icon: LuTerminal
-description: Install the ok CLI and run the OpenKnowledge web app in your browser — on any platform, including Intel Macs and servers.
+description: Install the OpenKnowledge CLI and open a local folder in the browser editor.
 ---
 
-For the smoothest experience, use the [desktop app](/docs/get-started/quickstart) — it ships for **macOS 13 or later**, **Windows**, and **Linux**. Anywhere else (an **Intel Mac**, a server), or when you'd rather stay in the terminal, install the `ok` CLI from npm and run the **same editor as a local web app** in your browser.
+<PublicOnly>
 
-<Callout type="info" title="Prerequisites — Verify Node and Git are installed">
-Open a terminal and run:
-```
-node --version
-git --version
-```
-  - **Node.js 24+.** OpenKnowledge requires Node.js 24 or higher. Download from [nodejs.org](https://nodejs.org/en/download/).
-  - **`git`.** OpenKnowledge uses Git for timeline and recovery. Install it from [git-scm.com](https://git-scm.com/install/).
-</Callout>
+Use the CLI to edit a local brain in your browser, including on an Intel Mac or a server. If you have the [desktop app](/docs/get-started/quickstart), you can [enable its bundled command](/docs/ai-tools/cli#install) instead.
 
+For the npm package, run `node --version` first. You'll need [Node.js](https://nodejs.org/en/download/) 24.2 or later.
+
+</PublicOnly>
 
 ## Install
 
-Install the OpenKnowledge CLI globally so you can run `ok` from anywhere:
+<PublicInstall>
+
+Install the CLI globally. Run the same command to update it.
 
 ```bash
-npm install -g @inkeep/open-knowledge
+npm install -g @inkeep/openknowledge
 ```
 
-## Set up a project
+</PublicInstall>
 
-Run `ok init` in any folder to turn it into an OpenKnowledge project. It scaffolds a `.ok/` directory and registers the OpenKnowledge MCP server with the AI editors it detects on your machine (Claude Code, Claude Desktop, Cursor, Codex, OpenCode, OpenClaw, Pi, Antigravity, LM Studio, Hermes). It only ever adds its own entry — your other settings, comments, and formatting are left untouched.
+Updates preserve stored brain data. During early v1, flags and `--json` output can change between releases, including on Stable. Check the release notes before updating scripts.
+
+## Set up a brain
+
+Open a folder of Markdown files in the desktop app or run these commands in a terminal. If you're upgrading a v0 brain, read the [migration guide](../migrate/v0-to-v1.mdx) first.
 
 ```bash
-cd my-project
-ok init
+cd my-brain
+openknowledge brains create_local --op.source existing --op.folder .
+openknowledge start
 ```
 
-`ok init` asks two questions: where to register the MCP server (user-level, project-level, or both) and whether to share the OpenKnowledge config files with your team (committed alongside your content) or keep them local to this machine.
+`brains create_local` registers the folder as a local brain. Running it again returns the existing brain. OpenKnowledge keeps local records under `~/.openknowledge/folders/`. Use `.openknowledge/config.yml` for [shared settings](./configuration.mdx).
 
-In a sub-folder of a git repo, `ok init` sets the project up at the git root — one `.ok/` per repo — and the whole repo becomes the content scope. Pass `--content-dir <dir>` to limit content to one folder (`ok init --content-dir .` scopes it to the folder you run in); the choice is saved as `content.dir` in `.ok/config.yml`. For scripts, `--json` prints a structured JSON summary. `ok init` also installs the user-global `open-knowledge-discovery` skill, the same one the desktop's first launch offers, unless you uninstalled it in **Settings → Skills Studio**; `--skills discovery,write-skill` adds the authoring skill, and `--no-skills` installs none on that run. `open-knowledge-write-skill` is otherwise one click away in **Settings → Skills Studio**.
+Choose a dedicated folder. OpenKnowledge refuses your home directory, drive or share roots, system and credential folders, app bundles and the Trash. A subfolder on a mounted drive is fine.
 
-`ok init` refuses to set up a project in your home directory or at the top of a drive (`/`, `C:\`, a network share root) and exits with status 64. Make a folder for the project and run it there. The desktop app's **Open folder** refuses the same folders, plus system folders such as `/usr` or `C:\Windows`.
+### Start the browser editor
 
-<Callout type="info" title="If an editor shows “left unchanged”">
-  OpenKnowledge prints `left unchanged (<reason>)` when it cannot safely read or update an editor's config. This can mean a permission problem, a path that is not a regular file, invalid JSON/TOML/YAML, duplicate MCP server blocks, or an unusually large file. The config stays **byte-for-byte untouched**. Follow the printed reason and then re-run `ok init`. Correct permissions or the path for an access failure, or repair syntax for a parse failure. For `no format-preserving writer available`, reinstall OpenKnowledge to restore its TOML writer, or add the MCP entry manually as described in the [Codex integration guide](/docs/integrations/codex#verify).
-</Callout>
+`openknowledge start` uses the nearest enclosing brain. It runs the editor, API and MCP endpoint on one port and normally opens your browser. If a server is already running, the command prints its URL and exits.
 
-Once you have initialized your project, launch the app in your browser:
+When you first open a folder, pages stay read-only until you see `Ready for editing.` If that check fails, follow [the import recovery steps](/docs/reference/local-host-upgrade#when-the-import-check-fails).
 
-```bash
-ok start
-```
+| Option | What it changes |
+| --- | --- |
+| `--no-open-browser` | Start the editor without opening a tab. |
+| `-p <port>` or `--port <port>` | Pick a port. Otherwise OpenKnowledge reuses the last port if it's free. The browser remembers tabs and layout per address. |
+| `--idle-shutdown 30m` | Stop after 30 minutes without connected clients, the default. Use another duration or `off`. |
+| `--only server` | Run without the editor. |
+| `--mode app` | Open the installed desktop app. |
 
-One server on one port serves everything — the editor, the API, the MCP endpoint, and real-time collaboration — and the editor opens in your browser automatically (pass `--no-open-browser` to skip that). Running `ok start` again for the same project while its server is already up prints the running server's URL and exits.
+The bare npm command opens the installed app when possible. It normally starts the browser server over SSH or on a headless machine. The macOS desktop command alone prints help. Use [environment variables](./configuration.mdx#environment-variables) to override the default.
 
-`ok start` also takes `-p/--port` and `--bind` to pick the address, `--idle-shutdown` (`off` or a duration like `30m`) to control when an unused server exits, `--only server` to run without the editor UI, and `--mode app` to hand off to the desktop app instead of running a server in the terminal (with the desktop app installed).
+If you move, rename, remove or replace the folder while the server runs, it stops with status `66`. Reopen the original folder at the same location to recover pending edits.
 
-The browser needs no flag: `ok start` always runs the browser server unless you pass `--mode app`. Bare `ok`, with no subcommand, opens the desktop app when it is installed and otherwise runs the same browser server; it also runs the browser server when its output is not an interactive terminal, over SSH, or on Linux without `DISPLAY` or `WAYLAND_DISPLAY`, unless `OK_FORCE_DESKTOP=1` is set. Set `OK_FORCE_BROWSER=1` to make bare `ok` always run the browser server.
+### Overlapping brains and previews
 
-Idle shutdown is on by default at 30 minutes — a server with no connected clients exits so it doesn't linger. If you keep a session open for a long time without interacting, pass `--idle-shutdown off` (or a longer duration) to keep it running.
+Only one server can control a given set of files. Close any [single-file preview](/docs/features/editor#open-a-single-file) before making its folder a brain. If startup names a live session, close it first. For a read error, check access and retry.
 
-For a complete list of every file OpenKnowledge creates or changes — during install, at runtime, and in the desktop app — see [What OpenKnowledge writes to your system](/docs/reference/what-open-knowledge-writes).
+A nested brain with its own records or `.openknowledge/config.yml` runs separately. Its parent can't access the nested documents. Restart the parent after adding or removing a nested brain to update which files it can open.
 
-### Overlapping projects and previews
-
-A second project or single-file preview cannot start over content already owned by another server. A verified refusal names the existing live session; close it before opening the overlapping project or preview. An unverified refusal protects only overlapping content. A failed lease probe names the affected content, lease path and underlying failure; an unsupported ownership protocol instead names the compatibility problem. Check access and retry a temporary read failure; unsupported ownership protocols require compatible runtimes, not deleting another runtime's record. In particular, close a loose-file preview before turning its containing folder into an OpenKnowledge project. [Single-file sessions](/docs/features/editor#open-a-single-file) otherwise remain independent when they edit different files.
-
-A nested project marked by its own `.ok/config.yml` belongs to its own server. The parent cannot read or write the nested project's documents; explicit API requests return 403. If a nested project is created while the parent is running, restart the parent before opening the child. Removing a nested project's marker does not expand a running parent's scope either: restart the parent to adopt that content.
-
-Restart all existing OpenKnowledge servers after updating so every runtime uses the same ownership protection. The protection is local to one OS account and requires a writable home registered for that account; changing `HOME` or a project's config does not select a separate ownership registry.
+After updating, restart all OpenKnowledge servers under your account. If versions disagree, update them before trying again. Don't delete another server's records.
 
 ### Ownership registry recovery
 
-If startup reports a registry version mismatch, update all OpenKnowledge runtimes to compatible versions. For a permissions error, make the OS account's home writable; protection is never silently disabled. The shared registry must be on a local filesystem that honors SQLite file locks. Network-mounted homes and filesystems with broken locks do not provide this protection.
+After a crash or restart, the next server normally recovers automatically. The ownership registry needs a writable home folder on a local filesystem with working SQLite locks. Changing `HOME` doesn't select a separate registry.
 
-After a server crashes, is forcibly terminated or the computer restarts, its released filesystem lease lets the next server recover ownership automatically on macOS, Windows and Linux. Recovery never depends on a PID, hostname or timeout. A missing or damaged lease leaves only its recorded content protected; disjoint projects can still open. A corrupt registry or a retired, nonempty pre-release format affects the whole registry and needs manual recovery. Run `ok stop all`, or on a machine shared with accounts you do not trust, list servers with `ok ps` and run `ok stop` in each listed project of yours. Either way, confirm **every OpenKnowledge server under that OS account** has exited, including desktop, terminal, MCP-spawned and preview sessions. Then back up and remove the registry file named in the error (`~/.ok/local/server-authority.sqlite`) together with its `-journal` sidecar if present, keeping them together as one backup, and restart the desired projects. Never remove or replace the registry while a server is running: doing so would discard its ownership claim.
+**Stop every OpenKnowledge server under your account before removing a corrupt registry.** Removing it while a server runs lets another server claim the same files.
 
-## Open a doc, folder, or file
+1. <PublicOnly otherwise="Stop every edition's managed servers, including this internal profile.">Run `openknowledge stop all` for Stable and `openknowledge-beta stop all` for Beta. Stop other editions' managed servers too.</PublicOnly>
+2. Close preview windows. Press `Ctrl+C` in terminals running `openknowledge start`. Close apps and AI tools that could restart a server.
+3. Confirm that all servers have stopped, including any that AI tools started. Keep the apps closed.
+4. Back up `~/.openknowledge/local/server-authority.sqlite` and its `-journal` file if present. Keep them together. Remove the original files named in the error, then reopen the brains you need.
 
-`ok open` takes a doc name, a folder, or a path to a Markdown file.
-
-```bash
-ok open <path-to-your-file.md>
-```
-
-The output names the absolute project root OpenKnowledge resolved for the argument you gave, so you can tell which project it acted on without running a second command. When the resolved root itself sits inside another project, the output names both, once.
-
-To choose the project yourself, pass `--project <dir>`. It is honored wherever it appears: `--project <dir>` or `--project=<dir>`, before or after the target, and with or without the `.md` extension on the path. If it cannot be honored, the command exits non-zero with a message saying why instead of quietly resolving somewhere else.
-
-If you don't have a project initialized, this still works. The file opens directly in the WYSIWYG/source editor without any of the version history or `open with AI` frills.
-
-## Clone from GitHub
-
-You can pull repositories directly from GitHub and open them with OpenKnowledge:
+## Open a file
 
 ```bash
-ok clone <owner/repo>
+openknowledge notes/plan.md
 ```
 
-`ok clone` accepts a full `https://github.com/...` URL or the `owner/repo` shorthand. It clones the repository, initializes OpenKnowledge if it isn't already, and starts the local server — open the printed Editor URL in your browser.
+Inside a brain, the file opens in the installed desktop app or the running browser editor. If neither is available, run `openknowledge start` first. A loose Markdown file opens in its own session without version history.
 
-Pin a branch with `-b <branch>`:
+The command prints the brain root it selected. Pass `--brain <dir>` before or after the file to select the folder explicitly. An invalid selection or [excluded path](./configuration.mdx#excluded-paths) stops the command and reports why.
+
+On Windows, the app asks before opening a file on [another computer](./configuration.mdx#computers-that-open-without-asking). Canceling there prevents opening even if the CLI already reported success.
+
+## Git credentials
+
+Clone a repository with Git or the GitHub CLI, then open its folder. Git handles authentication. For GitHub, `gh auth setup-git` configures the credential helper.
+
+## Work with brains
 
 ```bash
-ok clone <owner/repo> -b <branch>
+openknowledge brains
+openknowledge exec --brain my-brain 'cat notes/plan.md'
+openknowledge search --brain my-brain --query onboarding
+openknowledge exec --help
 ```
 
-If the branch no longer exists, `ok clone` falls back to the repository's default branch.
+Use `openknowledge login` to include cloud brains. See the [cloud CLI reference](./cloud-cli.mdx) for account selection, folder sync and retries.
 
-Before checking out any files, `ok clone` checks the repository's symlinks. If a link points outside the repository, at its root, or into a `.git` folder or OpenKnowledge's private state, it removes the clone and names up to five refused links, each with its reason.
+Generated commands print YAML by default. Use `--json` for JSON or `--output-schema` to inspect the result format. By default, `exec` prints shell output, `skills installed` prints a list and `upload` prints a path.
 
-A **public** repo clones without authentication. For a **private** repo, sign in first:
-
-```bash
-ok auth login
-```
-
-If you're already logged in with the `gh` CLI, you can skip this step.
-
-`ok auth` also provides `status` (show who's logged in), `repos` (list repositories you can access), `signout` (remove stored credentials), `pat` (store a GitHub Personal Access Token), and `token` (store an access token for any other git host). Every subcommand takes `--host <hostname>`. For a host that is not GitHub, `status` reports the stored token without verifying it: it exits `0` when a token is stored and `1` when none is, and its `--json` output carries `"unverified": true` with the stored username. GitHub Enterprise hosts must be declared as `git.hosts.<host>.provider: github` in `~/.ok/global.yml` (`~/.ok-beta/global.yml` for `ok-beta`) before commands contact them. See [configuration](/docs/reference/configuration).
-
-Without `--host`, commands select the recognized GitHub origin, or `github.com` when no origin exists. An unrecognized origin requires explicit host selection for `login`, `pat`, `repos` and `signout`, so they cannot contact or clear credentials for a different host by accident. `status` on a non-GitHub host reports the stored token without contacting any API; on a GitHub host, `status` and `repos` contact GitHub APIs. `signout --host <hostname>` only removes local credentials and works for any host, including one whose declaration has been removed.
-
-## Sync with a Git remote
-
-Sync a project with its remote from the terminal:
-
-| Command | What it does |
-| --- | --- |
-| `ok sync` | Commit, pull, and push to the remote |
-| `ok pull` | Pull changes from the remote |
-| `ok push` | Push commits to the remote |
-
-Each command goes through the running OpenKnowledge server when one is up. Otherwise it runs git directly. When the remote's URL is `https://` and names `github.com` or a declared GitHub Enterprise host exactly, in lowercase and with no port, and OpenKnowledge has a GitHub sign-in for it ([which account is used](/docs/features/git/sync#authentication)), that sign-in replaces your git credential helpers for HTTPS requests to that host during the command, though a `~/.netrc` entry for the host or a password in the remote URL is still used first. A submodule or extra push URL that writes the same host with an explicit `:443` or in different letter case gets the same sign-in, and is never sent to your own credential helpers.
-
-Requests to another host, a non-default port or a plain `http://` URL use your own git credentials. A token stored with `ok auth token --host <host> --username <username>` overrides them for an HTTPS host only when the request goes through the running server; run directly, these commands keep your own git credentials. The username is what git sends with the token: `oauth2` for GitLab, your Gitea username, `x-bitbucket-api-token-auth` for a Bitbucket API token or `x-token-auth` for a Bitbucket repository or workspace access token, and any value for Azure DevOps. Pass `--json` for JSONL progress events when scripting. See [Git sync](/docs/features/git/sync) for how syncing works.
-
-Without a running server, `ok pull` and `ok sync` check every symlink the pull would add, retarget or remove before writing anything, and refuse the whole update if one would be unsafe: it points outside the repository, into private `.git` or OpenKnowledge state, at a file that may hold secrets, or somewhere that cannot be checked. The command exits with an error naming up to five refused links, each with its reason, followed by a count of any others and what to do next. With a server running, the command only triggers the pull, and the refusal appears in the app's sync indicator instead. The full rules, including links both sides changed, links that pass through them, names spelled more than one way, and the Git 2.38 requirement for three-way pulls, are in [Incoming changes with unsafe symlinks](/docs/features/git/sync#incoming-changes-with-unsafe-symlinks).
+In a local folder without a selected or pinned brain, `skills import` prints text even with `--json` unless you pass `--scope global`.
 
 ## Manage local servers
 
-Each project runs its own local server. These commands let you see and stop them:
+Each local folder brain has a server. The desktop app manages them through a background process. With only npm installed, the first command or MCP tool that needs the process starts it. It exits after ten idle minutes.
 
 | Command | What it does |
 | --- | --- |
-| `ok status` | Show whether a server and UI are running for the current project |
-| `ok ps` | List every running OpenKnowledge server on your machine |
-| `ok stop` | Stop the server for the current directory — or pass a port, path, or PID to stop a specific server, or `all` to stop every server. Declines when the server's lock records a different OpenKnowledge app (Stable, Beta, or a `dev` build run from source) than [the CLI's own](/docs/reference/what-open-knowledge-writes#beta-uses-its-own-entry), naming that app, and when something is still connected to the target, naming how many clients are attached. Either way it exits `1`; pass `--force` to stop it anyway. `--force` does not override the process identity check described below. A lock with no recorded app is stopped as before, and a server it cannot reach is stopped without the connected-clients check |
-| `ok clean` | Remove a stale lock file left behind by a crash (never touches live servers) |
+| `openknowledge ps` | List the background process, synced folders, servers, MCP connections and chats. Use `--json` for one JSON object. |
+| `openknowledge stop <brain>` | Stop a managed server. The next agent request can restart it. |
+| `openknowledge stop all` | Stop all local servers this edition's background process manages. |
+| `openknowledge start-at-login status` | Check [what starts at login](./configuration.mdx#start-at-login). |
+| `openknowledge status` | Check [sign-in and compatibility](./cloud-cli.mdx#sign-in). |
+| `openknowledge --brain notes open specs/` | Open a folder in the desktop app. Omit the path for the brain or include a filename and extension for a file. |
 
-`ok clean` retains a lock and exits `1` if it cannot read it, it records a machine ID or host name that is not this machine's, it has no recorded owner and its PID is still running locally, or it changed or was removed between `ok clean` checking it and removing it. A PID that has exited is not running even while it lingers as a defunct entry in the process table, so `ok clean` prunes the lock naming it. The error names the lock and explains what to check. For a lock that records another machine ID or host name, run `ok stop` from the account, home folder, or machine that started the server while it is running, or `ok clean` there once it has exited. For an unverified owner, inspect the named local PID and stop it if it is an OpenKnowledge server; do not delete the lock while that process is running.
+For one brain, pass its current `brain.qualifiedName` or saved alias, including any suffix. Use `this-device/all` for a brain named `all`. Old names can select a different brain after a rename.
 
-A lock from this machine whose PID now belongs to a process that started after the lock was written, as after a restart, is stale too: `ok clean` prunes it, `ok start` replaces it, and `ok stop` leaves that process unsignalled and exits `0`, as it does for a lock whose process has exited. `ok status --json` reports such a lock as `state: "reused-pid"` with `alive: false`. `ok ps --json` reports it as `server.status: "reused-pid"` and `displayStatus: "stale"`, with no command or usage; a lock whose process has exited shows the same `displayStatus` with `server.status: "dead-pid"`.
+For a foreground server, press `Ctrl+C` in its terminal. To switch the branch a local brain syncs, use [**Folder sync paused** in the app](../features/folder-sync.mdx#git-branches).
 
-`ok stop` signals a server only after confirming that its PID still belongs to the process that wrote the lock, by comparing when that process started with the start the lock records. This check detects a reused PID; it does not establish who wrote the lock. `ok stop` with no argument or with a directory reads that project's lock, so keep the project's `.ok/local` folder writable only by accounts you trust. `ok stop all`, `ok stop` with a port or PID, and `ok uninstall` act on locks found through running processes on this machine, including other accounts' processes, or under the directory you run them from; `ok ps` lists the same set. On a machine shared with accounts you do not trust, list servers with `ok ps` and run `ok stop` in each listed project of yours instead. `ok uninstall` has no per-project form, so on such a machine run it without `--yes` and check the servers its plan lists before you confirm it, or preview them first with `--dry-run`. `ok uninstall --yes`, and the macOS app's **Uninstall OpenKnowledge** command, stop every server they find without listing them. When that process is still running and cannot be confirmed, `ok stop` exits `1` without signalling, even with `--force`, and the error gives one of these reasons:
+If `ps`, `stop` or `rotate-token` exits `69` because the background process is older, update and open the app. Without the app, wait ten idle minutes and retry. Agent calls report [`server-outdated`](./mcp.mdx#where-openknowledge-mcp-runs-a-tool-call).
 
-- It could not read when the process started. On macOS this happens when `ps` cannot run, as inside some sandboxes. On Linux it happens when `/proc/<pid>/stat` or `/proc/stat` cannot be read; restore read access and retry. On Windows it happens when OpenKnowledge's bundled native component cannot be loaded, which reinstalling fixes, or when the component loaded but Windows refused the query, which reinstalling does not fix: rerun from an account that can inspect the server process. The Windows failure detail is recorded in `~/.ok/logs` (`~/.ok-beta/logs` for `ok-beta`), not printed.
-- The process started before the start the lock records.
-- The process start cannot be compared with the start the lock records, as when the lock records neither a process start nor a valid `startedAt`.
-- The lock records a `startedAt` well after the current time on this machine, as after the clock was set back, so it is not compared at all.
-- The lock records this machine's host name but neither a machine ID nor a process start, as locks written by version 0.25.0 and earlier do, so nothing in it confirms the running process as its server. Restarting the server on version 0.26.0 or later records its machine ID, so `ok stop` can confirm it.
-- The lock records a machine ID different from the one in `~/.ok/machine-id`, and no process start that matches the running process. Each home folder holds its own machine ID, so this also happens when the server was started on this machine from another account or with a different home folder. If it was started from another account, run `ok stop` as that account. If it was started from your account with a different home folder, run `ok stop` with `HOME` (`USERPROFILE` on Windows) set to that folder. Otherwise stop the server from the machine that owns the lock.
-- The lock records only another host name and no process start. If that host is another machine, stop the server there. If it is an earlier name of this machine, confirm that the process is an OpenKnowledge server before ending it yourself, and remove the lock file once no OpenKnowledge server is running for the project.
-- The lock does not record its owning machine and its process is still running. Check whether that process is an OpenKnowledge server; if it is, stop it yourself, and do not remove the lock while it is running. `ok stop all` and `ok stop` with a port or PID skip such a lock instead.
+### How a server's process is confirmed
 
-For the first five, confirm that the process the error names is an OpenKnowledge server before ending it yourself, then remove the lock file the error names once no OpenKnowledge server is running for the project. In those five cases `ok status`, `ok ps` and the server-lock health check still report the server as running (`state: "alive"` in `ok status --json`) and `ok clean` keeps its lock; only `ok stop` says why the process cannot be confirmed. On Windows the first reason has one exception, because a restart can give the server's PID to a protected process your account cannot inspect: a lock from this machine written more than 5 minutes before Windows last started is stale. `ok status`, `ok ps` and the server-lock health check report it the way they report a reused PID (`state: "reused-pid"` in `ok status --json`), `ok clean` removes it, `ok start` replaces it, and `ok stop` leaves that process unsignalled and exits `0`. A shutdown with Fast Startup enabled does not count as a restart here, so such a lock still reads as running until Windows is restarted.
+`stop` and `uninstall` refuse to stop an unverified process. Restrict write access to `~/.openknowledge/folders/` and review any `.openknowledge/local/server.lock` files in cloned or synced folders.
 
-A lock records a process start, as its `processStart` field, only when the server that wrote it could read its own start. Locks written before that field existed have none, and on Linux a server records one only while `/proc/sys/kernel/random/boot_id` is readable. For a lock without a recorded start, `ok stop` treats the running process as the lock's server only when the lock carries this machine's ID and the process did not start well after the lock's `startedAt`; a lock from this machine whose process started well after it is stale, as described above. It refuses a lock whose `startedAt` is well after the current time, a lock that records no machine ID, and a lock that carries another machine's ID. That ID is read from `~/.ok/machine-id` in the home folder of whoever runs the command, so running `ok stop` with a different home folder from the server's (`HOME`, or `USERPROFILE` on Windows) reads its lock as another machine's. Restarting the server on a release that writes `processStart` records its start, after which `ok stop` can confirm it from either home folder. "Well after" means more than 10 seconds on macOS and Windows and more than 5 minutes on Linux, where a process's start time is derived from the boot time and shifts whenever the clock is set forward. So on Linux, a still-running server whose lock has no `processStart` reads as stale once the clock has moved forward by more than 5 minutes since it wrote its lock, as after a long VM or WSL2 pause or a clock set by hand. `ok clean` then removes its lock, and if that server predates the filesystem lease described above, `ok start` can start a second server for the same project. Restart such servers so that their lock records `processStart` to rule this out.
+On shared machines, uninstall can find servers running under other accounts. Preview with `--dry-run`. Both `--yes` and the macOS app's uninstall command can stop servers without listing them first.
 
-`ok status`, `ok ps`, and the server-lock health check distinguish an unverified owner from a foreign host. `ok status --json` uses `state: "unverified-owner"` and includes the PID, with server liveness reported as unknown. `ok ps --json` uses the same status, `displayStatus: "unverified"`, and `null` for unrecorded host, port, and start time. The directory is the project root for current `.ok/local` and legacy `.ok` locks; it is `null` when a custom lock location does not establish a project root. Such records are not signal authority for `ok stop`, including with `--force`.
+To inspect a process without signaling it, use the process ID in the error.
 
-## Remote Control
+```sh
+openknowledge diagnose process <pid> --no-inspector
+```
 
-Serve this project's web UI and `/mcp` endpoint to your other devices through any HTTPS tunnel, both on one URL. See the [Remote Control overview](/docs/remote-control/overview) for the full setup and access-control model. Use [Connect remote agents](/docs/remote-control/connecting-agents) to point agents at the URL.
+Check `lockInfo.identityCause` in `metadata.json`. If absent, follow the original refusal.
 
-| Command | What it does |
+| Problem | What to do |
 | --- | --- |
-| `ok start --external-url <url>` | Declare the canonical external origin clients dial (sets `server.externalUrl` for this run) — its host joins the Host/Origin allowlists and issued URLs. External exposure additionally requires consent (`OK_ALLOW_EXTERNAL=1` or `server.allowExternal`). For remote MCP use also set `OK_IDLE_SHUTDOWN=off` — the idle timer only counts editor (WS) connections and would stop the server under a live remote agent. Add `--bind <address>` to serve a non-loopback listen address. |
+| Can't read the process start | Check access to `ps` on macOS or `/proc/<pid>/stat` and `/proc/stat` on Linux. On Windows, check permissions or reinstall a missing native component. |
+| Wrong account, home or machine | Stop the server where you started it, under the original account and home folder. |
+| Ownership or start time doesn't match | Verify the process before stopping it. Only remove the named lock after confirming no server is running for that brain. |
 
 ## More commands
 
 | Command | What it does |
 | --- | --- |
-| `ok seed` | Scaffold a starter pack into the project (`--list-packs` to browse, `--pack <id>` to choose, `--root <dir>` to nest in a subfolder, `--dry-run` to preview) |
-| `ok preview` | Show what content the watcher will track (read-only) — the quick check after a `content.dir` or `.okignore` change |
-| `ok migrate notion <dir>` | Clean up a Notion export in place, dry-run unless `--apply` (see [migrating from Notion](/docs/migrate/notion)) |
-| `ok config validate` | Validate the merged config (defaults → user → project) |
-| `ok config migrate` | Remove keys the schema no longer reads from your config files (`--dry-run` to preview; `--scope` to narrow — defaults to every layer) |
-| `ok skills installed` | List every skill installed across your agents (read-only, cross-harness) |
-| `ok skills import <source>` | Import a skill as versioned content from skills.sh, a GitHub `owner/repo`, a git URL, or a local path |
-| `ok bug-report` | Package a support bundle — recent app logs, the project's server logs and lock diagnostics, and system info — as an auto-redacted zip under `~/.ok/bug-reports/` (`~/.ok-beta/bug-reports/` for `ok-beta`), revealed in your file manager when it's done (`--no-reveal` to skip). Collects the same `standard` set as the desktop app's **Help → Report a bug…**; `ok diagnose bundle` produces the `full` superset (telemetry spans, live server state) into the project's `.ok/local/diagnostics/` |
+| `openknowledge diagnose health` | Check the environment and settings. |
+| `openknowledge preview` | List a sample of the Markdown files in scope after an ignore rule changes. |
+| `openknowledge migrate notion [dir]` | Preview [Notion cleanup](../migrate/notion.mdx). Add `--strip-ids` to simplify names or `--apply` to write changes. Review the report on exit `3`. |
+| `openknowledge skills installed` | List Global and current-folder skills across detected agents. |
+| `openknowledge skills import <source>` | Import a versioned skill from skills.sh, GitHub, a Git URL or a local path. |
+
+### Collect diagnostics
+
+`openknowledge bug-report` creates a redacted ZIP under `~/.openknowledge/bug-reports/` for Stable. It includes recent app and server logs, lock diagnostics, system details and recent report history across brains. Use `--no-reveal` to skip opening the file manager.
+
+`openknowledge diagnose bundle` collects server state and telemetry under `~/.openknowledge/folders/<hash>/.openknowledge/local/diagnostics/`. It includes macOS crash and termination records but omits app logs, update-helper logs and report history.
 
 ## Global flags
 
-Every command takes `--cwd <path>` to run from another directory, `--log-level <level>` (`silent`, `error`, `warn`, `info`, `debug`, or `trace`), and `--no-color` to disable color output. `ok start` runs quiet by default; `--log-level debug` turns everything on.
+Put global flags before the command, as in `openknowledge --no-color ps`.
+
+- `--cwd <path>` sets the working directory.
+- `--log-level <level>` accepts `silent`, `error`, `warn`, `info`, `debug` or `trace`. Diagnostics go to stderr. Use `debug` for detailed startup logs.
+- `--no-color` disables color output.
 
 ## Commands that run for you
 
-The rest of the CLI exists mostly for tooling and automation. Your AI editor spawns `ok mcp` to talk to the knowledge base. `ok start` repairs existing editor connection settings; it leaves installed editor skills alone. Run `ok repair-skills` explicitly to restore missing project skill copies and repair user-global bundles. To update an existing project skill, follow [Refresh agent guidance](./mcp.mdx#refresh-agent-guidance). `ok diagnose` and `ok bug-report` produce support bundles when something goes wrong. Run `ok --help` for an overview of all commands.
+Your AI editor runs `openknowledge mcp` to connect to a brain. Starting a browser server leaves MCP settings and skills unchanged. To repair the bundled skill, open **Agent connections** in the desktop app or follow [Built-in skills](../features/skills/built-in-skills.mdx).
 
 ## Remove OpenKnowledge
 
-`ok deinit [path]` reverses `ok init` for one project: it removes the project's `.ok/` directory, OpenKnowledge's editor MCP entries, its own git-exclude lines, and shadow repo, leaving your markdown untouched. Shared editor settings and their symlinks are preserved; ignore rules for shared config files stay while those files still exist. User-level project diagnostics remain under `~/.ok/logs/projects/<project-hash>/` (Beta: `~/.ok-beta/logs/projects/<project-hash>/`). Later server starts with local diagnostic sinks enabled can reclaim inactive directories older than seven days; disabling the sinks does not erase existing files.
+**Uninstall affects the entire installation**, even when you select a single folder. Back up unsynced work first. Preview the plan before confirming.
 
-When `path` is omitted, `ok deinit` targets the enclosing project. An explicit path resolves from where the command runs, honoring `--cwd`. From a subdirectory, `ok deinit` selects the enclosing project while `ok deinit .` selects that subdirectory instead.
+```sh
+openknowledge uninstall --dry-run --brain-path ./notes --brain-path "/path/to/Team docs"
+```
 
-`ok uninstall` removes the global footprint: running servers, credentials, the PATH shim, OpenKnowledge's editor MCP entries and bundled skills, app data, and `~/.ok`. It keeps the `~/.ok` entries every product shares: `~/.ok/machine-id`, the user skills store `~/.ok/skills`, `~/.ok/skills-lock.json`, the Global-scope skill bookkeeping in `~/.ok/local/installed-skills.json`, `~/.ok/local/skill-placements.json`, and `~/.ok/local/skill-move-retained.json`, plus the shared ownership registry `~/.ok/local/server-authority.sqlite`, its `-journal` file, and `~/.ok/local/server-authority-leases/`. These coordination files stay even with `--purge-content`. It removes only the running product's footprint: `ok-beta uninstall` removes `~/.ok-beta` and Beta's credentials and leaves Stable's `~/.ok` alone. No product's uninstall removes `~/.ok/machine-id`. With `--purge-content`, either product also removes the shared `~/.ok/skills`, unless an earlier uninstall step failed. See [Stable and Beta home folders](/docs/reference/what-open-knowledge-writes#stable-and-beta-home-folders). Your markdown and other skills in your editors' skill directories stay. An interactive run lets you select projects to deinitialize; `--yes` removes only the global footprint unless you also pass `--all-projects`, which covers current, recent, and discovered running projects. The CLI binary stays installed; the command ends by printing how to remove it (`npm uninstall -g @inkeep/open-knowledge` for the install above).
+- Repeat `--brain-path <path>` for each exact folder. Relative paths use the working directory, including `--cwd`.
+- Alternatively, use `--all-brains` for current, recent and running folders.
+- `--dry-run` makes no changes. An invalid path exits `64` and blocks global cleanup until corrected.
+- Without `--yes`, review the plan and confirm. `--yes` skips both steps. Used alone, it skips folder cleanup.
 
-Both `ok deinit` and `ok uninstall` wait for servers to exit before deleting their state. If a server cannot be safely stopped or an integration cannot be cleaned up, the command reports the problem and retains state needed for repair and retry. Applied cleanup exits `1` when anything remains unresolved. With `--yes --json`, inspect `failed[]` for those items and their reasons; `skipped[]` covers intentionally preserved entries. Repair the reported problem and rerun the command.
+<PublicOnly internal="uninstall">
 
-Removal checks a server more strictly than `ok stop` when its lock is from this machine and records no process start. `ok deinit` and `ok uninstall`, including the `ok uninstall --yes` that the macOS app's **Uninstall OpenKnowledge** command runs, refuse a process that started after the lock's `startedAt` at all, even one that did not start "well after" it as [Manage local servers](#manage-local-servers) defines that term: more than 10 seconds on macOS and Windows, more than 5 minutes on Linux. The refusal says the process "started after the server lock" and "was not signalled". Confirm that the process it names is an OpenKnowledge server before ending it yourself, then, once no OpenKnowledge server is running for the project, remove the lock file the refusal names and rerun.
+### What uninstall removes
 
-On Windows, confirming that a running server really is the process the lock names uses OpenKnowledge's bundled native component. Removal refuses rather than signalling a process it has not identified, and the refusal names which of two things went wrong. If the component could not be loaded, reinstalling OpenKnowledge restores it — the same remedy as for [its TOML writer](#set-up-a-project). If the component loaded but Windows refused the query, reinstalling will not help: that is usually a permissions difference, so rerun from an account that can inspect the server process. Either way you can instead check whether the process is an OpenKnowledge server and, if it is, stop it yourself; once no OpenKnowledge server is running for the project, remove the lock file the refusal names, then rerun. The failure detail itself is recorded in `~/.ok/logs` (`~/.ok-beta/logs` for `ok-beta`), not printed.
+Copy any files you need from `~/.openknowledge/edit-backups/` and the cloud sync trash first. Normal Stable cleanup removes both.
 
-`ok deinit` needs the project's `.ok/` directory; once that directory is gone, it reports nothing to remove. Remove any retained Pi trust entry manually using its reported exact key and file, as described in [installation details](./what-open-knowledge-writes.mdx#pi-folder-trust).
+Uninstall stops this edition's managed servers and background process. It removes its startup registration, credentials, terminal links, app data, managed MCP entries and bundled skills.
 
-Malformed filesystem residue does not by itself establish a running server. Cleanup can skip it after process and listener inspection succeeds and finds no associated live candidate. A read failure, incomplete inspection, or associated live server remains a blocker. A process that has exited is not a live server, and its unreadable working directory does not make the inspection incomplete, even while the process lingers as a defunct entry in the process table. Global-only uninstall can retain foreign-owned or ownership-unverified project state after the same local inspection; selecting project deinitialization keeps those ownership checks strict. Dead PID-only locks are recoverable. Human output lists root blockers once; JSON `failed[]` includes both direct failures and blocked dependent operations, with `blocked[]` providing the dependent subset.
+| Edition | Default treatment of local content |
+| --- | --- |
+| Stable | Keeps local brain databases in `~/.openknowledge/brains/` and [backups](/docs/reference/local-host-upgrade#recover-a-page-after-a-local-database-rebuild) in `~/.openknowledge/backups/`. |
+| Beta and the separate invitation app | Each deletes its own local databases and keeps its backups. |
+| OpenKnowledge-OSS | Keeps databases, backups, user skills, legacy data, `custody.db` and pending cloud and folder work. |
 
-Without `--yes`, both commands print their plan and ask before acting; `--yes` skips both the plan and the question. `--dry-run` previews without changing anything. Once `ok uninstall` has finished successfully, an interactive run also asks one optional question about why you're leaving — you can skip it, and `--yes`, `--json`, and non-interactive runs never ask. Anything you do answer is [sent to us](/docs/reference/what-open-knowledge-writes#what-leaves-your-machine).
+**`--purge-content` deletes this edition's local databases and backups and the shared `~/.openknowledge/skills` store.** For OpenKnowledge-OSS, it removes the entire `~/.openknowledge-oss` folder. Beta never removes Stable's databases or backups.
 
-On the macOS desktop app, **App menu → Uninstall OpenKnowledge…** lets you choose projects to deinitialize, confirm removal, and answer or skip the optional "why are you leaving?" screen. The progress window stays visible while the original app quits and cleanup runs, so shutdown cannot recreate its settings. The same window then reports the result: successful cleanup guides you through dragging the app to the Trash; incomplete cleanup points to a retained log so you can repair the problem and retry.
+### What happens to selected folders
 
-To remove the desktop app on the other platforms: on **Windows**, uninstall OpenKnowledge from **Settings → Apps → Installed apps**; on **Linux**, remove the package with your package manager. `ok uninstall` prints the command for the package that is actually installed. Both the deb and the rpm are named `openknowledge` for Stable and `openknowledge-beta` for Beta: `sudo apt remove openknowledge` on Debian/Ubuntu, `sudo dnf remove openknowledge` on Fedora/RHEL, `sudo zypper remove openknowledge` on openSUSE. An install that has not yet updated to the renamed package keeps its earlier name: `OpenKnowledge` for the Stable rpm and `openknowledge-beta-desktop` for the Beta deb and rpm (the Stable deb was always `openknowledge`). Run `ok uninstall` first if you also want the rest of the footprint cleaned up — it works the same on every platform.
+Markdown files stay on disk. Uninstall removes this edition's brain ID, launch settings, Git exclusions and old shadow Git history. It removes the folder's `.openknowledge/` directory if no other edition retains a brain ID there. [Save older comments and skills](./local-host-upgrade.mdx#carry-over-a-folder-from-an-earlier-version) before cleanup.
+
+Uninstall also removes the selected folder's managed skills, **even if edited**. This includes real skill folders reached through symlinked editor directories. Check the [skill locations](./what-openknowledge-writes.mdx#opt-outs-in-one-place) first.
+
+Other editions keep their IDs. The shared folder records remain until the last edition releases the folder. Even with `--purge-content`, unselected folder records, the machine ID and shared ownership registry stay. See [Stable and Beta home folders](/docs/reference/what-openknowledge-writes#stable-and-beta-home-folders).
+
+### Finish cleanup
+
+If another edition is serving a folder, stop that server first. A folder failure leaves global cleanup pending. Exit `1` means something remains unresolved. Check [server verification](#how-a-servers-process-is-confirmed) before removing a lock.
+
+With `--yes --json`, inspect `failed[]` for errors, `blocked[]` for dependent steps and `skipped[]` for preserved entries. Fix the problem and retry only the remaining folders. If all succeeded, retry without folder paths for global cleanup. Remove any retained [Pi trust entry](./what-openknowledge-writes.mdx#pi-folder-trust) manually.
+
+After a successful interactive uninstall, you can skip the optional [feedback question](/docs/reference/what-openknowledge-writes#what-leaves-your-machine).
+
+### Remove the program
+
+| Installation | Final step |
+| --- | --- |
+| npm | Run `npm uninstall -g @inkeep/openknowledge`. |
+| macOS | Choose **Uninstall OpenKnowledge…** in the app menu. Follow the instructions to move the app to Trash. If cleanup fails, review the log before retrying. |
+| Windows | Open **Settings**, then **Apps** and **Installed apps**. Uninstall OpenKnowledge. |
+| Linux | Run the package removal command printed by your edition's uninstall command. For Stable, use `sudo apt remove openknowledge`, `sudo dnf remove openknowledge` or `sudo zypper remove openknowledge`. |
+
+</PublicOnly>

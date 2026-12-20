@@ -1,0 +1,68 @@
+---
+title: Renamed settings folder and environment variables
+sidebarTitle: Settings folder rename
+icon: LuSettings
+description: What to do when a release that uses the `openknowledge` command, `.openknowledge/` and `OPENKNOWLEDGE_*` environment variables replaces one that used `ok`, `.ok/` and `OK_*` names.
+---
+
+<PublicOnly internal="profile"></PublicOnly>
+
+OpenKnowledge keeps a brain's settings in `.openknowledge/` and reads its environment variables under `OPENKNOWLEDGE_` names. Earlier releases used `.ok/` and `OK_` names. OpenKnowledge does not automatically move `~/.ok`, `~/.ok-beta`, a brain's `.ok/` folders or your environment variables. A brain or a deployment set up by an earlier release needs the steps below once. This is a separate change from the [host upgrade](/docs/reference/local-host-upgrade), which covers what happens when a release first opens a local folder on the same host software as a cloud brain.
+
+## The command
+
+Use `openknowledge` for Stable or the npm CLI and `openknowledge-beta` for Beta. Earlier releases installed `ok` and `ok-beta`. Each desktop app's terminal setup links only its own command and removes the links to that app's earlier commands. On Linux the package also removes the earlier `/usr/bin/ok` or `/usr/bin/ok-beta` link. Replace `ok` or `open-knowledge` with `openknowledge` and `ok-beta` or `open-knowledge-beta` with `openknowledge-beta` in scripts, shell aliases and editor MCP entries you wrote by hand.
+
+## Carry over settings at the content root [#rename-every-ok-folder-in-a-brain]
+
+Before opening the folder, [check the content root, recover conflicts and review exclusions](/docs/migrate/v0-to-v1#step-4-prepare-each-project). Stop the old server and back up the project, including hidden folders. Keep `.ok/` for rollback. Don't rename a nested `.ok/` to `.openknowledge/`. Its `config.yml` can mark the subfolder as a separate brain and hide it from the parent.
+
+If the folder contains `.open-knowledge/`, check its `local/` folder for [saved conflicts](/docs/reference/local-host-upgrade#where-the-text-is) before opening it. Let v1 move `.open-knowledge/` to `.openknowledge/` on open and verify the move before copying settings. If `.openknowledge/` already holds settings, v1 uses those and leaves `.open-knowledge/` in place. Keep both until you have recovered everything you need. If `.openknowledge/` is an April 2026 Git history folder instead, v1 first moves it to `.openknowledge-retired-shadow-store/` as described below.
+
+Copy only the [supported settings](/docs/reference/configuration#brain-settings) you need into the content root's `.openknowledge/config.yml`.
+
+For local-only use, you can instead rename the content root's `.ok/` to `.openknowledge/` if neither `.open-knowledge/` nor `.openknowledge/` exists. If that rename moved `.ok/worktrees/`, run `git worktree repair <path>` from the repository root for each moved worktree, including nested branch names such as `feat/x`. In a POSIX shell, run the following from the root.
+
+```sh
+find .openknowledge/worktrees -type d -exec sh -c 'test -f "$1/.git"' sh {} \; -prune -exec git worktree repair {} \;
+```
+
+## Your home folder
+
+When upgrading from `~/.ok` or `~/.ok-beta`, each app starts with default settings and you sign in again. It does not move the folders in this table. New Global skills go in `~/.agents/skills/` by default. OpenKnowledge can still read skills in the shared legacy folder `~/.openknowledge/skills/`. Keep any skills in `~/.ok/skills/` until you move them to a folder OpenKnowledge reads.
+
+| App | Earlier home folder | Home folder now |
+| --- | --- | --- |
+| OpenKnowledge | `~/.ok` | `~/.openknowledge` |
+| OpenKnowledge Beta | `~/.ok-beta` | `~/.openknowledge-beta` |
+
+Hyphenated home folders work differently. OpenKnowledge tries to move `~/.open-knowledge` to `~/.openknowledge` and Beta moves `~/.open-knowledge-beta` to `~/.openknowledge-beta`. The move includes local databases, comments, history, sync records and settings. If the destination already exists, the app leaves the earlier home in place rather than merging it. Keep both and check the earlier home for data you still need.
+
+Before uninstalling or deleting an earlier home, look for `conflicts.json` and `stale-external-writes.json` under `~/.open-knowledge/folders/<hash>/.open-knowledge/local/` and the corresponding folder under `~/.open-knowledge-beta/`. Copy any files you find elsewhere and [recover the saved text](/docs/reference/local-host-upgrade#where-the-text-is).
+
+## A `.openknowledge/` folder from April 2026
+
+Releases from April 2026 (CLI 0.1 and 0.2) kept a Git history folder named `.openknowledge/` in the folders they opened, and added a `.openknowledge/` line to the folder's `.gitignore`. Before OpenKnowledge creates its settings folder in such a folder, it renames that history folder to `.openknowledge-retired-shadow-store/`, which it never indexes or syncs. It recognizes the history folder only while it holds no `config.yml`, so if you write `.openknowledge/config.yml` yourself before opening the folder, rename the history folder first. It reports the `.gitignore` line in a dialog but does not edit the file. Delete the line yourself: while it stays, Git ignores the settings folder, `config.yml` included, and teammates do not receive the brain's settings.
+
+## Environment variables
+
+Each renamed variable keeps its suffix under `OPENKNOWLEDGE_`. The old names no longer configure these settings. A nonempty `OK_CHANNEL` can still trigger an MCP migration hint when no v1 brain is configured. When an earlier name is still set, the CLI's `start` and `mcp` commands print a line such as `[config] OK_LANG is no longer read. Set OPENKNOWLEDGE_LANG instead.`, and the desktop app logs the same sentence and shows a notice. Each warns only about the names it reads, as the last column shows; the other one stays silent about a name it never read.
+
+Official desktop builds ignore the bug report and uninstall feedback destination overrides under both names. The new names work in unpackaged development and self-managed desktop builds.
+
+| Earlier name | Name now | Warns when the earlier name is set |
+| --- | --- | --- |
+| `OK_BRIDGE_TOLERANCE_TELEMETRY` | `OPENKNOWLEDGE_BRIDGE_TOLERANCE_TELEMETRY` | CLI and desktop app |
+| `OK_BUG_REPORT_INTAKE_URL` | `OPENKNOWLEDGE_BUG_REPORT_INTAKE_URL` | Desktop app |
+| `OK_CHANNEL` | `OPENKNOWLEDGE_CHANNEL` | CLI and desktop app |
+| `OK_DESKTOP_TERMINAL` | `OPENKNOWLEDGE_DESKTOP_TERMINAL` | CLI |
+| `OK_FEEDBACK_INTAKE_ORIGIN` | `OPENKNOWLEDGE_FEEDBACK_INTAKE_ORIGIN` | Desktop app |
+| `OK_HOSTED_AGENT` | `OPENKNOWLEDGE_HOSTED_AGENT` | CLI |
+| `OK_LANG` | `OPENKNOWLEDGE_LANG` | CLI and desktop app |
+| `OK_LOG_LEVEL` | `OPENKNOWLEDGE_LOG_LEVEL` | CLI and desktop app |
+| `OK_MCP_AUTOSTART`, `OPENKNOWLEDGE_MCP_AUTOSTART` | Removed without replacement. Brains start when a tool needs them. | CLI |
+| `OK_RECLAIM_DISABLE` | `OPENKNOWLEDGE_RECLAIM_DISABLE` | CLI and desktop app |
+| `OK_SHOWALL_MAX_ENTRIES` | `OPENKNOWLEDGE_SHOWALL_MAX_ENTRIES` | CLI and desktop app |
+| `OK_UPDATER_FEED_URL` | `OPENKNOWLEDGE_UPDATER_FEED_URL` | Desktop app |
+
+These keep their `OK_` names and are still read: `OK_FORCE_BROWSER`, `OK_FORCE_DESKTOP`, `OK_CONNECTION_ID`, `OK_CLOUD_ORIGIN` and `OK_DEV_PROTOCOL`.

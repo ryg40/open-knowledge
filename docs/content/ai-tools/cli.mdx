@@ -1,0 +1,156 @@
+---
+title: The CLI
+icon: LuTerminal
+description: Install the OpenKnowledge terminal command, sign in and work with a brain from a script.
+---
+
+Use the CLI to read a page, search a brain or upload a file. Many commands have the same names as [MCP tools](/docs/ai-tools/mcp-tools).
+
+## Install
+
+<PublicInstall>
+
+The [desktop app](/docs/get-started/desktop-app#download) includes a terminal command. Use the command for your edition throughout these examples.
+
+| App | Command | Folder on macOS and Linux |
+| --- | --- | --- |
+| OpenKnowledge | `openknowledge` | `~/.openknowledge/bin` |
+| OpenKnowledge Beta | `openknowledge-beta` | `~/.openknowledge-beta/bin` |
+| OpenKnowledge-OSS | `openknowledge-oss` | `~/.openknowledge-oss/bin` |
+
+If you installed a different edition from an invitation, use its name in lowercase with spaces replaced by hyphens. Check **Terminal command** in the app. Each edition has its own sign-in and local data in `~/.<command>/`.
+
+On Windows, the installer adds the command to your `PATH`. Linux packages install it in `/usr/bin`. Open a new terminal and try `openknowledge --help`.
+
+</PublicInstall>
+
+<PublicOnly internal="windows"></PublicOnly>
+
+On macOS, or if Linux can't find the command, add it from the desktop app.
+
+1. Open **Settings**, then **Agent connections**.
+2. Under **Terminal command**, click **Add**.
+3. Open a new terminal and run `openknowledge --help`.
+
+<PublicOnly>
+
+**Add** updates your shell's startup files. Choose **Update** if the command shows **Outdated** or **Remove** to undo the setup.
+
+</PublicOnly>
+
+## Sign in
+
+Run `openknowledge status` to check the account. The CLI uses the desktop app's account even when its windows are closed. If the app isn't signed in, run this command and finish signing in through your browser.
+
+```sh
+openknowledge login
+```
+
+The CLI uses your operating system's keychain. Run `openknowledge logout` to end a terminal sign-in.
+
+## Choose a brain
+
+Run `openknowledge brains`. Copy the `scope/name` of the brain you want and pass it as `--brain`. Inside a synced folder or a terminal opened for that brain, most commands can infer the brain.
+
+## Main commands
+
+Replace `example-workspace/example-brain` with the name you copied. Use paths relative to the brain for `exec` and `open`. For `upload`, use a file on your computer.
+
+```sh
+openknowledge exec --brain example-workspace/example-brain 'ls'
+openknowledge exec --brain example-workspace/example-brain 'cat notes/plan.md'
+openknowledge search --brain example-workspace/example-brain --query 'onboarding'
+openknowledge upload ./diagram.png --brain example-workspace/example-brain
+openknowledge open notes/plan.md --brain example-workspace/example-brain
+```
+
+Put all `exec` options before the quoted command. Use `--workdir` to run it in a subfolder.
+
+## Command list
+
+See the [CLI reference](/docs/reference/cloud-cli) for flags, output and errors. Flags and JSON output can change during early v1 releases.
+
+Run `openknowledge` followed by a command. Add `--help` to see its options. Generated commands also accept `--schema` to show their inputs.
+
+### Sign in and choose a brain
+
+| Command | What it does |
+| --- | --- |
+| `login` | Sign in through your browser. |
+| `logout` | End the CLI's own sign-in. |
+| `status` | Check your sign-in and app compatibility. |
+| `brains` | List accessible brains and their names. You can also create, rename or transfer a brain. |
+| `open [path]` | Open a brain, page or folder in the desktop app. |
+
+### Work with pages and files
+
+| Command | What it does |
+| --- | --- |
+| `exec` | Run a shell command on a brain's files. |
+| `search` | Search pages, folders and assets in a brain. |
+| `properties` | Edit a page's frontmatter, including tags. |
+| `links` | Find backlinks, outgoing links and broken links. |
+| `comments` | Read, start, reply to or resolve a thread. |
+| `versions` | List or restore earlier versions of a page or file. |
+| `trash` | List, restore or permanently delete items in the trash. |
+| `upload <file>` | [Upload a local file](/docs/reference/cloud-cli#upload-a-file) to a cloud brain and print its path. |
+| `read_asset` | Get a file's details or download it. |
+| `folder-sync` | Check [folder sync](/docs/reference/cloud-cli#folder-sync), review changes or resolve conflicts. |
+| `migrate notion [folder]` | Preview [Notion cleanup](/docs/migrate/notion). Add `--apply` to write changes. |
+
+### Manage accounts and sharing
+
+| Command | What it does |
+| --- | --- |
+| `account` | View or change your profile, preferences and themes. |
+| `workspaces` | List or manage workspaces. |
+| `members` | Check who has access and change member roles. |
+| `invitations` | Send or respond to workspace invitations. |
+| `share` | Grant or remove access to a page. |
+| `shared_with_me` | Find and read pages other people shared with you. |
+| `publish` | Publish a page to the web, check its status or take it down. |
+
+### Connect agents and manage skills
+
+| Command | What it does |
+| --- | --- |
+| `mcp` | Start the MCP server for an AI tool. |
+| `rotate-token` | Replace the token agents use to connect by URL. |
+| `skill_registry` | Find public skills on skills.sh and GitHub. |
+| `skills` | List, import, update or revert skills. |
+
+### Run and configure OpenKnowledge
+
+| Command | What it does |
+| --- | --- |
+| `start` | Start the local server and open the editor in a browser. |
+| `ps` | List running servers and background processes. |
+| `stop` | Stop a local server. Use `stop all` to stop all managed servers. |
+| `preview` | Check which Markdown files OpenKnowledge will track. |
+| `settings` | Read or change brain and device settings. |
+| `start-at-login` | Choose what opens when you sign in to your computer. |
+| `update` | <PublicOnly otherwise="Internal builds do not update. Build a new copy from source with the same origins.">Check for updates and install them with the app open. For OpenKnowledge-OSS, rebuild from source.</PublicOnly> |
+| `uninstall` | Remove local app data and integrations. Preview with `uninstall --dry-run`. |
+
+### Get help
+
+| Command | What it does |
+| --- | --- |
+| `help [command]` | Show the available commands or help for one command. |
+| `diagnose` | Run `diagnose health` to check the environment or `diagnose bundle` to collect logs. |
+| `bug-report` | Create a diagnostic ZIP on this computer. |
+| `bug_report` | Send a report to OpenKnowledge and get a ticket ID. |
+
+### Before you uninstall
+
+<PublicOnly internal="uninstall">
+
+Back up unsynced edits and [check what uninstall removes](/docs/reference/cli#remove-openknowledge). Stable keeps local databases by default. Beta and the invitation edition delete their own databases.
+
+**`--purge-content` deletes this edition's local databases and backups, plus shared skills.**
+
+</PublicOnly>
+
+## Earlier names
+
+See [Earlier names in the migration guide](/docs/migrate/v0-to-v1#earlier-names).

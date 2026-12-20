@@ -1,4 +1,9 @@
-import { APP_HEADER_HEIGHT, REDUCED_CHROME_HEADER_HEIGHT } from '@inkeep/open-knowledge-core';
+import {
+  APP_HEADER_HEIGHT,
+  CHROME_BG_DARK,
+  CHROME_BG_LIGHT,
+  REDUCED_CHROME_HEADER_HEIGHT,
+} from '@inkeep/openknowledge-core';
 import { describe, expect, test } from 'vitest';
 import type { OkChromeColors } from '../shared/bridge-contract.ts';
 import { noteWindowNativeChromeOptions } from './note-window.ts';
@@ -67,6 +72,7 @@ describe('computeTitleBarOverlay', () => {
   });
 
   test('chrome tokens stay in lockstep with the committed FOUC-guard values', () => {
+    expect(CHROME_BG).toEqual({ light: CHROME_BG_LIGHT, dark: CHROME_BG_DARK });
     expect(CHROME_BG.light).toBe('#f5f5f5');
     expect(CHROME_BG.dark).toBe('#0b0b0b');
   });
@@ -154,11 +160,14 @@ describe('windowChromeOptsForKind', () => {
 });
 
 describe('applyThemeToWindow', () => {
-  function makeWin(overrides: { destroyed?: boolean; overlayThrows?: boolean } = {}) {
+  function makeWin(
+    overrides: { destroyed?: boolean; overlayThrows?: boolean; zoomFactor?: number } = {},
+  ) {
     const calls: { bg: string[]; overlay: unknown[] } = { bg: [], overlay: [] };
     return {
       calls,
       win: {
+        webContents: { getZoomFactor: () => overrides.zoomFactor ?? 1 },
         isDestroyed: () => overrides.destroyed ?? false,
         setBackgroundColor: (c: string) => calls.bg.push(c),
         setTitleBarOverlay: (o: unknown) => {
@@ -216,6 +225,25 @@ describe('applyThemeToWindow', () => {
     const { win, calls } = makeWin();
     applyThemeToWindow(win, 'win32', true);
     expect(calls.overlay).toEqual([computeTitleBarOverlay(true, undefined, 48)]);
+  });
+
+  test.each([
+    ['zoomed out one step', 1.2 ** -0.5, 40],
+    ['zoomed in one step', 1.2 ** 0.5, 48],
+  ])(
+    'an app-header window %s keeps its window controls the height of the zoomed header',
+    (_label, zoomFactor, height) => {
+      const { win, calls } = makeWin({ zoomFactor });
+      rememberWindowChromeKind(win, 'app-header');
+      applyThemeToWindow(win, 'linux', true);
+      expect(calls.overlay).toEqual([computeTitleBarOverlay(true, undefined, height)]);
+    },
+  );
+
+  test('a zoomed window without an app header scales the shared 48px overlay', () => {
+    const { win, calls } = makeWin({ zoomFactor: 1.2 ** -0.5 });
+    applyThemeToWindow(win, 'win32', true);
+    expect(calls.overlay).toEqual([computeTitleBarOverlay(true, undefined, 44)]);
   });
 
   test('win32 repaints background AND overlay from the live palette', () => {

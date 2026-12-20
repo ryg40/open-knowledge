@@ -1,11 +1,22 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Page } from '@playwright/test';
-import { expect, test, waitForActiveProviderSynced as waitForProvider } from './_helpers';
+import {
+  assetSrcPattern,
+  expect,
+  test,
+  waitForActiveProviderSynced as waitForProvider,
+} from './_helpers';
 
 const FIXTURES_DIR = join(dirname(fileURLToPath(import.meta.url)), '_fixtures');
+
+const ownedContentPaths: string[] = [];
+
+test.afterEach(() => {
+  for (const path of ownedContentPaths.splice(0)) rmSync(path, { recursive: true, force: true });
+});
 
 async function getSourceText(page: Page): Promise<string> {
   return page.evaluate(() => {
@@ -18,17 +29,17 @@ async function openDocWithBody(
   page: Page,
   api: { createPage(p: string): Promise<void>; replaceDoc(d: string, md: string): Promise<void> },
   body: string,
-  docName = `img-${randomUUID().slice(0, 8)}`,
+  documentPath = `img-${randomUUID().slice(0, 8)}`,
 ): Promise<string> {
-  await api.createPage(`${docName}.md`);
-  await api.replaceDoc(docName, body);
-  await page.goto(`/#/${docName}`);
+  await api.createPage(`${documentPath}.md`);
+  await api.replaceDoc(documentPath, body);
+  await page.goto(`/#/${documentPath}.md`);
   await waitForProvider(page);
   await page.waitForSelector('.ProseMirror:not(.composer-prosemirror)');
-  return docName;
+  return documentPath;
 }
 
-test.describe('invalid-image placeholder (PRD-7860)', () => {
+test.describe('invalid-image placeholder', () => {
   test('a proven-missing markdown image renders "Image not found" and does not rewrite the source', async ({
     page,
     api,
@@ -64,6 +75,7 @@ test.describe('invalid-image placeholder (PRD-7860)', () => {
     workerServer,
   }) => {
     const name = `corrupt-${randomUUID().slice(0, 8)}.png`;
+    ownedContentPaths.push(join(workerServer.contentDir, name));
     writeFileSync(join(workerServer.contentDir, name), 'this is definitely not a PNG', 'utf-8');
     await openDocWithBody(page, api, `# Corrupt\n\n![corrupt](/${name})\n`);
 
@@ -79,6 +91,7 @@ test.describe('invalid-image placeholder (PRD-7860)', () => {
     workerServer,
   }) => {
     const corrupt = `corrupt-table-${randomUUID().slice(0, 8)}.png`;
+    ownedContentPaths.push(join(workerServer.contentDir, corrupt));
     const missing = `/missing-table-${randomUUID().slice(0, 8)}.png`;
     writeFileSync(join(workerServer.contentDir, corrupt), 'not a PNG', 'utf-8');
     await openDocWithBody(
@@ -137,8 +150,9 @@ test.describe('invalid-image placeholder (PRD-7860)', () => {
   }) => {
     const runId = randomUUID().slice(0, 8);
     const folder = `image-forms-${runId}`;
-    const docName = `${folder}/matrix`;
+    const documentPath = `${folder}/matrix`;
     const assetDir = join(workerServer.contentDir, folder, 'assets');
+    ownedContentPaths.push(join(workerServer.contentDir, folder));
     mkdirSync(assetDir, { recursive: true });
     writeFileSync(join(assetDir, 'valid.png'), readFileSync(join(FIXTURES_DIR, 'real-shot.png')));
     writeFileSync(join(assetDir, 'corrupt.png'), 'not a PNG', 'utf-8');
@@ -171,7 +185,7 @@ test.describe('invalid-image placeholder (PRD-7860)', () => {
       '[image-corrupt]: assets/corrupt.png',
       '',
     ].join('\n');
-    await openDocWithBody(page, api, body, docName);
+    await openDocWithBody(page, api, body, documentPath);
 
     const forms = ['Markdown', 'Bare HTML', 'JSX', 'Reference'];
     for (const form of forms) {
@@ -196,11 +210,14 @@ test.describe('invalid-image placeholder (PRD-7860)', () => {
 
     await expect(page.locator('[data-image-error-kind="not-found"]')).toHaveCount(4);
     await expect(page.locator('[data-image-error-kind="undisplayable"]')).toHaveCount(4);
-    await expect(
-      page.locator(
-        `[data-image-reference-view] img[alt="Reference valid"][src$="/${folder}/assets/valid.png"]`,
-      ),
-    ).toBeVisible();
+    const referenceValid = page.locator(
+      `[data-image-reference-view] img[alt="Reference valid"][src*="/${folder}/assets/valid.png"]`,
+    );
+    await expect(referenceValid).toBeVisible();
+    await expect(referenceValid).toHaveAttribute(
+      'src',
+      assetSrcPattern(`/${folder}/assets/valid.png`),
+    );
     expect((await getSourceText(page)).trimEnd()).toBe(body.trimEnd());
   });
 
@@ -210,13 +227,14 @@ test.describe('invalid-image placeholder (PRD-7860)', () => {
     workerServer,
   }) => {
     const name = `cached-${randomUUID().slice(0, 8)}.png`;
+    ownedContentPaths.push(join(workerServer.contentDir, name));
     writeFileSync(join(workerServer.contentDir, name), 'still not a PNG', 'utf-8');
-    const docName = await openDocWithBody(page, api, `# Cached\n\n![cached](/${name})\n`);
+    const documentPath = await openDocWithBody(page, api, `# Cached\n\n![cached](/${name})\n`);
     await expect(page.getByRole('img', { name: /couldn't be displayed/i })).toBeVisible({
       timeout: 15_000,
     });
 
-    await page.goto(`/#/${docName}`);
+    await page.goto(`/#/${documentPath}.md`);
     await waitForProvider(page);
     await expect(page.getByRole('img', { name: /couldn't be displayed/i })).toBeVisible({
       timeout: 15_000,
@@ -229,6 +247,7 @@ test.describe('invalid-image placeholder (PRD-7860)', () => {
     workerServer,
   }) => {
     const name = `created-${randomUUID().slice(0, 8)}.png`;
+    ownedContentPaths.push(join(workerServer.contentDir, name));
     await openDocWithBody(page, api, `# Heal\n\n![created](/${name})\n`);
 
     await expect(page.getByRole('img', { name: /Image not found/i })).toBeVisible({
@@ -242,7 +261,8 @@ test.describe('invalid-image placeholder (PRD-7860)', () => {
       timeout: 25_000,
     });
     await expect(page.locator('[data-testid="image-slot"][data-image-error]')).toHaveCount(0);
-    const img = page.locator(`.ProseMirror:not(.composer-prosemirror) img[src$="/${name}"]`);
+    const img = page.locator(`.ProseMirror:not(.composer-prosemirror) img[src*="/${name}"]`);
     await expect(img).toBeVisible({ timeout: 25_000 });
+    await expect(img).toHaveAttribute('src', assetSrcPattern(`/${name}`));
   });
 });

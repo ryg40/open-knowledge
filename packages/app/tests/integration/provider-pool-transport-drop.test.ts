@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { afterEach, describe, expect, test } from 'vitest';
-import { ProviderPool } from '../../src/editor/provider-pool';
+import { ProviderPool } from '../../src/editor/provider-pool.test-helper';
 import {
   createInspectableServer,
   type InspectableServer,
@@ -24,17 +24,17 @@ afterEach(async () => {
   }
 }, 30_000);
 
-async function openSynced(server: InspectableServer, pool: ProviderPool, docName: string) {
-  writeFileSync(join(server.contentDir, `${docName}.md`), FIXTURE, 'utf-8');
-  pool.open(docName);
-  pool.setActive(docName);
+async function openSynced(server: InspectableServer, pool: ProviderPool, documentPath: string) {
+  writeFileSync(join(server.contentDir, documentPath), FIXTURE, 'utf-8');
+  pool.open(documentPath);
+  pool.setActive(documentPath);
   await pollUntil(() => pool.getActive()?.provider.isSynced === true, 10_000, 50);
   await pollUntil(() => pool.getActive()?.provider.unsyncedChanges === 0, 10_000, 50);
   await wait(150);
 }
 
-function dropTransport(server: InspectableServer, docName: string): number {
-  const document = server.instance.hocuspocus.documents.get(docName);
+function dropTransport(server: InspectableServer, documentPath: string): number {
+  const document = server.hocuspocus.documents.get(documentPath);
   if (!document) return 0;
   let dropped = 0;
   document.connections.forEach(
@@ -50,22 +50,18 @@ describe('ProviderPool transport drop recovery', () => {
   test('a synced doc re-syncs after an abrupt transport drop, and later server changes land', async () => {
     const server = await createInspectableServer();
     cleanups.push(() => server.shutdown());
-    const docName = `test-${crypto.randomUUID()}`;
+    const documentPath = `test-${crypto.randomUUID()}.md`;
 
     const pool = new ProviderPool(3, `ws://127.0.0.1:${server.port}/collab`);
     cleanups.push(() => pool.dispose());
     await seedPoolServerInstanceId(server, pool);
-    await openSynced(server, pool, docName);
+    await openSynced(server, pool, documentPath);
 
-    expect(dropTransport(server, docName)).toBeGreaterThan(0);
+    expect(dropTransport(server, documentPath)).toBeGreaterThan(0);
 
     await pollUntil(() => pool.getActive()?.provider.isSynced === true, 15_000, 100);
 
-    writeFileSync(
-      join(server.contentDir, `${docName}.md`),
-      `${FIXTURE}\nPOST-DROP MARKER\n`,
-      'utf-8',
-    );
+    writeFileSync(join(server.contentDir, documentPath), `${FIXTURE}\nPOST-DROP MARKER\n`, 'utf-8');
     await pollUntil(
       () =>
         (pool.getActive()?.provider.document.getText('source').toString() ?? '').includes(
@@ -79,24 +75,24 @@ describe('ProviderPool transport drop recovery', () => {
   test('a drop landing mid-churn (many concurrent disk writes) still recovers', async () => {
     const server = await createInspectableServer();
     cleanups.push(() => server.shutdown());
-    const docName = `test-${crypto.randomUUID()}`;
+    const documentPath = `test-${crypto.randomUUID()}.md`;
 
     const pool = new ProviderPool(3, `ws://127.0.0.1:${server.port}/collab`);
     cleanups.push(() => pool.dispose());
     await seedPoolServerInstanceId(server, pool);
-    await openSynced(server, pool, docName);
+    await openSynced(server, pool, documentPath);
 
     for (let i = 0; i < 30; i += 1) {
       writeFileSync(join(server.contentDir, `churn-${i}.md`), `# churn ${i}\n`, 'utf-8');
     }
-    expect(dropTransport(server, docName)).toBeGreaterThan(0);
+    expect(dropTransport(server, documentPath)).toBeGreaterThan(0);
     for (let i = 30; i < 60; i += 1) {
       writeFileSync(join(server.contentDir, `churn-${i}.md`), `# churn ${i}\n`, 'utf-8');
     }
 
     await pollUntil(() => pool.getActive()?.provider.isSynced === true, 20_000, 100);
     writeFileSync(
-      join(server.contentDir, `${docName}.md`),
+      join(server.contentDir, documentPath),
       `${FIXTURE}\nCHURN-DROP MARKER\n`,
       'utf-8',
     );
@@ -116,21 +112,21 @@ describe('ProviderPool transport drop recovery', () => {
   test('two consecutive drops in quick succession still recover', async () => {
     const server = await createInspectableServer();
     cleanups.push(() => server.shutdown());
-    const docName = `test-${crypto.randomUUID()}`;
+    const documentPath = `test-${crypto.randomUUID()}.md`;
 
     const pool = new ProviderPool(3, `ws://127.0.0.1:${server.port}/collab`);
     cleanups.push(() => pool.dispose());
     await seedPoolServerInstanceId(server, pool);
-    await openSynced(server, pool, docName);
+    await openSynced(server, pool, documentPath);
 
-    expect(dropTransport(server, docName)).toBeGreaterThan(0);
+    expect(dropTransport(server, documentPath)).toBeGreaterThan(0);
     await expect(
-      pollUntil(() => dropTransport(server, docName) > 0, 10_000, 100),
+      pollUntil(() => dropTransport(server, documentPath) > 0, 10_000, 100),
     ).resolves.toBeUndefined();
 
     await pollUntil(() => pool.getActive()?.provider.isSynced === true, 20_000, 100);
     writeFileSync(
-      join(server.contentDir, `${docName}.md`),
+      join(server.contentDir, documentPath),
       `${FIXTURE}\nSECOND-DROP MARKER\n`,
       'utf-8',
     );

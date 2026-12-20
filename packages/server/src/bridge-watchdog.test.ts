@@ -5,7 +5,7 @@ import {
   setToleranceTelemetryHook,
   sharedExtensions,
   type ToleranceFireRecord,
-} from '@inkeep/open-knowledge-core';
+} from '@inkeep/openknowledge-core';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import {
   __getSplitBrainRateTupleCountForTests,
@@ -20,6 +20,7 @@ import {
   shouldEmitObserverAPathBFired,
   shouldThrowOnBridgeInvariantViolation,
 } from './bridge-watchdog.ts';
+import './logger.ts';
 import { getMetrics, resetMetrics } from './metrics.ts';
 
 beforeEach(() => {
@@ -140,7 +141,7 @@ describe('assertBridgeInvariant — throws under NODE_ENV=test (default for bun 
     try {
       assertBridgeInvariant('# Foo\n', '# Bar\n', {
         site: 'observer-b',
-        docName: 'test/doc.md',
+        documentPath: 'test/doc.md',
         origin: { context: { origin: 'TEST_ORIGIN' } },
       });
       throw new Error('expected throw');
@@ -148,7 +149,7 @@ describe('assertBridgeInvariant — throws under NODE_ENV=test (default for bun 
       expect(err).toBeInstanceOf(BridgeInvariantViolationError);
       const tyErr = err as BridgeInvariantViolationError;
       expect(tyErr.violation.site).toBe('observer-b');
-      expect(tyErr.violation.docName).toBe('test/doc.md');
+      expect(tyErr.violation.documentPath).toBe('test/doc.md');
       expect(tyErr.violation.ytextSnapshot).toBe('# Foo\n');
       expect(tyErr.violation.fragmentMdSnapshot).toBe('# Bar\n');
       expect(tyErr.violation.unifiedDiff).toContain('# Foo');
@@ -175,7 +176,7 @@ describe('assertBridgeInvariant — throws under NODE_ENV=test (default for bun 
       expect(() => {
         assertBridgeInvariant('# A\n', '# B\n', {
           site: 'persistence',
-          docName: 'doc-1',
+          documentPath: 'doc-1',
           suppressDevThrow: true,
         });
       }).not.toThrow();
@@ -223,7 +224,7 @@ describe('assertBridgeInvariant — production emit path (rate-limited)', () => 
     try {
       assertBridgeInvariant('# A\n', '# B\n', {
         site: 'observer-b',
-        docName: 'doc-1',
+        documentPath: 'doc-1',
         nowMs: 1000,
       });
     } finally {
@@ -246,17 +247,17 @@ describe('assertBridgeInvariant — production emit path (rate-limited)', () => 
     try {
       assertBridgeInvariant('# A\n', '# B\n', {
         site: 'observer-b',
-        docName: 'doc-1',
+        documentPath: 'doc-1',
         nowMs: 1000,
       });
       assertBridgeInvariant('# A\n', '# C\n', {
         site: 'observer-b',
-        docName: 'doc-1',
+        documentPath: 'doc-1',
         nowMs: 1001,
       });
       assertBridgeInvariant('# A\n', '# D\n', {
         site: 'observer-b',
-        docName: 'doc-1',
+        documentPath: 'doc-1',
         nowMs: 1002,
       });
     } finally {
@@ -274,17 +275,17 @@ describe('assertBridgeInvariant — production emit path (rate-limited)', () => 
     try {
       assertBridgeInvariant('# A\n', '# B\n', {
         site: 'observer-b',
-        docName: 'doc-1',
+        documentPath: 'doc-1',
         nowMs: 1000,
       });
       assertBridgeInvariant('# A\n', '# B\n', {
         site: 'observer-b',
-        docName: 'doc-2',
+        documentPath: 'doc-2',
         nowMs: 1000,
       });
       assertBridgeInvariant('# A\n', '# B\n', {
         site: 'persistence',
-        docName: 'doc-1',
+        documentPath: 'doc-1',
         nowMs: 1000,
       });
     } finally {
@@ -302,12 +303,12 @@ describe('assertBridgeInvariant — production emit path (rate-limited)', () => 
     try {
       assertBridgeInvariant('# A\n', '# B\n', {
         site: 'observer-b',
-        docName: 'doc-1',
+        documentPath: 'doc-1',
         nowMs: 1000,
       });
       assertBridgeInvariant('# A\n', '# C\n', {
         site: 'observer-b',
-        docName: 'doc-1',
+        documentPath: 'doc-1',
         nowMs: 1000 + 70_000,
       });
     } finally {
@@ -326,17 +327,17 @@ describe('assertBridgeInvariant — production emit path (rate-limited)', () => 
     try {
       assertBridgeInvariant('# A\n', '# B\n', {
         site: 'observer-b',
-        docName: 'doc-1',
+        documentPath: 'doc-1',
         nowMs: 0,
       });
       assertBridgeInvariant('# A\n', '# C\n', {
         site: 'observer-b',
-        docName: 'doc-1',
+        documentPath: 'doc-1',
         nowMs: 2_000,
       });
       assertBridgeInvariant('# A\n', '# D\n', {
         site: 'observer-b',
-        docName: 'doc-1',
+        documentPath: 'doc-1',
         nowMs: 6_000,
       });
     } finally {
@@ -363,7 +364,7 @@ describe('shouldEmitBridgeInvariantViolation — gate semantics', () => {
     expect(shouldEmitBridgeInvariantViolation('observer-b', 'doc-1', 70_000)).toBe(true);
   });
 
-  test('docName=undefined uses sentinel slot (separate from any named doc)', () => {
+  test('documentPath=undefined uses sentinel slot (separate from any named doc)', () => {
     expect(shouldEmitBridgeInvariantViolation('observer-b', undefined, 1000)).toBe(true);
     expect(shouldEmitBridgeInvariantViolation('observer-b', 'doc-1', 1000)).toBe(true);
     expect(shouldEmitBridgeInvariantViolation('observer-b', undefined, 1500)).toBe(false);
@@ -393,7 +394,7 @@ describe('shouldEmitObserverAPathBFired — per-doc rate-limiter', () => {
     expect(shouldEmitObserverAPathBFired('doc-2', 1500)).toBe(false);
   });
 
-  test('docName=undefined uses __nodoc__ sentinel (distinct from any named doc)', () => {
+  test('documentPath=undefined uses __nodoc__ sentinel (distinct from any named doc)', () => {
     expect(shouldEmitObserverAPathBFired(undefined, 1000)).toBe(true);
     expect(shouldEmitObserverAPathBFired('doc-1', 1000)).toBe(true);
     expect(shouldEmitObserverAPathBFired(undefined, 1500)).toBe(false);
@@ -444,7 +445,7 @@ describe('shouldEmitBridgeSplitBrainRederive — per-(site, doc) rate-limiter', 
     expect(shouldEmitBridgeSplitBrainRederive('post-merge', 'doc-1', 1500)).toBe(false);
   });
 
-  test('docName=undefined uses __nodoc__ sentinel (distinct from any named doc)', () => {
+  test('documentPath=undefined uses __nodoc__ sentinel (distinct from any named doc)', () => {
     expect(shouldEmitBridgeSplitBrainRederive('post-merge', undefined, 1000)).toBe(true);
     expect(shouldEmitBridgeSplitBrainRederive('post-merge', 'doc-1', 1000)).toBe(true);
     expect(shouldEmitBridgeSplitBrainRederive('post-merge', undefined, 1500)).toBe(false);
@@ -492,7 +493,7 @@ describe('bridge-invariant-violation payload redaction (OK_TELEMETRY_VERBOSE opt
     try {
       assertBridgeInvariant(ytextSnapshot, fragmentSnapshot, {
         site: 'observer-b',
-        docName: 'doc-1',
+        documentPath: 'doc-1',
         nowMs: 1000,
       });
     } finally {
@@ -700,12 +701,12 @@ describe('tolerance-telemetry file hook receives the full un-rate-limited list',
     try {
       assertBridgeInvariant('# Hello\r\n', '# Hello\n', {
         site: 'observer-b',
-        docName: 'doc-1',
+        documentPath: 'doc-1',
         nowMs: 1000,
       });
       assertBridgeInvariant('# Hello\r\n', '# Hello\n', {
         site: 'observer-b',
-        docName: 'doc-1',
+        documentPath: 'doc-1',
         nowMs: 1500,
       });
     } finally {
@@ -876,7 +877,7 @@ describe('assertBridgeInvariant — return value reflects normalize-equality', (
     try {
       const result = assertBridgeInvariant('# Foo\n', '# Bar\n', {
         site: 'persistence',
-        docName: 'doc-x',
+        documentPath: 'doc-x',
         suppressDevThrow: true,
       });
       expect(result).toBe(false);
@@ -893,12 +894,12 @@ describe('assertBridgeInvariant — return value reflects normalize-equality', (
     try {
       const r1 = assertBridgeInvariant('# A\n', '# B\n', {
         site: 'observer-b',
-        docName: 'doc-1',
+        documentPath: 'doc-1',
         nowMs: 1000,
       });
       const r2 = assertBridgeInvariant('# A\n', '# C\n', {
         site: 'observer-b',
-        docName: 'doc-1',
+        documentPath: 'doc-1',
         nowMs: 1500,
       });
       expect(r1).toBe(false);
@@ -914,6 +915,7 @@ describe('assertBridgeInvariant — return value reflects normalize-equality', (
 describe('assertBridgeInvariant — parse-equivalence fallback (canonicalizeBody opt)', () => {
   const mgr = new MarkdownManager({ extensions: sharedExtensions });
   const canonicalizeBody = (body: string): string => mgr.serialize(mgr.parseWithFallback(body));
+  const readRespelledMarkup = (body: string) => mgr.readRespelledMarkup(body);
 
   const LAZY_RAW = '- item one continues here,\nlazily on the next line.\n';
 
@@ -924,8 +926,9 @@ describe('assertBridgeInvariant — parse-equivalence fallback (canonicalizeBody
 
     const result = assertBridgeInvariant(LAZY_RAW, canonical, {
       site: 'persistence',
-      docName: 'lazy-doc',
+      documentPath: 'lazy-doc',
       canonicalizeBody,
+      readRespelledMarkup,
     });
     expect(result).toBe(true);
     expect(getMetrics().bridgeInvariantViolations).toBe(0);
@@ -942,8 +945,9 @@ describe('assertBridgeInvariant — parse-equivalence fallback (canonicalizeBody
     try {
       assertBridgeInvariant(LAZY_RAW, canonical, {
         site: 'persistence',
-        docName: 'lazy-doc',
+        documentPath: 'lazy-doc',
         canonicalizeBody,
+        readRespelledMarkup,
       });
     } finally {
       console.warn = originalWarn;
@@ -964,8 +968,9 @@ describe('assertBridgeInvariant — parse-equivalence fallback (canonicalizeBody
     expect(() => {
       assertBridgeInvariant(LAZY_RAW, '# Completely different fragment\n', {
         site: 'observer-b',
-        docName: 'diverged-doc',
+        documentPath: 'diverged-doc',
         canonicalizeBody,
+        readRespelledMarkup,
       });
     }).toThrow(BridgeInvariantViolationError);
   });
@@ -976,8 +981,9 @@ describe('assertBridgeInvariant — parse-equivalence fallback (canonicalizeBody
     expect(() => {
       assertBridgeInvariant(left, right, {
         site: 'observer-b',
-        docName: 'fm-diverged-doc',
+        documentPath: 'fm-diverged-doc',
         canonicalizeBody,
+        readRespelledMarkup,
       });
     }).toThrow(BridgeInvariantViolationError);
   });
@@ -987,7 +993,7 @@ describe('assertBridgeInvariant — parse-equivalence fallback (canonicalizeBody
     expect(() => {
       assertBridgeInvariant(LAZY_RAW, canonical, {
         site: 'observer-b',
-        docName: 'lazy-doc-strict',
+        documentPath: 'lazy-doc-strict',
       });
     }).toThrow(BridgeInvariantViolationError);
   });

@@ -12,22 +12,23 @@ import {
   watch as watchFsPath,
 } from 'node:fs';
 import { lstat, readdir, readFile, realpath, stat } from 'node:fs/promises';
-import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'node:path';
-import { DOCUMENT_OPEN_BYTE_LIMIT, LINKABLE_ASSET_EXTENSIONS } from '@inkeep/open-knowledge-core';
-import { filesystemIdentity, statMtime } from '@inkeep/open-knowledge-core/server';
-import { isConfigDoc, isReservedForUserTree, isSystemDoc } from './cc1-broadcast.ts';
+import { basename, dirname, isAbsolute, join, relative, sep } from 'node:path';
+import {
+  DOCUMENT_OPEN_BYTE_LIMIT,
+  isReservedConfigSegment,
+  LINKABLE_ASSET_EXTENSIONS,
+  OPENKNOWLEDGE_DIR,
+} from '@inkeep/openknowledge-core';
+import { brainStateRoot } from '@inkeep/openknowledge-core/brain-discovery';
+import { type DocumentPath, storedDocumentPath } from '@inkeep/openknowledge-core/document-path';
+import { filesystemIdentity, statMtime } from '@inkeep/openknowledge-core/server';
+import { loadNativeWatcher } from '#optional-services';
+import { isReservedForUserTree, isSystemDoc } from './cc1-broadcast.ts';
 import { type ContentFilter, WATCHER_STRUCTURAL_IGNORE_DIRS } from './content-filter.ts';
 import { isWithinContentDir } from './content-path.ts';
+import { copyDetachedFromSource } from './detached-string.ts';
 import { resolveDirectoryRoot, resolveNativePath } from './directory-root.ts';
-import {
-  forgetDocExtension,
-  getDocExtension,
-  isSupportedAssetFile,
-  isSupportedDocFile,
-  registerDocExtension,
-  SUPPORTED_DOC_EXTENSIONS,
-  stripDocExtension,
-} from './doc-extensions.ts';
+import { isSupportedAssetFile, isSupportedDocFile } from './doc-extensions.ts';
 import { canonicalContentPathIsRefused, resolvesIntoPrivateState } from './fs-safety.ts';
 import {
   classifyFsPath,
@@ -57,6 +58,7 @@ import { classifyParcelNotification } from './parcel-recovery.ts';
 import { type NativeWatcherBackend, subscribeParcel } from './parcel-subscription.ts';
 import { toPosix } from './path-utils.ts';
 import { containsConflictMarkers } from './reconciliation.ts';
+import { LOG_PATH } from './runtime-logger.ts';
 import { isRacyStat, sampleWallClockNs, statSignature } from './stat-signature.ts';
 import { getMeter, withSpan } from './telemetry.ts';
 import { contentHash } from './version-hash.ts';
@@ -66,6 +68,7 @@ import {
   type WatcherTimer,
   watcherClock,
 } from './watcher-clock.ts';
+import { recordWatcherDecision, startWatcherDecisionSummary } from './watcher-decisions.ts';
 import {
   createResubscriber,
   FRESHNESS_HASH_BUDGET,
@@ -74,9 +77,9 @@ import {
   RESUBSCRIBE_SLOW_RETRY_MS,
   type RecoveryMode,
   resolveFreshnessInterval,
+  timedPassCoverage,
 } from './watcher-freshness.ts';
 
-export type { NativeWatcherBackend } from './parcel-subscription.ts';
 export { contentHash } from './version-hash.ts';
 
 const log = getLogger('file-watcher');
@@ -88,11 +91,11 @@ export interface AsyncSubscription {
 type WatcherBackend = 'parcel' | 'chokidar';
 
 type MarkdownDiskEvent =
-  | { kind: 'create'; path: string; docName: string; content: string }
+  | { kind: 'create'; path: string; documentPath: string; content: string }
   | {
       kind: 'update';
       path: string;
-      docName: string;
+      documentPath: string;
       content: string;
       previousIndexedFields?: {
         title?: string;
@@ -100,16 +103,16 @@ type MarkdownDiskEvent =
         type?: string;
       };
     }
-  | { kind: 'delete'; path: string; docName: string }
+  | { kind: 'delete'; path: string; documentPath: string }
   | {
       kind: 'rename';
       oldPath: string;
       newPath: string;
-      oldDocName: string;
-      newDocName: string;
+      oldDocumentPath: string;
+      newDocumentPath: string;
       content: string;
     }
-  | { kind: 'conflict'; path: string; docName: string; content: string };
+  | { kind: 'conflict'; path: string; documentPath: string; content: string };
 
 type AssetDiskEvent =
   | { kind: 'asset-create'; path: string; relativePath: string }
@@ -198,11 +201,7 @@ export function fileIndexEntryMembers(
       ],
     };
   }
-  const targetPath = indexedTargetPath(
-    contentDir,
-    entry.canonicalPath,
-    entry.kind === 'markdown' ? `${name}${extname(entry.canonicalPath)}` : name,
-  );
+  const targetPath = indexedTargetPath(contentDir, entry.canonicalPath, name);
   return {
     resolved: false,
     members: [
@@ -249,7 +248,7 @@ class WatcherFolderIndex extends Map<string, FolderIndexEntry> {
 
 function derivePageMeta(
   content: string,
-  docName: string,
+  documentPath: string,
 ): {
   title: string;
   icon: string | undefined;
@@ -260,15 +259,11 @@ function derivePageMeta(
   const description = extractPageDescription(content);
   const type = extractPageType(content);
   return {
-    title: copyDetachedFromSource(extractPageTitle(content, docName)),
+    title: copyDetachedFromSource(extractPageTitle(content, documentPath)),
     icon: icon === undefined ? undefined : copyDetachedFromSource(icon),
     description: description === undefined ? undefined : copyDetachedFromSource(description),
     type: type === undefined ? undefined : copyDetachedFromSource(type),
   };
-}
-
-function copyDetachedFromSource(value: string): string {
-  return Buffer.from(value, 'utf16le').toString('utf16le');
 }
 
 function markdownIndexView(
@@ -283,7 +278,7 @@ function markdownIndexView(
 
 type RecheckStatus = 'completed' | 'incomplete' | 'failed' | 'closed';
 
-export interface RecheckResult {
+interface RecheckResult {
   status: RecheckStatus;
   candidates: number;
   dispatched: number;
@@ -319,15 +314,26 @@ export interface WatcherHandle {
   settle: () => Promise<void>;
 }
 
-export const writeTracker = new Map<string, Array<{ hash: string; timestamp: number }>>();
+interface OwnWriteRegistration {
+  hash: string;
+  timestamp: number;
+  identity?: string | null;
+}
+
+export const writeTracker = new Map<string, OwnWriteRegistration[]>();
 const WRITE_TRACKER_TTL_MS = 10_000;
 const REMOVAL_TRACKER_TTL_MS = 30_000;
-const deletedOwnWrites = new WeakSet<{ hash: string; timestamp: number }>();
+const UNECHOED_WRITE_DEADLINE_MS = 1_000;
+const verifiedOwnWrites = new WeakSet<{ hash: string; timestamp: number }>();
+const deletedOwnWrites = new WeakSet<OwnWriteRegistration>();
+const ownWriteListeners = new Set<() => void>();
 
 interface OwnWriteObservation {
   key: string;
+  identity: string | null | undefined;
   hashes: Set<string>;
   savedDuringObservation: boolean;
+  removedDuringObservation: boolean;
 }
 
 const activeOwnWrites = new Map<string, Set<OwnWriteObservation>>();
@@ -335,11 +341,25 @@ const activeOwnWrites = new Map<string, Set<OwnWriteObservation>>();
 export function registerWrite(filePath: string, hash: string): void {
   const key = declaredPathKey(filePath);
   const queue = writeTracker.get(key) ?? [];
-  queue.push({ hash, timestamp: watcherClock().now() });
+  queue.push({ hash, timestamp: watcherClock().now(), identity: readFileBindingIdentity(key) });
   writeTracker.set(key, queue);
+  for (const listener of ownWriteListeners) listener();
   for (const observation of activeOwnWrites.get(key) ?? []) {
     observation.savedDuringObservation = true;
     observation.hashes.add(hash);
+  }
+}
+
+function readFileBindingIdentity(filePath: string): string | null | undefined {
+  try {
+    const stats = statSync(filePath, { bigint: true, throwIfNoEntry: false });
+    return stats === undefined ? null : filesystemIdentity(stats);
+  } catch (err) {
+    log.warn(
+      { path: filePath, code: errnoCode(err), err },
+      'File binding identity unavailable; binding-based retirement is skipped',
+    );
+    return undefined;
   }
 }
 
@@ -351,8 +371,10 @@ function beginOwnWriteObservation(
   const key = observedPathKey(filePath);
   const observation = {
     key,
+    identity: readFileBindingIdentity(key),
     hashes: new Set((writeTracker.get(key) ?? []).map(({ hash }) => hash)),
     savedDuringObservation: false,
+    removedDuringObservation: false,
   };
   const live = activeOwnWrites.get(key) ?? new Set<OwnWriteObservation>();
   live.add(observation);
@@ -374,7 +396,8 @@ function discardSupersededOwnWrite(
   observations: ReadonlyMap<string, OwnWriteObservation>,
 ): boolean {
   const observation = observations.get(filePath);
-  if (!observation || !isSupersededOwnWrite(filePath, content, observation)) return false;
+  if (!observation) return false;
+  if (!isSupersededOwnWrite(filePath, content, observation)) return false;
   consumeOwnWrite(observation.key, contentHash(content));
   return true;
 }
@@ -482,77 +505,6 @@ export function evictStaleTrackerEntries(): void {
   }
 }
 
-type WatcherDropReason =
-  | 'symlink-escape'
-  | 'filter-excluded'
-  | 'read-failed'
-  | 'reserved-doc'
-  | 'stat-failed';
-
-type WatcherDecision =
-  | 'dispatched'
-  | 'self-write-skip'
-  | 'superseded-own-write-skip'
-  | 'outside-write-over-own-write'
-  | 'self-removal-skip'
-  | `drop-${WatcherDropReason}`;
-
-export interface WatcherDecisionRecord {
-  ts: number;
-  decision: WatcherDecision;
-  kind: string;
-  path: string;
-  pathRole: string;
-}
-
-const WATCHER_DECISION_RING_CAPACITY = 256;
-const watcherDecisionRing: WatcherDecisionRecord[] = [];
-
-const watcherDropCounts = new Map<WatcherDropReason, number>();
-let watcherDispatchedCount = 0;
-let watcherSelfWriteSkipCount = 0;
-let watcherSupersededOwnWriteSkipCount = 0;
-let watcherOutsideWriteOverOwnWriteCount = 0;
-let watcherSelfRemovalSkipCount = 0;
-let watcherDropsSinceLastSummary = 0;
-
-function recordWatcherDecision(decision: WatcherDecision, kind: string, rawPath: string): void {
-  watcherDecisionRing.push({
-    ts: watcherClock().now(),
-    decision,
-    kind,
-    path: normalizeFsPath(rawPath),
-    pathRole: classifyFsPath(rawPath),
-  });
-  if (watcherDecisionRing.length > WATCHER_DECISION_RING_CAPACITY) {
-    watcherDecisionRing.shift();
-  }
-  if (decision === 'dispatched') {
-    watcherDispatchedCount++;
-    return;
-  }
-  if (decision === 'self-write-skip') {
-    watcherSelfWriteSkipCount++;
-    return;
-  }
-  if (decision === 'superseded-own-write-skip') {
-    watcherSupersededOwnWriteSkipCount++;
-    return;
-  }
-  if (decision === 'outside-write-over-own-write') {
-    watcherOutsideWriteOverOwnWriteCount++;
-    return;
-  }
-  if (decision === 'self-removal-skip') {
-    watcherSelfRemovalSkipCount++;
-    return;
-  }
-  const reason = decision.slice('drop-'.length) as WatcherDropReason;
-  watcherDropCounts.set(reason, (watcherDropCounts.get(reason) ?? 0) + 1);
-  watcherDropsSinceLastSummary++;
-  _fileWatcherDropsCounter().add(1, { 'disk.drop_reason': reason });
-}
-
 function recordSupersededOwnWriteSkip(kind: DiskEvent['kind'], filePath: string): void {
   log.debug(
     { kind, path: filePath, self: true, superseded: true },
@@ -570,43 +522,12 @@ function recordOutsideWriteOverOwnWrite(filePath: string): void {
   recordWatcherDecision('outside-write-over-own-write', 'create', filePath);
 }
 
-export function getWatcherDecisionRingSnapshot(): WatcherDecisionRecord[] {
-  return watcherDecisionRing.map((record) => ({ ...record }));
-}
-
-const WATCHER_DROP_SUMMARY_INTERVAL_MS = 60_000;
-
-export function logWatcherDropSummary(): void {
-  if (watcherDropsSinceLastSummary === 0) return;
-  const droppedSinceLastSummary = watcherDropsSinceLastSummary;
-  watcherDropsSinceLastSummary = 0;
-  const dropTotals: Record<string, number> = {};
-  for (const [reason, count] of watcherDropCounts) {
-    dropTotals[reason] = count;
-  }
-  log.info(
-    {
-      droppedSinceLastSummary,
-      dropTotals,
-      dispatched: watcherDispatchedCount,
-      selfWriteSkips: watcherSelfWriteSkipCount,
-      supersededOwnWriteSkips: watcherSupersededOwnWriteSkipCount,
-      outsideWritesOverOwnWrites: watcherOutsideWriteOverOwnWriteCount,
-      selfRemovalSkips: watcherSelfRemovalSkipCount,
-    },
-    `[file-watcher] drop summary: ${droppedSinceLastSummary} event(s) dropped since last summary`,
+function recordDeletedObservationSkip(kind: DiskEvent['kind'], filePath: string): void {
+  log.debug(
+    { kind, path: filePath },
+    `[file-watcher] Skipped deletion-invalidated observation: ${kind}`,
   );
-}
-
-export function resetWatcherDecisionDiagnostics(): void {
-  watcherDecisionRing.length = 0;
-  watcherDropCounts.clear();
-  watcherDispatchedCount = 0;
-  watcherSelfWriteSkipCount = 0;
-  watcherSupersededOwnWriteSkipCount = 0;
-  watcherOutsideWriteOverOwnWriteCount = 0;
-  watcherSelfRemovalSkipCount = 0;
-  watcherDropsSinceLastSummary = 0;
+  recordWatcherDecision('drop-deleted-during-observation', kind, filePath);
 }
 
 function eventEscapesContentDir(rawPath: string, contentDir: string): boolean {
@@ -642,9 +563,8 @@ function eventEscapesContentDir(rawPath: string, contentDir: string): boolean {
   );
 }
 
-export function pathToDocName(absPath: string, contentDir: string): string {
-  const rel = toPosix(relative(contentDir, absPath));
-  return stripDocExtension(rel);
+export function pathToDocumentPath(absPath: string, contentDir: string): DocumentPath {
+  return storedDocumentPath(toPosix(relative(contentDir, absPath)));
 }
 
 function contentRelativePath(contentDir: string, absPath: string): string | null {
@@ -653,7 +573,7 @@ function contentRelativePath(contentDir: string, absPath: string): string | null
   return rel;
 }
 
-export function upsertFolderIndexEntry(
+function upsertFolderIndexEntry(
   folderIndex: Map<string, FolderIndexEntry>,
   contentDir: string,
   folderPath: string,
@@ -671,7 +591,7 @@ export function upsertFolderIndexEntry(
   return relativePath;
 }
 
-export function removeFolderIndexEntries(
+function removeFolderIndexEntries(
   folderIndex: Map<string, FolderIndexEntry>,
   relativePath: string,
 ): boolean {
@@ -683,14 +603,6 @@ export function removeFolderIndexEntries(
     }
   }
   return removed;
-}
-
-function extractDocExtension(path: string): string | null {
-  const ext = extname(path);
-  if (ext === '') return null;
-  const lower = ext.toLowerCase();
-  if (lower === '.mdx' || lower === '.md') return ext;
-  return null;
 }
 
 export const lastKnownHash = new Map<string, string>();
@@ -833,10 +745,10 @@ type RecoveredFileEvent = { type: 'create' | 'update'; path: string } | KnownDel
 type InternalRawFileEvent = RawFileEvent | KnownDeletion;
 
 type MarkdownRemovalOrigin =
-  | { kind: 'native'; docName: string; path: string }
+  | { kind: 'native'; documentPath: string; path: string }
   | {
       kind: 'recovery';
-      docName: string;
+      documentPath: string;
       previousPath: string;
       isCurrent: () => boolean;
     };
@@ -849,14 +761,14 @@ type MarkdownRemovalObservation = {
 const removalOrigins = new WeakMap<RawFileEvent, MarkdownRemovalOrigin>();
 const removalObservations = new WeakMap<MarkdownDiskEvent, MarkdownRemovalObservation>();
 
-export interface MarkdownEventFacts {
+interface MarkdownEventFacts {
   readonly identity?: string;
   readonly lastHash?: string;
   readonly size?: number;
   readonly modified?: string;
 }
 
-export function usableFileIdentity(identity: string | undefined): string | undefined {
+function usableFileIdentity(identity: string | undefined): string | undefined {
   if (identity === undefined || identity === '' || identity.endsWith(':0')) return undefined;
   return identity;
 }
@@ -868,11 +780,6 @@ interface CreatedFileFacts {
 }
 
 const markdownEventFacts = new WeakMap<MarkdownDiskEvent, MarkdownEventFacts>();
-
-export function getMarkdownEventFacts(event: DiskEvent): MarkdownEventFacts {
-  if (event.kind !== 'create' && event.kind !== 'delete' && event.kind !== 'rename') return {};
-  return markdownEventFacts.get(event) ?? {};
-}
 
 function fileIdentityOf(path: string): string | undefined {
   return createdFileFactsOf(path)?.identity;
@@ -895,14 +802,32 @@ function createdFileFactsOf(path: string): CreatedFileFacts | undefined {
   }
 }
 
-export function getMarkdownRemovalCurrentness(
+function getMarkdownRemovalCurrentness(
   event: Extract<DiskEvent, { kind: 'delete' | 'rename' }>,
 ): (() => boolean) | undefined {
   return removalObservations.get(event)?.isCurrent;
 }
 
+function afterObservationRemoval(
+  event: MarkdownDiskEvent,
+  observations: ReadonlyMap<string, OwnWriteObservation>,
+): MarkdownDiskEvent | undefined {
+  if (event.kind === 'delete') return event;
+  const path = event.kind === 'rename' ? event.newPath : event.path;
+  if (!observations.get(path)?.removedDuringObservation) return event;
+  if (event.kind !== 'rename') return undefined;
+  const deleted: MarkdownDiskEvent = {
+    kind: 'delete',
+    path: event.oldPath,
+    documentPath: event.oldDocumentPath,
+  };
+  const removal = removalObservations.get(event);
+  if (removal) removalObservations.set(deleted, removal);
+  return deleted;
+}
+
 export function hasAdmittedMarkdownFile(
-  docName: string,
+  documentPath: string,
   filePath: string,
   contentDir: string,
   contentFilter: Pick<ContentFilter, 'isExcluded'> | undefined,
@@ -916,13 +841,13 @@ export function hasAdmittedMarkdownFile(
     const code = errnoCode(err);
     if (code === undefined) {
       log.error(
-        { err, docName, path: filePath },
-        `[file-watcher] markdown binding for ${docName} could not be checked; treating it as absent`,
+        { err, [LOG_PATH]: documentPath, path: filePath },
+        `[file-watcher] markdown binding for ${documentPath} could not be checked; treating it as absent`,
       );
     } else if (code !== 'ENOENT' && code !== 'ENOTDIR') {
       log.warn(
-        { err, docName, path: filePath, code },
-        `[file-watcher] markdown binding for ${docName} could not be inspected (${code}); treating it as absent`,
+        { err, [LOG_PATH]: documentPath, path: filePath, code },
+        `[file-watcher] markdown binding for ${documentPath} could not be inspected (${code}); treating it as absent`,
       );
     }
     return false;
@@ -940,7 +865,7 @@ function observeMarkdownRemoval(
     discarded: false,
     isCurrent: () => {
       if (observation.discarded) return false;
-      const owner = fileIndex.get(origin.docName);
+      const owner = fileIndex.get(origin.documentPath);
       if (origin.kind === 'recovery') {
         const current =
           origin.isCurrent() &&
@@ -948,14 +873,14 @@ function observeMarkdownRemoval(
         observation.discarded = !current;
         return current;
       }
-      const effectivePath = join(contentDir, `${origin.docName}${getDocExtension(origin.docName)}`);
+      const effectivePath = join(contentDir, origin.documentPath);
       const currentPath =
         owner?.kind === 'markdown'
           ? owner.canonicalPath
-          : (aliasPaths?.get(origin.docName) ??
+          : (aliasPaths?.get(origin.documentPath) ??
             (existsSync(effectivePath) ? effectivePath : origin.path));
       const current = !hasAdmittedMarkdownFile(
-        origin.docName,
+        origin.documentPath,
         currentPath,
         contentDir,
         contentFilter,
@@ -1018,7 +943,7 @@ async function classifyEventsInternal(
     switch (event.type) {
       case 'delete': {
         if (aliasContext) {
-          const name = pathToDocName(event.path, contentDir);
+          const name = pathToDocumentPath(event.path, contentDir);
           const owner = aliasContext.fileIndex.get(name);
           const canonicalPath = owner?.kind === 'markdown' ? owner.canonicalPath : undefined;
           const aliasPath = aliasMap?.has(name) ? aliasContext.aliasPaths.get(name) : undefined;
@@ -1083,9 +1008,11 @@ async function classifyEventsInternal(
     [updateContents, 'update'],
   ] as const) {
     for (const [filePath, content] of contents) {
-      if (!discardSupersededOwnWrite(filePath, content, observations)) continue;
+      const removed = observations.get(filePath)?.removedDuringObservation === true;
+      if (!removed && !discardSupersededOwnWrite(filePath, content, observations)) continue;
       contents.delete(filePath);
-      recordSupersededOwnWriteSkip(type, filePath);
+      if (removed) recordDeletedObservationSkip(type, filePath);
+      else recordSupersededOwnWriteSkip(type, filePath);
     }
   }
 
@@ -1099,9 +1026,9 @@ async function classifyEventsInternal(
     recordOutsideWriteOverOwnWrite(event.path);
   }
 
-  function resolveDocName(event: RawFileEvent): string {
+  function resolvePath(event: RawFileEvent): string {
     const rawPath = event.path;
-    const raw = pathToDocName(rawPath, contentDir);
+    const raw = pathToDocumentPath(rawPath, contentDir);
     if (!aliasMap) return raw;
 
     let lst: ReturnType<typeof lstatSync> | null = null;
@@ -1110,7 +1037,7 @@ async function classifyEventsInternal(
     } catch (e) {
       const code = errnoCode(e);
       if (code !== 'ENOENT') {
-        log.warn({ path: rawPath, err: e }, `resolveDocName lstat failed for ${rawPath}`);
+        log.warn({ path: rawPath, err: e }, `resolvePath lstat failed for ${rawPath}`);
       }
       if (aliasMap.has(raw)) {
         aliasMap.delete(raw);
@@ -1143,7 +1070,7 @@ async function classifyEventsInternal(
     } catch (e) {
       const code = errnoCode(e);
       if (code !== 'ENOENT' && code !== 'ELOOP') {
-        log.warn({ path: rawPath, err: e }, `resolveDocName realpath failed for ${rawPath}`);
+        log.warn({ path: rawPath, err: e }, `resolvePath realpath failed for ${rawPath}`);
       }
       aliasMap.delete(raw);
       return raw;
@@ -1154,9 +1081,9 @@ async function classifyEventsInternal(
       return raw;
     }
 
-    const canonicalDocName = pathToDocName(canonical, contentDir);
-    aliasMap.set(raw, canonicalDocName);
-    return canonicalDocName;
+    const canonicalPath = pathToDocumentPath(canonical, contentDir);
+    aliasMap.set(raw, canonicalPath);
+    return canonicalPath;
   }
 
   const results: MarkdownDiskEvent[] = [];
@@ -1166,7 +1093,7 @@ async function classifyEventsInternal(
 
   for (const del of deletes) {
     if (aliasContext?.removals.get(del)?.isCurrent() === false) continue;
-    const indexed = aliasContext?.fileIndex.get(pathToDocName(del.path, contentDir));
+    const indexed = aliasContext?.fileIndex.get(pathToDocumentPath(del.path, contentDir));
     const indexedHere =
       indexed?.kind === 'markdown' && indexed.canonicalPath === del.path ? indexed : undefined;
     const deletedIdentity = usableFileIdentity(indexedHere?.inode);
@@ -1198,8 +1125,8 @@ async function classifyEventsInternal(
           kind: 'rename',
           oldPath: del.path,
           newPath: create.path,
-          oldDocName: resolveDocName(del),
-          newDocName: resolveDocName(create),
+          oldDocumentPath: resolvePath(del),
+          newDocumentPath: resolvePath(create),
           content,
         };
         const observation = aliasContext?.removals.get(del);
@@ -1222,7 +1149,7 @@ async function classifyEventsInternal(
     const event: MarkdownDiskEvent = {
       kind: 'delete',
       path: del.path,
-      docName: origin?.kind === 'recovery' ? origin.docName : resolveDocName(del),
+      documentPath: origin?.kind === 'recovery' ? origin.documentPath : resolvePath(del),
     };
     if (observation) removalObservations.set(event, observation);
     const facts = deletedFacts.get(del.path);
@@ -1241,14 +1168,14 @@ async function classifyEventsInternal(
       results.push({
         kind: 'conflict',
         path: create.path,
-        docName: resolveDocName(create),
+        documentPath: resolvePath(create),
         content,
       });
     } else {
       const created: MarkdownDiskEvent = {
         kind: 'create',
         path: create.path,
-        docName: resolveDocName(create),
+        documentPath: resolvePath(create),
         content,
       };
       markdownEventFacts.set(created, { ...createFacts.get(create.path) });
@@ -1266,14 +1193,14 @@ async function classifyEventsInternal(
       results.push({
         kind: 'conflict',
         path: update.path,
-        docName: resolveDocName(update),
+        documentPath: resolvePath(update),
         content,
       });
     } else {
       results.push({
         kind: 'update',
         path: update.path,
-        docName: resolveDocName(update),
+        documentPath: resolvePath(update),
         content,
       });
     }
@@ -1297,6 +1224,46 @@ export function isSelfWrite(filePath: string, hash: string): boolean {
   if (consumeOwnWrite(filePath, hash)) return true;
   writeTracker.delete(filePath);
   return false;
+}
+
+/* UPSTREAM(@parcel/watcher@2.5.6): a save renamed onto a path and an unlink of it inside one
+   debounce batch read as a create then a delete, and the batch drops the pair. */
+export function takeUnechoedRemovedWrites(
+  contentDir: string,
+  now = watcherClock().now(),
+): string[] {
+  const removed: string[] = [];
+  for (const [path, queue] of writeTracker) {
+    const newest = queue.at(-1);
+    if (newest === undefined || verifiedOwnWrites.has(newest)) continue;
+    if (now - newest.timestamp < UNECHOED_WRITE_DEADLINE_MS) continue;
+    if (!isWithinContentDir(path, contentDir)) continue;
+    try {
+      lstatSync(path);
+      verifiedOwnWrites.add(newest);
+    } catch (e) {
+      if (errnoCode(e) !== 'ENOENT') {
+        log.warn({ path, err: e }, `Failed to check whether ${path} still exists after its save`);
+        verifiedOwnWrites.add(newest);
+        continue;
+      }
+      writeTracker.delete(path);
+      removed.push(path);
+    }
+  }
+  return removed;
+}
+
+export function nextUnechoedWriteDue(contentDir: string): number | undefined {
+  let due: number | undefined;
+  for (const [path, queue] of writeTracker) {
+    const newest = queue.at(-1);
+    if (newest === undefined || verifiedOwnWrites.has(newest)) continue;
+    if (!isWithinContentDir(path, contentDir)) continue;
+    const at = newest.timestamp + UNECHOED_WRITE_DEADLINE_MS;
+    if (due === undefined || at < due) due = at;
+  }
+  return due;
 }
 
 function overwritesOwnWrite(filePath: string, content: string): boolean {
@@ -1330,8 +1297,6 @@ interface DiskObservation {
   signatures: Map<string, string>;
   sampledAtNs: bigint;
   reuse: FreshnessReuse | undefined;
-  extensions: Array<{ docName: string; ext: string }>;
-  preferredExtensions: Map<string, string>;
   structuralIgnoreDirs: Set<string>;
   paths: Set<string>;
   complete: boolean;
@@ -1719,7 +1684,6 @@ function registerKnownGeneralPath(
         const targetPath = toPosix(relative(contentDir, actualTarget));
         if (
           isSystemDoc(targetPath) ||
-          isConfigDoc(targetPath) ||
           contentFilter?.isPathIgnored(relation.path) ||
           contentFilter?.isPathIgnored(targetPath)
         ) {
@@ -1847,6 +1811,19 @@ function generalMemberPaths(
       paths.add(member.path);
     }
   }
+  return paths;
+}
+
+function watchedFilePaths(
+  contentDir: string,
+  fileIndex: ReadonlyMap<string, FileIndexEntry>,
+  generalIndex: ReadonlyMap<string, FileIndexEntry>,
+  aliasPaths: ReadonlyMap<string, string> | undefined,
+): Set<string> {
+  const paths = new Set([...fileIndex.values()].map((entry) => entry.canonicalPath));
+  for (const name of generalMemberPaths(contentDir, generalIndex))
+    paths.add(join(contentDir, name));
+  for (const path of aliasPaths?.values() ?? []) paths.add(path);
   return paths;
 }
 
@@ -2129,24 +2106,6 @@ function recordGeneralPublicEffect(
   });
 }
 
-function recordObservedExtension(
-  observation: DiskObservation,
-  docName: string,
-  ext: string,
-): boolean {
-  observation.extensions.push({ docName, ext });
-  const existing = observation.preferredExtensions.get(docName);
-  const orderedExtensions: readonly string[] = SUPPORTED_DOC_EXTENSIONS;
-  if (
-    !existing ||
-    orderedExtensions.indexOf(ext.toLowerCase()) < orderedExtensions.indexOf(existing.toLowerCase())
-  ) {
-    observation.preferredExtensions.set(docName, ext);
-    return true;
-  }
-  return existing.toLowerCase() === ext.toLowerCase();
-}
-
 async function scanDisk(
   dir: string,
   contentDir: string,
@@ -2211,9 +2170,7 @@ async function scanDisk(
               contentFilter?.isPathIgnored(canonicalName) ||
               contentFilter?.isPathIgnored(lexicalName) ||
               isSystemDoc(canonicalName) ||
-              isConfigDoc(canonicalName) ||
-              isSystemDoc(lexicalName) ||
-              isConfigDoc(lexicalName)
+              isSystemDoc(lexicalName)
             )
               continue;
             if (visited.has(canonIdentity) && !generalVisited.has(canonIdentity)) continue;
@@ -2236,14 +2193,14 @@ async function scanDisk(
           }
           if (visited.has(canonIdentity)) {
             if (canonStat.isFile() && isSupportedDocFile(entry.name)) {
-              const aliasDocName = pathToDocName(fullPath, contentDir);
-              const canonicalDocName = pathToDocName(canonical, contentDir);
-              observation.aliasMap.set(aliasDocName, canonicalDocName);
-              observation.aliasPaths.set(aliasDocName, fullPath);
+              const aliasPath = pathToDocumentPath(fullPath, contentDir);
+              const canonicalPath = pathToDocumentPath(canonical, contentDir);
+              observation.aliasMap.set(aliasPath, canonicalPath);
+              observation.aliasPaths.set(aliasPath, fullPath);
               observation.paths.add(fullPath);
-              const existing = observation.fileIndex.get(canonicalDocName);
-              if (existing && !existing.aliases.includes(aliasDocName)) {
-                existing.aliases.push(aliasDocName);
+              const existing = observation.fileIndex.get(canonicalPath);
+              if (existing && !existing.aliases.includes(aliasPath)) {
+                existing.aliases.push(aliasPath);
               }
             } else if (canonStat.isDirectory()) {
               const relPath = contentRelativePath(contentDir, fullPath);
@@ -2283,10 +2240,10 @@ async function scanDisk(
               const relPath = toPosix(relative(contentDir, canonical));
               if (contentFilter.isExcluded(relPath)) continue;
             }
-            const aliasDocName = pathToDocName(fullPath, contentDir);
-            const canonicalDocName = pathToDocName(canonical, contentDir);
-            observation.aliasMap.set(aliasDocName, canonicalDocName);
-            observation.aliasPaths.set(aliasDocName, fullPath);
+            const aliasPath = pathToDocumentPath(fullPath, contentDir);
+            const canonicalPath = pathToDocumentPath(canonical, contentDir);
+            observation.aliasMap.set(aliasPath, canonicalPath);
+            observation.aliasPaths.set(aliasPath, fullPath);
             observation.paths.add(fullPath);
 
             const signature = statSignature(canonStat);
@@ -2297,13 +2254,11 @@ async function scanDisk(
                 observation,
                 canonical,
                 canonIdentity,
-                [aliasDocName],
+                [aliasPath],
                 signature,
               );
               if (reused === undefined) continue;
-              const ext = extractDocExtension(canonical);
-              if (ext && !recordObservedExtension(observation, canonicalDocName, ext)) continue;
-              observation.fileIndex.set(canonicalDocName, reused);
+              observation.fileIndex.set(canonicalPath, reused);
               continue;
             }
             try {
@@ -2312,16 +2267,14 @@ async function scanDisk(
               observation.hashes.set(canonical, hash);
               observeMarkdownSignature(observation, canonical, canonStat, signature);
               observation.paths.add(canonical);
-              const ext = extractDocExtension(canonical);
-              if (ext && !recordObservedExtension(observation, canonicalDocName, ext)) continue;
-              observation.fileIndex.set(canonicalDocName, {
+              observation.fileIndex.set(canonicalPath, {
                 size: Number(canonStat.size),
                 modified: statMtime(canonStat).toISOString(),
                 canonicalPath: canonical,
                 inode: canonIdentity,
-                aliases: [aliasDocName],
+                aliases: [aliasPath],
                 kind: 'markdown',
-                ...derivePageMeta(content, canonicalDocName),
+                ...derivePageMeta(content, canonicalPath),
               });
             } catch (err) {
               const code = errnoCode(err);
@@ -2376,10 +2329,8 @@ async function scanDisk(
             signature,
           );
           if (reused === undefined) continue;
-          const docName = pathToDocName(fullPath, contentDir);
-          const ext = extractDocExtension(fullPath);
-          if (ext && !recordObservedExtension(observation, docName, ext)) continue;
-          observation.fileIndex.set(docName, reused);
+          const documentPath = pathToDocumentPath(fullPath, contentDir);
+          observation.fileIndex.set(documentPath, reused);
           continue;
         }
         try {
@@ -2388,17 +2339,15 @@ async function scanDisk(
           observeMarkdownSignature(observation, fullPath, lst, signature);
           observation.paths.add(fullPath);
 
-          const docName = pathToDocName(fullPath, contentDir);
-          const ext = extractDocExtension(fullPath);
-          if (ext && !recordObservedExtension(observation, docName, ext)) continue;
-          observation.fileIndex.set(docName, {
+          const documentPath = pathToDocumentPath(fullPath, contentDir);
+          observation.fileIndex.set(documentPath, {
             size: Number(lst.size),
             modified: statMtime(lst).toISOString(),
             canonicalPath: fullPath,
             inode: lstIdentity,
             aliases: [],
             kind: 'markdown',
-            ...derivePageMeta(content, docName),
+            ...derivePageMeta(content, documentPath),
           });
         } catch (err) {
           const code = errnoCode(err);
@@ -2410,7 +2359,7 @@ async function scanDisk(
           if (contentFilter.isPathIgnored(relPath)) continue;
         }
         const relativePath = toPosix(relative(contentDir, fullPath));
-        if (isSystemDoc(relativePath) || isConfigDoc(relativePath)) continue;
+        if (isSystemDoc(relativePath)) continue;
         if (visited.has(lstIdentity) && !generalVisited.has(lstIdentity)) continue;
         visited.add(lstIdentity);
         generalVisited.add(lstIdentity);
@@ -2458,8 +2407,6 @@ async function observeDisk(
     signatures: new Map(),
     sampledAtNs: sampleWallClockNs(),
     reuse,
-    extensions: [],
-    preferredExtensions: new Map(),
     structuralIgnoreDirs: new Set(),
     paths: new Set(),
     complete: true,
@@ -2550,24 +2497,10 @@ function publishDiskObservation(
   structuralIgnoreDirs?: Set<string>,
   publishGeneral = true,
 ): void {
-  for (const { docName, ext } of observation.extensions) {
-    const reg = registerDocExtension(docName, ext);
-    if (reg.shadowed) {
-      log.warn(
-        { docName, effective: reg.effective, shadowed: reg.shadowed },
-        `docName "${docName}" has both "${reg.effective}" and "${reg.shadowed}" on disk; "${reg.effective}" wins (industry convention). Rename or delete one to disambiguate.`,
-      );
-    }
-  }
   for (const [path, hash] of observation.hashes) {
     recordObservedHash(path, hash, observation.signatures.get(path));
   }
-  for (const [docName, entry] of inventory.fileIndex) {
-    if (getDocExtension(docName).toLowerCase() !== extname(entry.canonicalPath).toLowerCase()) {
-      continue;
-    }
-    fileIndex.set(docName, entry);
-  }
+  for (const [path, entry] of inventory.fileIndex) fileIndex.set(path, entry);
   if (publishGeneral) {
     for (const [name, entry] of observation.generalFileIndex) {
       generalFileIndex.set(name, entry);
@@ -2587,7 +2520,7 @@ function updateGeneralFileIndex(
   contentDir: string,
   canonicalPath = event.path,
 ): void {
-  if (isSystemDoc(event.relativePath) || isConfigDoc(event.relativePath)) return;
+  if (isSystemDoc(event.relativePath)) return;
   if (event.kind === 'file-delete') {
     const direct = generalFileIndex.get(event.relativePath);
     if (direct?.kind === 'file') {
@@ -2642,18 +2575,18 @@ export function updateFileIndex(event: DiskEvent, fileIndex: Map<string, FileInd
     event.kind === 'file-update' ||
     event.kind === 'file-delete'
   ) {
-    const docName = event.relativePath;
-    if (isSystemDoc(docName) || isConfigDoc(docName)) return;
+    const documentPath = event.relativePath;
+    if (isSystemDoc(documentPath)) return;
     if (event.kind === 'file-delete') {
-      const existing = fileIndex.get(docName);
+      const existing = fileIndex.get(documentPath);
       if (existing && existing.kind === 'file') {
-        fileIndex.delete(docName);
+        fileIndex.delete(documentPath);
       }
       return;
     }
-    const existing = fileIndex.get(docName);
+    const existing = fileIndex.get(documentPath);
     if (existing && existing.kind === 'markdown') return;
-    fileIndex.set(docName, {
+    fileIndex.set(documentPath, {
       size: event.size,
       modified: new Date(event.modifiedTs).toISOString(),
       canonicalPath: existing?.canonicalPath ?? event.path,
@@ -2663,35 +2596,42 @@ export function updateFileIndex(event: DiskEvent, fileIndex: Map<string, FileInd
     });
     return;
   }
-  const docName = event.kind === 'rename' ? event.newDocName : event.docName;
-  if (isReservedForUserTree(docName)) return;
+  const documentPath = event.kind === 'rename' ? event.newDocumentPath : event.documentPath;
+  if (isReservedForUserTree(documentPath)) return;
+  if (event.kind === 'create') {
+    const previous = fileIndex.get(documentPath);
+    if (
+      previous &&
+      previous.canonicalPath !== event.path &&
+      readFileBindingIdentity(previous.canonicalPath) === null
+    ) {
+      fileIndex.delete(documentPath);
+    }
+  }
   switch (event.kind) {
     case 'create':
     case 'update':
     case 'conflict': {
-      const docName = event.docName;
-      const existing = fileIndex.get(docName);
-      const ext = extractDocExtension(event.path);
-      if (ext) registerDocExtension(docName, ext);
+      const documentPath = event.documentPath;
+      const existing = fileIndex.get(documentPath);
       const canonicalPath = existing?.canonicalPath ?? event.path;
-      fileIndex.set(docName, {
+      fileIndex.set(documentPath, {
         size: Buffer.byteLength(event.content, 'utf-8'),
         modified: new Date().toISOString(),
         canonicalPath,
         inode: fileIdentityOf(canonicalPath) ?? existing?.inode ?? '',
         aliases: existing?.aliases ?? [],
         kind: 'markdown',
-        ...derivePageMeta(event.content, docName),
+        ...derivePageMeta(event.content, documentPath),
       });
       break;
     }
     case 'delete': {
-      if (fileIndex.has(event.docName)) {
-        fileIndex.delete(event.docName);
-        forgetDocExtension(event.docName);
+      if (fileIndex.has(event.documentPath)) {
+        fileIndex.delete(event.documentPath);
       } else {
         for (const [, entry] of fileIndex) {
-          const idx = entry.aliases.indexOf(event.docName);
+          const idx = entry.aliases.indexOf(event.documentPath);
           if (idx !== -1) {
             entry.aliases.splice(idx, 1);
             break;
@@ -2701,19 +2641,16 @@ export function updateFileIndex(event: DiskEvent, fileIndex: Map<string, FileInd
       break;
     }
     case 'rename': {
-      const existing = fileIndex.get(event.oldDocName);
-      fileIndex.delete(event.oldDocName);
-      forgetDocExtension(event.oldDocName);
-      const ext = extractDocExtension(event.newPath);
-      if (ext) registerDocExtension(event.newDocName, ext);
-      fileIndex.set(event.newDocName, {
+      const existing = fileIndex.get(event.oldDocumentPath);
+      fileIndex.delete(event.oldDocumentPath);
+      fileIndex.set(event.newDocumentPath, {
         size: Buffer.byteLength(event.content, 'utf-8'),
         modified: new Date().toISOString(),
         canonicalPath: event.newPath,
         inode: fileIdentityOf(event.newPath) ?? existing?.inode ?? '',
         aliases: existing?.aliases ?? [],
         kind: 'markdown',
-        ...derivePageMeta(event.content, event.newDocName),
+        ...derivePageMeta(event.content, event.newDocumentPath),
       });
       break;
     }
@@ -2862,10 +2799,10 @@ async function handleRawEventsInternal(
   fileIndex: Map<string, FileIndexEntry>,
   folderIndex: Map<string, FolderIndexEntry>,
   onDiskEvent: (event: DiskEvent) => Promise<void>,
-  aliasMap?: Map<string, string>,
-  admitEvent?: (event: DiskEvent) => boolean,
-  generalFileIndex?: GeneralFileIndex,
-  aliasPaths?: Map<string, string>,
+  aliasMap: Map<string, string> | undefined,
+  admitEvent: ((event: DiskEvent) => boolean) | undefined,
+  generalFileIndex: GeneralFileIndex | undefined,
+  aliasPaths: Map<string, string> | undefined,
 ): Promise<void> {
   for (const event of rawEvents) noteIntakeMutation(event.path);
   const declaredBeforeBatch: ReadonlySet<string> = new Set(removalTracker.keys());
@@ -2881,22 +2818,22 @@ async function handleRawEventsInternal(
   );
   let knownFilePaths: Set<string> | undefined;
   const fileInputs = safeEvents.filter((event) => {
+    const relativePath = contentRelativePath(contentDir, event.path);
+    if (relativePath === null) return false;
     if (event.type !== 'delete') return true;
     if ('entryKind' in event) return event.entryKind === 'file';
-    const relativePath = contentRelativePath(contentDir, event.path);
-    if (relativePath === null || !folderIndex.has(relativePath)) return true;
-    if (!knownFilePaths) {
-      knownFilePaths = new Set([...fileIndex.values()].map((entry) => entry.canonicalPath));
-      for (const name of generalMemberPaths(contentDir, generalFileIndex ?? fileIndex)) {
-        knownFilePaths.add(join(contentDir, name));
-      }
-      for (const path of aliasPaths?.values() ?? []) knownFilePaths.add(path);
-    }
+    if (!folderIndex.has(relativePath)) return true;
+    knownFilePaths ??= watchedFilePaths(
+      contentDir,
+      fileIndex,
+      generalFileIndex ?? fileIndex,
+      aliasPaths,
+    );
     return (
       knownFilePaths.has(event.path) ||
       (aliasPaths === undefined &&
         isSupportedDocFile(event.path) &&
-        aliasMap?.has(pathToDocName(event.path, contentDir)) === true)
+        aliasMap?.has(pathToDocumentPath(event.path, contentDir)) === true)
     );
   });
 
@@ -2959,7 +2896,7 @@ async function handleRawEventsInternal(
   const removedSameNameAliases = new Map<string, { name: string; targetName: string }>();
   for (const event of fileEvents) {
     if (event.type !== 'delete' || !isSupportedDocFile(event.path)) continue;
-    const name = pathToDocName(event.path, contentDir);
+    const name = pathToDocumentPath(event.path, contentDir);
     const owner = fileIndex.get(name);
     const targetName = aliasMap?.get(name);
     if (
@@ -2973,7 +2910,7 @@ async function handleRawEventsInternal(
     }
   }
   for (const [path, { name, targetName }] of removedSameNameAliases) {
-    if (admitEvent && !admitEvent({ kind: 'delete', path, docName: name })) continue;
+    if (admitEvent && !admitEvent({ kind: 'delete', path, documentPath: name })) continue;
     aliasMap?.delete(name);
     aliasPaths?.delete(name);
     const target = fileIndex.get(targetName);
@@ -3011,7 +2948,7 @@ async function handleRawEventsInternal(
     if (event.type !== 'delete') continue;
     const origin = removalOrigins.get(event) ?? {
       kind: 'native',
-      docName: pathToDocName(event.path, contentDir),
+      documentPath: pathToDocumentPath(event.path, contentDir),
       path: event.path,
     };
     removals.set(
@@ -3039,7 +2976,15 @@ async function handleRawEventsInternal(
           )
         : [];
 
-    for (const event of diskEvents) {
+    for (const classified of diskEvents) {
+      const event = afterObservationRemoval(classified, observations);
+      if (event === undefined) {
+        recordDeletedObservationSkip(
+          classified.kind,
+          classified.kind === 'rename' ? classified.newPath : classified.path,
+        );
+        continue;
+      }
       if (
         event.kind !== 'delete' &&
         event.kind !== 'rename' &&
@@ -3061,7 +3006,7 @@ async function handleRawEventsInternal(
       const previousIndexedFields =
         event.kind === 'update'
           ? (() => {
-              const previous = fileIndex.get(event.docName);
+              const previous = fileIndex.get(event.documentPath);
               if (previous?.kind !== 'markdown') return undefined;
               return {
                 title: previous.title,
@@ -3101,7 +3046,7 @@ async function handleRawEventsInternal(
           {
             kind: 'create',
             path: indexEvent.newPath,
-            docName: indexEvent.newDocName,
+            documentPath: indexEvent.newDocumentPath,
             content: indexEvent.content,
           },
           fileIndex,
@@ -3111,14 +3056,14 @@ async function handleRawEventsInternal(
       if (contentFilter && !isSelf && !staleNamespace) {
         switch (event.kind) {
           case 'create':
-            contentFilter.incrementMdDir(dirname(event.docName));
+            contentFilter.incrementMdDir(dirname(event.documentPath));
             break;
           case 'delete':
-            contentFilter.decrementMdDir(dirname(event.docName));
+            contentFilter.decrementMdDir(dirname(event.documentPath));
             break;
           case 'rename':
-            contentFilter.decrementMdDir(dirname(event.oldDocName));
-            contentFilter.incrementMdDir(dirname(event.newDocName));
+            contentFilter.decrementMdDir(dirname(event.oldDocumentPath));
+            contentFilter.incrementMdDir(dirname(event.newDocumentPath));
             break;
           case 'update':
           case 'conflict':
@@ -3219,7 +3164,7 @@ async function handleRawEventsInternal(
       recordWatcherDecision('drop-filter-excluded', raw.type, raw.path);
       continue;
     }
-    if (isSystemDoc(relativePath) || isConfigDoc(relativePath)) {
+    if (isSystemDoc(relativePath)) {
       recordWatcherDecision('drop-reserved-doc', raw.type, raw.path);
       continue;
     }
@@ -3263,7 +3208,7 @@ async function handleRawEventsInternal(
       recordWatcherDecision('drop-filter-excluded', raw.type, raw.path);
       continue;
     }
-    if (isSystemDoc(canonicalName) || isConfigDoc(canonicalName)) {
+    if (isSystemDoc(canonicalName)) {
       recordWatcherDecision('drop-reserved-doc', raw.type, raw.path);
       continue;
     }
@@ -3355,7 +3300,7 @@ async function handleRawEventsInternal(
   if (aliasPaths) {
     for (const event of mdEvents) {
       if (!admittedMarkdownPaths.has(event.path) || canonicalAliasRecords.has(event)) continue;
-      const name = pathToDocName(event.path, contentDir);
+      const name = pathToDocumentPath(event.path, contentDir);
       if (event.type !== 'delete' && aliasMap?.has(name)) {
         aliasPaths.set(name, event.path);
       } else if (aliasPaths.get(name) === event.path) {
@@ -3382,6 +3327,9 @@ export async function handleRawEvents(
     folderIndex,
     onDiskEvent,
     aliasMap,
+    undefined,
+    undefined,
+    undefined,
   );
 }
 
@@ -3391,14 +3339,6 @@ function _fileWatcherEventsCounter() {
     description: 'Number of file-watcher events classified by kind',
   });
   return _fwEventsCounterCache;
-}
-
-let _fwDropsCounterCache: ReturnType<ReturnType<typeof getMeter>['createCounter']> | null = null;
-function _fileWatcherDropsCounter() {
-  _fwDropsCounterCache ||= getMeter().createCounter('ok.file_watcher.drops', {
-    description: 'File-watcher events dropped before dispatch, by bounded reason',
-  });
-  return _fwDropsCounterCache;
 }
 
 const GLOB_METACHARACTER_RE = /[*?[\]{}()!+@|\\]/;
@@ -3471,9 +3411,9 @@ async function recoverDiskChanges(
   onAfterMutation: () => void,
   getFileIndexGeneration: () => number,
   counter: DispatchCounter,
-  onRawBatch?: (absPaths: readonly string[]) => void,
-  reuse?: FreshnessReuse,
-  handed?: HandedObservation,
+  onRawBatch: ((absPaths: readonly string[]) => void) | undefined,
+  reuse: FreshnessReuse | undefined,
+  handed: HandedObservation | undefined,
 ): Promise<RecoveryOutcome> {
   const countingOnDiskEvent = async (event: DiskEvent): Promise<void> => {
     counter.dispatched++;
@@ -3511,7 +3451,7 @@ async function recoverDiskChanges(
     const names = publicMutations.markdownNames;
     if (names.size === 0) return false;
     if (names.has(name)) return true;
-    const canonicalName = pathToDocName(entry.canonicalPath, contentDir);
+    const canonicalName = pathToDocumentPath(entry.canonicalPath, contentDir);
     return names.has(canonicalName) || entry.aliases.some((alias) => names.has(alias));
   };
   const previousGeneralFacts = generalPathFacts(previousGeneralFiles);
@@ -3527,11 +3467,11 @@ async function recoverDiskChanges(
   );
 
   const rawEvents: RecoveredFileEvent[] = [];
-  for (const [docName, previous] of previousFiles) {
-    const current = observed.fileIndex.get(docName);
+  for (const [documentPath, previous] of previousFiles) {
+    const current = observed.fileIndex.get(documentPath);
     if (
-      markdownPublicMutationFor(docName, previous) ||
-      (current && markdownPublicMutationFor(docName, current))
+      markdownPublicMutationFor(documentPath, previous) ||
+      (current && markdownPublicMutationFor(documentPath, current))
     )
       continue;
     if (current === undefined && unreadableAt(previous.canonicalPath)) continue;
@@ -3546,11 +3486,11 @@ async function recoverDiskChanges(
       };
       removalOrigins.set(removal, {
         kind: 'recovery',
-        docName,
+        documentPath,
         previousPath: previous.canonicalPath,
         isCurrent: () =>
-          !markdownPublicMutationFor(docName, previous) &&
-          !(current && markdownPublicMutationFor(docName, current)),
+          !markdownPublicMutationFor(documentPath, previous) &&
+          !(current && markdownPublicMutationFor(documentPath, current)),
       });
       rawEvents.push(removal);
     } else if (
@@ -3580,11 +3520,11 @@ async function recoverDiskChanges(
       rawEvents.push({ type: 'update', path: join(contentDir, name) });
     }
   }
-  for (const [docName, current] of observed.fileIndex) {
-    const previous = previousFiles.get(docName);
+  for (const [documentPath, current] of observed.fileIndex) {
+    const previous = previousFiles.get(documentPath);
     if (
-      markdownPublicMutationFor(docName, current) ||
-      (previous && markdownPublicMutationFor(docName, previous)) ||
+      markdownPublicMutationFor(documentPath, current) ||
+      (previous && markdownPublicMutationFor(documentPath, previous)) ||
       intakeOwns(current.canonicalPath) ||
       (previous && intakeOwns(previous.canonicalPath))
     )
@@ -3647,21 +3587,23 @@ async function recoverDiskChanges(
       const generalNames = publicMutations.generalNames;
       if (markdownNames.size === 0 && generalNames.size === 0) return true;
       if (event.kind === 'rename') {
-        return !markdownNames.has(event.oldDocName) && !markdownNames.has(event.newDocName);
+        return (
+          !markdownNames.has(event.oldDocumentPath) && !markdownNames.has(event.newDocumentPath)
+        );
       }
       if (event.kind === 'folder-create' || event.kind === 'folder-delete') {
         return ![...markdownNames, ...generalNames].some(
           (name) => name === event.relativePath || name.startsWith(`${event.relativePath}/`),
         );
       }
-      if (!('docName' in event)) {
+      if (!('documentPath' in event)) {
         const pathName = toPosix(relative(contentDir, event.path));
         return (
           !publicMutations.generalEffects.has(event.relativePath) &&
           !publicMutations.generalEffects.has(pathName)
         );
       }
-      if (markdownNames.has(event.docName)) return false;
+      if (markdownNames.has(event.documentPath)) return false;
       for (const [indexedName, entry] of fileIndex) {
         if (entry.canonicalPath === event.path && markdownPublicMutationFor(indexedName, entry))
           return false;
@@ -3684,7 +3626,7 @@ async function recoverDiskChanges(
 
   const publishedDuringPass = (path: string): boolean =>
     publicMutations.markdownNames.size > 0 &&
-    publicMutations.markdownNames.has(pathToDocName(path, contentDir));
+    publicMutations.markdownNames.has(pathToDocumentPath(path, contentDir));
   for (const [path, prior] of previousHashes) {
     if (
       !observed.hashes.has(path) &&
@@ -3713,7 +3655,6 @@ async function recoverDiskChanges(
       !unreadableAt(prior.canonicalPath)
     ) {
       fileIndex.delete(name);
-      forgetDocExtension(name);
     }
   }
   const inventory = selectObservedInventory(observed, contentDir, contentFilter);
@@ -4116,20 +4057,20 @@ async function startParcelWatcher(
   onAfterMutation: () => void,
   getFileIndexGeneration: () => number,
   platform: NodeJS.Platform,
-  onRawBatch?: (absPaths: readonly string[]) => void,
-  discoveredStructuralDirs?: ReadonlySet<string>,
-  recoveryHooks: RecoveryHooks = {},
-  clock: WatcherClock = watcherClock(),
-  nativeBackend?: NativeWatcherBackend,
-  carryOver: Set<string> = new Set(),
-  coverageWhileLost: string = coverageWithoutWatcher(null),
+  onRawBatch: ((absPaths: readonly string[]) => void) | undefined,
+  discoveredStructuralDirs: ReadonlySet<string> | undefined,
+  recoveryHooks: RecoveryHooks,
+  clock: WatcherClock,
+  nativeBackend: NativeWatcherBackend | undefined,
+  carryOver: Set<string>,
+  coverageWhileLost: string,
 ): Promise<(WatcherBackendSubscription & { settle(): Promise<void> }) | null> {
   let parcel: NativeWatcherBackend;
   if (nativeBackend) {
     parcel = nativeBackend;
   } else {
     try {
-      parcel = await import('@parcel/watcher');
+      parcel = await loadNativeWatcher();
     } catch (err) {
       log.debug(
         { err: err instanceof Error ? err.message : String(err) },
@@ -4153,6 +4094,15 @@ async function startParcelWatcher(
     let closed = false;
     let failure: Error | undefined;
     const settleFences = new Map<string, PromiseWithResolvers<void>>();
+    if (brainStateRoot(contentDir) !== contentDir) {
+      for (const entry of readdirSync(contentDir)) {
+        if (
+          /^\.watcher-settle-fence-[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}(?:\.tmp)?$/.test(entry)
+        ) {
+          tracedRmSync(join(contentDir, entry), { force: true });
+        }
+      }
+    }
     const settleProgress = new Set<() => void>();
     let workTail = Promise.resolve();
     const runOrdered = (work: () => Promise<void>): Promise<void> => {
@@ -4278,6 +4228,34 @@ async function startParcelWatcher(
       },
     });
     await resubscriber.start();
+    let unechoedWriteTimer: WatcherTimer | undefined;
+    const verifyUnechoedWrites = (): void => {
+      unechoedWriteTimer = undefined;
+      if (closed) return;
+      const removed = takeUnechoedRemovedWrites(contentDir, clock.now());
+      const watched =
+        removed.length > 0
+          ? watchedFilePaths(contentDir, fileIndex, generalFileIndex, aliasPaths)
+          : undefined;
+      const listed = removed.filter((path) => watched?.has(path) === true);
+      if (listed.length > 0) {
+        log.warn(
+          { count: listed.length },
+          'saved files were removed before their save reached the watcher; reconciling with disk',
+        );
+        void requestRecovery('full');
+      }
+      scheduleUnechoedWriteCheck();
+    };
+    const scheduleUnechoedWriteCheck = (): void => {
+      if (closed || unechoedWriteTimer !== undefined) return;
+      const due = nextUnechoedWriteDue(contentDir);
+      if (due === undefined) return;
+      unechoedWriteTimer = clock.setTimeout(verifyUnechoedWrites, Math.max(0, due - clock.now()));
+      unechoedWriteTimer.unref();
+    };
+    ownWriteListeners.add(scheduleUnechoedWriteCheck);
+    scheduleUnechoedWriteCheck();
 
     return {
       runOrdered,
@@ -4289,8 +4267,12 @@ async function startParcelWatcher(
       async settle() {
         if (closed) return;
         if (failure) throw failure;
-        const name = `watcher-settle-fence-${randomUUID()}`;
-        const fencePath = join(contentDir, '.ok', name);
+        const stateInContent = brainStateRoot(contentDir) === contentDir;
+        const stem = `watcher-settle-fence-${randomUUID()}`;
+        const name = stateInContent ? stem : `.${stem}.tmp`;
+        const fencePath = stateInContent
+          ? join(contentDir, OPENKNOWLEDGE_DIR, name)
+          : join(contentDir, name);
         const reached = Promise.withResolvers<void>();
         let quiet: WatcherTimer | undefined;
         const progressed = (): void => {
@@ -4321,6 +4303,8 @@ async function startParcelWatcher(
       },
       async unsubscribe() {
         closed = true;
+        ownWriteListeners.delete(scheduleUnechoedWriteCheck);
+        clock.clearTimeout(unechoedWriteTimer);
         for (const fence of settleFences.values()) {
           fence.reject(new Error('the file watcher stopped before it saw its settle fence'));
         }
@@ -4354,7 +4338,7 @@ export function isChokidarPathIgnored(
   }
   if (isDirectory) {
     const m = /^(\.[A-Za-z0-9_-]+)(\/skills(\/[^/]+)?)?$/.exec(rel);
-    if (m && m[1] !== '.ok') {
+    if (m && !isReservedConfigSegment(m[1])) {
       if (m[2] !== undefined) return false;
       if (existsSync(join(contentDir, rel, 'skills'))) return false;
     }
@@ -4404,10 +4388,10 @@ async function startChokidarWatcher(
   getFileIndexGeneration: () => number,
   platform: NodeJS.Platform,
   clock: WatcherClock,
-  onRawBatch?: (absPaths: readonly string[]) => void,
-  recoveryHooks: RecoveryHooks = {},
-  carryOver: Set<string> = new Set(),
-  coverageWhileLost: string = coverageWithoutWatcher(null),
+  onRawBatch: ((absPaths: readonly string[]) => void) | undefined,
+  recoveryHooks: RecoveryHooks,
+  carryOver: Set<string>,
+  coverageWhileLost: string,
 ): Promise<WatcherBackendSubscription> {
   const { watch } = await import('chokidar');
 
@@ -4572,9 +4556,7 @@ function coverageWithoutWatcher(freshnessIntervalMs: number | null): string {
   if (freshnessIntervalMs === null) {
     return 'changes made outside the app are found only by an explicit re-check';
   }
-  const fastest = freshnessIntervalMs / 1000;
-  const slowest = Math.max(freshnessIntervalMs, FRESHNESS_MAX_INTERVAL_MS) / 1000;
-  return `the timed re-check still finds changes made outside the app, every ${fastest} to ${slowest} seconds`;
+  return timedPassCoverage('the timed re-check', freshnessIntervalMs, FRESHNESS_MAX_INTERVAL_MS);
 }
 
 export interface StartWatcherOptions {
@@ -4586,6 +4568,7 @@ export interface StartWatcherOptions {
   nativeBackend?: NativeWatcherBackend;
   clock?: WatcherClock;
   freshnessIntervalMs?: number | null;
+  coverageWhileLost?: string;
 }
 
 export async function startWatcher(
@@ -4660,18 +4643,16 @@ async function startWatcherWithClock(
     aliasMap,
     folderAliasIndex,
     structuralIgnoreDirs,
+    true,
   );
   for (const [alias, path] of initialObservation.aliasPaths) aliasPaths.set(alias, path);
   bumpFileIndexGeneration();
 
   const evictionInterval = clock.setInterval(evictStaleTrackerEntries, WRITE_TRACKER_TTL_MS);
-  const dropSummaryInterval = clock.setInterval(
-    logWatcherDropSummary,
-    WATCHER_DROP_SUMMARY_INTERVAL_MS,
-  );
+  const stopDecisionSummary = startWatcherDecisionSummary(clock);
 
   const freshnessIntervalMs = resolveFreshnessInterval(opts.freshnessIntervalMs);
-  const coverageWhileLost = coverageWithoutWatcher(freshnessIntervalMs);
+  const coverageWhileLost = opts.coverageWhileLost ?? coverageWithoutWatcher(freshnessIntervalMs);
   const carryOver = new Set<string>();
   let subscription: WatcherBackendSubscription;
   let runOrderedRescan: ((work: () => Promise<void>) => Promise<void>) | undefined;
@@ -4743,7 +4724,7 @@ async function startWatcherWithClock(
     }
   } catch (e) {
     clock.clearInterval(evictionInterval);
-    clock.clearInterval(dropSummaryInterval);
+    stopDecisionSummary();
     throw e;
   }
 
@@ -4824,17 +4805,16 @@ async function startWatcherWithClock(
       clock.clearTimeout(freshnessTimer);
       freshnessTimer = null;
       clock.clearInterval(evictionInterval);
-      clock.clearInterval(dropSummaryInterval);
       try {
         await backendSubscription.unsubscribe();
       } finally {
         await freshnessPassInFlight;
+        stopDecisionSummary();
         writeTracker.clear();
         removalTracker.clear();
         lastKnownHash.clear();
         lastKnownStat.clear();
         reportedUnreadable.clear();
-        resetWatcherDecisionDiagnostics();
         restoreClock();
       }
     },
@@ -4882,7 +4862,7 @@ async function startWatcherWithClock(
           }
           if (
             !hasAdmittedMarkdownFile(
-              pathToDocName(path, contentDir),
+              pathToDocumentPath(path, contentDir),
               path,
               contentDir,
               contentFilter,
@@ -4952,6 +4932,11 @@ async function startWatcherWithClock(
     },
     mutateFileIndex(reportedEvent) {
       const event = declaredDiskEvent(reportedEvent);
+      if (event.kind === 'delete') {
+        for (const observation of activeOwnWrites.get(event.path) ?? [])
+          observation.removedDuringObservation = true;
+        writeTracker.delete(event.path);
+      }
       if (event.kind === 'rename') {
         noteIntakeMutation(event.oldPath);
         noteIntakeMutation(event.newPath);
@@ -4959,10 +4944,10 @@ async function startWatcherWithClock(
         noteIntakeMutation(event.path);
       }
       if (event.kind === 'rename') {
-        activePublicMutations?.markdownNames.add(event.oldDocName);
-        activePublicMutations?.markdownNames.add(event.newDocName);
-      } else if ('docName' in event) {
-        activePublicMutations?.markdownNames.add(event.docName);
+        activePublicMutations?.markdownNames.add(event.oldDocumentPath);
+        activePublicMutations?.markdownNames.add(event.newDocumentPath);
+      } else if ('documentPath' in event) {
+        activePublicMutations?.markdownNames.add(event.documentPath);
       }
       if (
         event.kind === 'file-create' ||
@@ -5059,15 +5044,15 @@ async function startWatcherWithClock(
           case 'create':
           case 'update':
           case 'conflict':
-            if (!isReservedForUserTree(event.docName)) {
+            if (!isReservedForUserTree(event.documentPath)) {
               hashEffects.set(event.path, contentHash(event.content));
             }
             break;
           case 'delete':
-            if (!isReservedForUserTree(event.docName)) hashEffects.set(event.path, null);
+            if (!isReservedForUserTree(event.documentPath)) hashEffects.set(event.path, null);
             break;
           case 'rename':
-            if (!isReservedForUserTree(event.newDocName)) {
+            if (!isReservedForUserTree(event.newDocumentPath)) {
               hashEffects.set(event.oldPath, null);
               hashEffects.set(event.newPath, contentHash(event.content));
             }
@@ -5092,10 +5077,10 @@ async function startWatcherWithClock(
       let pruned = 0;
       let changed = false;
       const removedGeneralPaths = new Set<string>();
-      for (const [docName, entry] of fileIndex) {
+      for (const [documentPath, entry] of fileIndex) {
         const relPath = toPosix(relative(contentDir, entry.canonicalPath));
         if (contentFilter.isExcluded(relPath)) {
-          fileIndex.delete(docName);
+          fileIndex.delete(documentPath);
           pruned++;
         }
       }

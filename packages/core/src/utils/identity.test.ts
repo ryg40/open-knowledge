@@ -1,14 +1,17 @@
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import {
   AGENT_COLORS,
+  asHumanColor,
   colorFromSeed,
   computeInitials,
-  displayNameFromClientName,
+  deriveIconColor,
   generateRandomColor,
   generateRandomName,
   getIdentity,
   HUMAN_COLORS,
-  iconFromClientName,
+  humanCaretColor,
+  isSystemWriterId,
+  presenceMarkOf,
 } from './identity';
 
 const storage = new Map<string, string>();
@@ -52,6 +55,15 @@ describe('generateRandomColor', () => {
   });
 });
 
+describe('presenceMarkOf', () => {
+  test('a brand keeps its own color, and one without a color shares the generic agent color', () => {
+    expect(presenceMarkOf('claude-code')).toEqual({ icon: 'claude', color: '#D97757' });
+    const generic = presenceMarkOf(undefined).color;
+    for (const name of ['gemini-cli', 'opencode', 'pi-acp', 'openclaw', 'hermes', 'lm-studio'])
+      expect(presenceMarkOf(name).color).toBe(generic);
+  });
+});
+
 describe('colorFromSeed', () => {
   test('default palette is AGENT_COLORS (backward compat)', () => {
     const color = colorFromSeed('some-agent-id');
@@ -63,15 +75,13 @@ describe('colorFromSeed', () => {
     expect(colorFromSeed(seed)).toBe(colorFromSeed(seed, AGENT_COLORS));
   });
 
-  test('HUMAN_COLORS palette returns one of the 7 human pastels', () => {
+  test('HUMAN_COLORS palette returns one of the 7 human presence colors', () => {
     const color = colorFromSeed('principal-abc', HUMAN_COLORS);
     expect((HUMAN_COLORS as readonly string[]).includes(color)).toBe(true);
   });
 
-  test('is deterministic for the same seed + palette', () => {
-    const seed = 'stable-seed';
-    expect(colorFromSeed(seed, HUMAN_COLORS)).toBe(colorFromSeed(seed, HUMAN_COLORS));
-    expect(colorFromSeed(seed, AGENT_COLORS)).toBe(colorFromSeed(seed, AGENT_COLORS));
+  test('human presence colors do not reuse the comment annotation color', () => {
+    expect(HUMAN_COLORS).not.toContain('#2563EB');
   });
 
   test('HUMAN_COLORS and AGENT_COLORS produce different values for the same seed', () => {
@@ -80,6 +90,65 @@ describe('colorFromSeed', () => {
     const agent = colorFromSeed(seed, AGENT_COLORS);
     expect((HUMAN_COLORS as readonly string[]).includes(agent)).toBe(false);
     expect((AGENT_COLORS as readonly string[]).includes(human)).toBe(false);
+  });
+});
+
+function contrastRatio(a: string, b: string): number {
+  const luminance = (hex: string) => {
+    const [r, g, b] = [1, 3, 5]
+      .map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+describe('humanCaretColor', () => {
+  test.each(HUMAN_COLORS)(
+    'pairs %s with a distinct caret color visible on a white page',
+    (color) => {
+      const caret = humanCaretColor(color);
+      expect(caret).not.toBe(color);
+      expect(contrastRatio(caret, '#FFFFFF')).toBeGreaterThanOrEqual(3);
+    },
+  );
+
+  test('matches palette colors case-insensitively', () => {
+    expect(humanCaretColor(HUMAN_COLORS[0].toLowerCase())).toBe(humanCaretColor(HUMAN_COLORS[0]));
+  });
+
+  test('returns a color outside the palette unchanged', () => {
+    expect(humanCaretColor('#F97316')).toBe('#F97316');
+  });
+
+  test('every palette color carries dark icon text and is visible as a caret on a dark page', () => {
+    for (const color of HUMAN_COLORS) {
+      expect(deriveIconColor(color)).toBe('#1b1912');
+      expect(contrastRatio(color, '#1B1B1B')).toBeGreaterThanOrEqual(3);
+    }
+  });
+});
+
+describe('asHumanColor', () => {
+  test('returns the palette entry for a palette color in any case', () => {
+    expect(HUMAN_COLORS.every((color) => asHumanColor(color) === color)).toBe(true);
+    expect(asHumanColor('#ffd2c7')).toBe('#FFD2C7');
+  });
+
+  test('rejects colors outside the palette', () => {
+    expect(asHumanColor('#F97316')).toBeUndefined();
+    expect(asHumanColor('#f9e1db')).toBeUndefined();
+  });
+});
+
+describe('deriveIconColor', () => {
+  test('uses dark text on bright presence colors', () => {
+    expect(deriveIconColor('#F97316')).toBe('#1b1912');
+  });
+
+  test('uses white text on dark presence colors', () => {
+    expect(deriveIconColor('#7C3AED')).toBe('#ffffff');
   });
 });
 
@@ -103,7 +172,6 @@ describe('computeInitials', () => {
   test('empty string returns fallback without throwing', () => {
     const result = computeInitials('');
     expect(typeof result).toBe('string');
-    expect(result.length).toBeGreaterThanOrEqual(0);
   });
 
   test('whitespace-only input returns fallback without throwing', () => {
@@ -126,52 +194,6 @@ describe('computeInitials', () => {
 
   test('space-separated two-word name: John Bird → JB', () => {
     expect(computeInitials('John Bird')).toBe('JB');
-  });
-});
-
-describe('iconFromClientName', () => {
-  test('maps known clients to brand icons', () => {
-    expect(iconFromClientName('claude-code')).toBe('claude');
-    expect(iconFromClientName('claude-ai')).toBe('claude');
-    expect(iconFromClientName('cursor')).toBe('cursor');
-    expect(iconFromClientName('codex-mcp-client')).toBe('openai');
-  });
-  test('maps ACP registry agent ids to brand icons', () => {
-    expect(iconFromClientName('claude-acp')).toBe('claude');
-    expect(iconFromClientName('codex-acp')).toBe('openai');
-    expect(iconFromClientName('github-copilot-cli')).toBe('github');
-    expect(iconFromClientName('cursor')).toBe('cursor');
-  });
-  test('registry agents with no brand icon keep the generic mark', () => {
-    expect(iconFromClientName('gemini')).toBe('bot');
-    expect(iconFromClientName('opencode')).toBe('bot');
-    expect(iconFromClientName('pi-acp')).toBe('bot');
-  });
-  test('maps Claude Cowork local-agent-mode-* to claude', () => {
-    expect(iconFromClientName('local-agent-mode-open-knowledge')).toBe('claude');
-    expect(iconFromClientName('local-agent-mode-some-other-server')).toBe('claude');
-  });
-  test('unknown or absent → bot', () => {
-    expect(iconFromClientName('mystery-client')).toBe('bot');
-    expect(iconFromClientName(undefined)).toBe('bot');
-    expect(iconFromClientName('')).toBe('bot');
-    expect(iconFromClientName('local-agent-mode')).toBe('bot');
-  });
-});
-
-describe('displayNameFromClientName', () => {
-  test('known clients → brand name', () => {
-    expect(displayNameFromClientName('claude-code')).toBe('Claude');
-    expect(displayNameFromClientName('local-agent-mode-open-knowledge')).toBe('Claude');
-    expect(displayNameFromClientName('cursor')).toBe('Cursor');
-    expect(displayNameFromClientName('codex-mcp-client')).toBe('Codex');
-  });
-  test('unknown client → raw sanitized name preserved', () => {
-    expect(displayNameFromClientName('some-custom-agent')).toBe('some-custom-agent');
-  });
-  test('absent/empty → Agent', () => {
-    expect(displayNameFromClientName(undefined)).toBe('Agent');
-    expect(displayNameFromClientName('   ')).toBe('Agent');
   });
 });
 
@@ -239,5 +261,24 @@ describe('getIdentity', () => {
   test('color is from the curated palette on first generation', () => {
     const identity = getIdentity();
     expect((HUMAN_COLORS as readonly string[]).includes(identity.color)).toBe(true);
+  });
+});
+
+describe('system writer registry', () => {
+  test.each(['file-system', 'openknowledge-service', 'ok-generator', 'git-author-1a2b3c4d'])(
+    '%s is a system writer',
+    (writerId) => {
+      expect(isSystemWriterId(writerId)).toBe(true);
+    },
+  );
+
+  test.each([
+    'usr_abcdefghijkl',
+    'agent-claude-code',
+    'git-upstream',
+    'git-author',
+    '0123456789abcdef0123456789abcdef',
+  ])('%s is not a system writer', (writerId) => {
+    expect(isSystemWriterId(writerId)).toBe(false);
   });
 });

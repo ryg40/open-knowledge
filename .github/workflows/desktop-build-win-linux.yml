@@ -30,6 +30,8 @@ defaults:
     shell: bash
 
 env:
+  OK_CLOUD_ORIGIN: ${{ vars.OK_CLOUD_ORIGIN || 'https://app.openknowledge.com' }}
+  OK_DESKTOP_BUILD_PURPOSE: distribution
   TURBO_TELEMETRY_DISABLED: 1
   OK_DESKTOP_VARIANT: ${{ inputs.variant }}
   OK_DESKTOP_PRODUCT_NAME: ${{ inputs.variant == 'stable' && 'OpenKnowledge' || 'OpenKnowledge Beta' }}
@@ -130,7 +132,7 @@ jobs:
 
       - name: Build workspace (produces packages/cli/dist for extraResources)
         run: |
-          pnpm exec turbo run build --filter=@inkeep/open-knowledge --cache=local:,remote:
+          pnpm exec turbo run build --filter='@inkeep/open-knowledge-desktop^...' --cache=local:,remote:
 
       - name: Assert the native-config binary set
         env:
@@ -142,16 +144,16 @@ jobs:
           node "$RUNNER_TEMP/assert-native-set.mjs" platforms "$NATIVE_SET_PLATFORMS"
 
       # Hand the platform-neutral build products to the packaging jobs:
-      # the full bundled CLI tree + core/server dist + the native-config addon
+      # the full bundled CLI tree + core/server/daemon dist + the native-config addon
       # dir the electron-builder `../native-config` extraResources rule reads
       # (index.js loader + package.json + every staged .node).
       #
       # core/server dist are load-bearing: `build:desktop` (electron-vite) in
       # the packaging jobs bundles the desktop main process + app renderer
-      # source, which import `@inkeep/open-knowledge-core` and
-      # `@inkeep/open-knowledge-server`. Those resolve via `exports` to
+      # source, which import `@inkeep/openknowledge-core` and
+      # `@inkeep/openknowledge-server`. Those resolve via `exports` to
       # `./dist/index.mjs`; without the built dist here, electron-vite fails
-      # with "Rolldown failed to resolve import @inkeep/open-knowledge-core".
+      # with "Rolldown failed to resolve import @inkeep/openknowledge-core".
       # The packaging jobs can't rebuild them (the Windows job's default shell
       # can't run the CLI build chain's `cp -r` bash-isms), so prepare builds
       # everything once and ships the dist forward.
@@ -161,8 +163,12 @@ jobs:
           name: workspace-bundle
           path: |
             packages/cli/dist/
+            packages/cli/project/
             packages/core/dist/
             packages/server/dist/
+            packages/daemon/dist/
+            packages/local-brain/dist/
+            packages/sqlite-storage/dist/
             packages/native-config/index.js
             packages/native-config/index.d.ts
             packages/native-config/*.node
@@ -177,6 +183,10 @@ jobs:
     cache-mode: none
     environment: ${{ github.ref == 'refs/heads/main' && 'release-signing' || '' }}
     timeout-minutes: 45
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -221,9 +231,7 @@ jobs:
 
       - name: Install dependencies
         env:
-          # Rebuild native modules against Electron's Node ABI — mirrors
-          # desktop-release.yml.
-          ELECTRON_SKIP_REBUILD: "0"
+          ELECTRON_SKIP_REBUILD: "1"
         run: pnpm install --frozen-lockfile
 
       - name: Download workspace bundle
@@ -253,10 +261,48 @@ jobs:
 
       - name: Build desktop main/preload/renderer
         working-directory: packages/desktop
-        run: pnpm run build:desktop
+        env:
+          OK_CLOUD_ORIGIN: ${{ vars.OK_CLOUD_ORIGIN || 'https://app.openknowledge.com' }}
+        run: pnpm run build:desktop:official
+
+      - name: Check for the Azure Trusted Signing config
+        id: azure-signing
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+          AZURE_SIGNING_PUBLISHER: ${{ vars.AZURE_SIGNING_PUBLISHER }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${AZURE_TENANT_ID:-}" && -n "${AZURE_CLIENT_ID:-}" && -n "${AZURE_SIGNING_ENDPOINT:-}" && -n "${AZURE_SIGNING_ACCOUNT:-}" && -n "${AZURE_SIGNING_PROFILE:-}" && -n "${AZURE_SIGNING_PUBLISHER:-}" ]]; then
+            echo "requested=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "requested=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Sign in to Azure through the GitHub OIDC federated credential
+        if: steps.azure-signing.outputs.requested == 'true'
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      - name: Fetch the Trusted Signing token while the OIDC assertion is fresh
+        if: steps.azure-signing.outputs.requested == 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          az account get-access-token --resource https://codesigning.azure.net --output none
+          if ($LASTEXITCODE -ne 0) {
+            throw "Signed in to Azure, but the Azure CLI could not get a Trusted Signing token: the GitHub OIDC assertion may have expired since the sign-in, or the Azure CLI failed. Re-run the job (RELEASES.md, Signing credentials)."
+          }
 
       # Signing is optional (see header). Secrets: AZURE_TENANT_ID /
-      # AZURE_CLIENT_ID / AZURE_CLIENT_SECRET; repo variables:
+      # AZURE_CLIENT_ID, which azure/login trades for a session over GitHub
+      # OIDC; repo variables:
       # AZURE_SIGNING_ENDPOINT / AZURE_SIGNING_ACCOUNT / AZURE_SIGNING_PROFILE
       # / AZURE_SIGNING_PUBLISHER (Azure Trusted Signing endpoint URL,
       # code-signing account name, certificate profile name, certificate
@@ -269,9 +315,7 @@ jobs:
         id: package-windows
         working-directory: packages/desktop
         env:
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+          SIGNING_REQUESTED: ${{ steps.azure-signing.outputs.requested }}
           AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
           AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
           AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
@@ -279,8 +323,8 @@ jobs:
         run: |
           set -euo pipefail
           extra=()
-          if [[ -n "${AZURE_TENANT_ID:-}" && -n "${AZURE_CLIENT_ID:-}" && -n "${AZURE_CLIENT_SECRET:-}" && -n "${AZURE_SIGNING_ENDPOINT:-}" && -n "${AZURE_SIGNING_ACCOUNT:-}" && -n "${AZURE_SIGNING_PROFILE:-}" && -n "${AZURE_SIGNING_PUBLISHER:-}" ]]; then
-            echo "::notice::Azure Trusted Signing credentials present — building SIGNED installers."
+          if [[ "${SIGNING_REQUESTED}" == true ]]; then
+            echo "::notice::Azure Trusted Signing config present — building SIGNED installers."
             echo "signing_requested=true" >> "$GITHUB_OUTPUT"
             extra+=(
               "--config.win.azureSignOptions.endpoint=${AZURE_SIGNING_ENDPOINT}"
@@ -536,7 +580,9 @@ jobs:
 
       - name: Build desktop main/preload/renderer
         working-directory: packages/desktop
-        run: pnpm run build:desktop
+        env:
+          OK_CLOUD_ORIGIN: ${{ vars.OK_CLOUD_ORIGIN || 'https://app.openknowledge.com' }}
+        run: pnpm run build:desktop:official
 
       # electron-builder downloads its own `fpm`, but fpm shells out to the
       # host's `rpmbuild` to assemble an `.rpm` — and an Ubuntu runner has no
@@ -555,6 +601,13 @@ jobs:
       # rpm targets need `fpm`; electron-builder 26 downloads a native
       # `linux-arm64v8` build of it (see app-builder-lib's `getFpmPath`), so no
       # emulation or system fpm is involved.
+      # The Electron SQLite binding must link against the packaged app's glibc
+      # floor (2.31), not this runner's, so it is compiled inside a bullseye
+      # container before electron-builder's beforePack hook looks for it.
+      - name: Build the Electron SQLite binding at the glibc floor
+        working-directory: packages/desktop
+        run: node scripts/build-sqlite-linux-floor.mjs
+
       - name: Package ${{ matrix.targets }}
         working-directory: packages/desktop
         # The variant wrapper turns off the native-rebuild pass for `--linux`

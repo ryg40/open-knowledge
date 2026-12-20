@@ -1,13 +1,18 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, expect, test, vi } from 'vitest';
-import { ProviderPool } from '@/editor/provider-pool';
+import { ProviderPool } from '@/editor/provider-pool.test-helper';
 import {
   driveHalfOpenForcedClose,
   makeTransportProof,
   socketStatus,
   waitForTransport,
 } from '../half-open-forced-close.test-helper';
-import { createTestServer, seedPoolServerInstanceId, type TestServer } from './test-harness';
+import {
+  createDocument,
+  createTestServer,
+  seedPoolServerInstanceId,
+  type TestServer,
+} from './test-harness';
 
 const REAUTH_BREADCRUMB = 'ok-provider-server-driven-close-reauth';
 
@@ -25,21 +30,22 @@ afterEach(async () => {
 test('the transport reset does not read as a server-driven doc close', async () => {
   const server: TestServer = await createTestServer();
   const pool = new ProviderPool(3, `${server.wsUrl}/collab`);
-  const docName = `forced-close-reauth-${randomUUID()}`;
+  const documentPath = `forced-close-reauth-${randomUUID()}.md`;
 
   cleanup = async () => {
     pool.dispose();
     await server.cleanup();
   };
 
+  await createDocument(server, documentPath);
   await seedPoolServerInstanceId(server, pool);
-  const entry = pool.open(docName);
+  const entry = pool.open(documentPath);
   if (entry === null || entry.kind !== 'active') throw new Error('expected an active pool entry');
   const provider = entry.provider;
 
   await waitForTransport('the first sync', () => entry.syncState === 'synced');
 
-  const proveTransportIsSyncing = makeTransportProof(server, provider, docName);
+  const proveTransportIsSyncing = makeTransportProof(server, provider, documentPath);
   await proveTransportIsSyncing();
 
   const infoSpy = vi.spyOn(console, 'info');

@@ -1,0 +1,919 @@
+import * as z from 'zod';
+import {
+  INVITATION_LIFETIME_DAYS,
+  INVITATION_RESENDS_PER_EMAIL_PER_HOUR,
+  INVITATION_RESENDS_PER_INVITER_PER_HOUR,
+  INVITATIONS_PER_EMAIL_PER_DAY,
+  INVITATIONS_PER_INVITER_PER_DAY,
+  INVITATIONS_PER_WORKSPACE_PER_DAY,
+  PLAN_PRICE_INTERVALS,
+  PUBLIC_TRIAL_STATUSES,
+  WORKSPACE_DELETION_BRAIN_LIMIT,
+} from '../public-api-values.ts';
+import { BrainAudienceSchema } from './brain-permissions.ts';
+import {
+  BrainPathIdSchema,
+  COMPANY_DOMAIN_MANAGERS,
+  RETIRED_OPERATION_ID,
+  WorkspaceRefSchema,
+} from './contract-shared.ts';
+import { procedure } from './define.ts';
+import { BRAIN_ACCESS_CAUSES } from './errors/causes/brain-access.ts';
+import { causes } from './errors/causes/index.ts';
+import { errorWithProblemTypeOnly } from './errors/type-field.ts';
+import { InputValidationIssuesSchema } from './families/shared.ts';
+import {
+  brainRelationAction,
+  brainTransfer,
+  fileInvitationMutation,
+  invitationKinds,
+  workspaceAction,
+  workspaceMemberAction,
+  workspaceRequirementByInput,
+} from './permission.ts';
+import { bodyNamingAnyOf } from './request-body.ts';
+import {
+  AliasSchema,
+  BillingSessionSchema,
+  BrainAliasPreviewSchema,
+  BrainLifecycleSchema,
+  BrainTransferPreviewSchema,
+  CloudBrainAnswerSchema,
+  DESCRIPTION_TEXT_RULE,
+  DescriptionSchema,
+  detailedInputHeaders,
+  EmailDomainSchema,
+  InvitationCreationSchema,
+  NameSchema,
+  UnifiedInvitationCreationInputSchema,
+  UserIdSchema,
+  WorkspaceCompanyDomainSchema,
+  WorkspaceDeletionReceiptSchema,
+  WorkspaceDepartureSchema,
+  WorkspaceIdSchema,
+  WorkspaceInvitationCreationInputSchema,
+  WorkspaceMemberRemovedSchema,
+  WorkspaceMemberSchema,
+  WorkspaceNotFoundSchema,
+  WorkspaceRoleSchema,
+  WorkspaceSchema,
+  WorkspaceSubscriptionCanceledSchema,
+  WorkspaceTrialSchema,
+} from './schemas.ts';
+import {
+  createBrains,
+  deleteWorkspace as deleteWorkspaceAction,
+  inviteMembers,
+  manageBilling,
+  manageCompanyDomains,
+  manageMembers,
+  updateWorkspace as updateWorkspaceAction,
+} from './workspace/actions.ts';
+
+const InputValidationIssuesOrSubscriptionCanceledSchema = z
+  .union([InputValidationIssuesSchema, WorkspaceSubscriptionCanceledSchema])
+  .meta({
+    id: 'InputValidationIssuesOrSubscriptionCanceled',
+    description:
+      '`issues` lists validation errors. No changes were made in that case. `subscriptionCanceled` means the workspace name changed after subscription cancellation.',
+  });
+
+const INVITATION_SEND_LIMITS = `Workspace and document invitations have separate limits. For each type, a workspace can send ${INVITATIONS_PER_WORKSPACE_PER_DAY} invitations per 24 hours, including up to ${INVITATIONS_PER_EMAIL_PER_DAY} per email address. You can send ${INVITATIONS_PER_INVITER_PER_DAY} across all workspaces in that time. Canceled invitations still count. Exceeding a limit returns \`INVITATION_LIMIT\` with the limit name and \`retryAt\`.`;
+
+const COMPANY_DOMAIN_ACTION =
+  'Only Owners and Admins can manage domains, and only in a Team workspace.';
+
+export const getWorkspaceCompanyDomain = procedure(
+  {
+    method: 'GET',
+    path: '/v1/workspaces/{workspaceId}/company-domains/{domain}',
+    operationId: 'workspaces_companyDomains_get',
+    summary: 'Get an approved email domain',
+    description: 'Returns one approved company domain, who approved it, and when.',
+  },
+  {
+    credentials: 'api-client',
+    permission: {
+      requires: {
+        kind: 'workspace-relation',
+        requirement: { object: 'workspace', relation: 'can_update' },
+      },
+      text: COMPANY_DOMAIN_MANAGERS,
+    },
+    stability: 'stable',
+    effect: 'read',
+  },
+)
+  .errors({
+    FORBIDDEN: {},
+    SERVICE_UNAVAILABLE: {},
+  })
+  .input(z.strictObject({ workspaceId: WorkspaceRefSchema, domain: EmailDomainSchema }))
+  .output(WorkspaceCompanyDomainSchema);
+
+export const approveWorkspaceCompanyDomain = procedure(
+  {
+    method: 'PUT',
+    path: '/v1/workspaces/{workspaceId}/company-domains/{domain}',
+    operationId: 'workspaces_companyDomains_approve',
+    summary: 'Approve your company email domain',
+    description:
+      'Approves your verified Google Workspace email domain (see `companyDomain` in `me_get`) so colleagues with that domain can join via `workspaces_join`. Removed members cannot rejoin this way. Returns `201` when newly approved, or `200` with the existing approval.',
+    successResponses: {
+      200: { description: 'The existing domain approval.' },
+      201: { description: 'The new domain approval.' },
+    },
+  },
+  {
+    credentials: 'api-client',
+    permission: workspaceAction(
+      manageCompanyDomains,
+      `${COMPANY_DOMAIN_ACTION} For \`COMPANY_DOMAIN_REFUSED\`, check \`data.domainRefusal\`. The domain must match your email (\`not_your_email_domain\`), your email must be verified (\`email_unverified\`) and Google Workspace must confirm the domain (\`domain_not_proven\`). School domains are ineligible (\`school_domain\`).`,
+    ),
+    stability: 'stable',
+    effect: 'update',
+    idempotent: true,
+  },
+)
+  .errors({
+    FORBIDDEN: {},
+    ...causes('COMPANY_DOMAIN_REFUSED', 'TEAM_WORKSPACE_REQUIRED'),
+  })
+  .input(z.strictObject({ workspaceId: WorkspaceRefSchema, domain: EmailDomainSchema }))
+  .output(WorkspaceCompanyDomainSchema);
+
+export const removeWorkspaceCompanyDomain = procedure(
+  {
+    method: 'DELETE',
+    path: '/v1/workspaces/{workspaceId}/company-domains/{domain}',
+    operationId: 'workspaces_companyDomains_remove',
+    summary: 'Remove an approved email domain',
+    description:
+      'Removes an approved email domain and returns the removed approval. Existing members keep access. Pending invitations sent by Members at that domain are canceled (or all Member invitations if this was the last approved domain).',
+  },
+  {
+    credentials: 'api-client',
+    permission: workspaceAction(
+      manageCompanyDomains,
+      `${COMPANY_DOMAIN_ACTION} You can remove a domain another Owner or Admin approved.`,
+    ),
+    stability: 'stable',
+    ifMatch: 'handler',
+    effect: 'delete',
+    idempotent: true,
+  },
+)
+  .errors({
+    FORBIDDEN: {},
+    ...causes('TEAM_WORKSPACE_REQUIRED'),
+  })
+  .input(z.strictObject({ workspaceId: WorkspaceRefSchema, domain: EmailDomainSchema }))
+  .output(WorkspaceCompanyDomainSchema);
+
+export const createBrain = procedure(
+  {
+    method: 'POST',
+    path: '/v1/workspaces/{workspaceId}/brains',
+    operationId: 'brains_create',
+    summary: 'Create a brain in a workspace',
+    description:
+      'Creates a brain. While `pending`, `owners` is empty. Poll `brains_get` every 1–2 seconds until `ready` or `failed`. Unfinished setup fails after 10 minutes and frees the alias. Retry a lost response with the same `idempotencyKey` and body.',
+    successStatus: 201,
+  },
+  {
+    credentials: 'api-client',
+    permission: workspaceAction(
+      createBrains,
+      `Owners, Admins and Members have \`can_create_brains\`. For \`409\`, check \`code\`.\n\n- \`IDEMPOTENCY_KEY_REUSED\` can mean the request changed, the brain moved, its audience changed, someone deleted it after setup or you lost access.\n- \`ALIAS_TAKEN\` means you need another alias.\n- \`PLAN_LIMIT\` with \`limit\` \`brainCount\` means you must reduce the number of brains in the workspace or ask an Owner to upgrade the plan. It takes priority over \`ALIAS_TAKEN\`.\n- \`WORKSPACE_READ_ONLY\` requires a workspace Owner to subscribe in Billing.\n\nFor \`503\` \`BILLING_UNAVAILABLE\`, follow \`Retry-After\`.`,
+      {
+        replayAdmittedBecause:
+          'the same account can retry with the original key and body even at the plan limit. Losing workspace membership can return `404`, and a pending membership change can return `503`.',
+      },
+    ),
+    stability: 'stable',
+    effect: 'create',
+    idempotent: true,
+    mcp: {
+      summary:
+        'Create a brain after checking the workspace’s createBrains capability. Call get with the new ID as brain until status is ready or failed. For plan-limit, wait until the workspace is below the limit or an Owner upgrades. For workspace-read-only, wait until an Owner subscribes. For billing-unavailable, retry later.',
+      omit: ['contentSource'],
+    },
+  },
+)
+  .errors({
+    ...causes(
+      'ALIAS_TAKEN',
+      'PLAN_LIMIT',
+      'IDEMPOTENCY_KEY_REUSED',
+      'WORKSPACE_READ_ONLY',
+      'BILLING_UNAVAILABLE',
+    ),
+  })
+  .input(
+    z.strictObject({
+      workspaceId: WorkspaceRefSchema,
+      audience: BrainAudienceSchema.meta({
+        description:
+          'Personal workspaces require Restricted access. Team workspaces default to Team access.',
+      }).optional(),
+      name: NameSchema.meta({ description: 'Display name of the brain.' }),
+      alias: AliasSchema,
+      description: DescriptionSchema.optional().meta({
+        description: `Short summary of what the brain contains. ${DESCRIPTION_TEXT_RULE} Omit or send \`""\` for none.`,
+      }),
+      idempotencyKey: z
+        .string()
+        .min(1)
+        .max(200)
+        .meta({ description: 'Unique key for this request. Reuse it on retries.' }),
+      contentSource: z.literal('local_import').optional().meta({
+        description:
+          'Set `local_import` to import an existing local brain. Only import requests are available until you seal the import. Use the same value on retries.',
+      }),
+    }),
+  )
+  .output(CloudBrainAnswerSchema);
+
+export const previewBrainAlias = procedure(
+  {
+    method: 'GET',
+    path: '/v1/workspaces/{workspaceId}/brain-aliases/preview',
+    operationId: 'workspaces_brainAliases_preview',
+    summary: 'Preview a new brain’s alias',
+    description:
+      'Suggests an available alias for `brains_create` from `name`, adding a suffix if taken. Does not reserve the alias.',
+  },
+  {
+    credentials: 'api-client',
+    permission: {
+      requires: {
+        kind: 'workspace-relation',
+        requirement: { object: 'workspace', relation: 'can_create_brains' },
+      },
+      text: 'Requires `can_create_brains` on the workspace (Owners, Admins and Members).',
+    },
+    stability: 'beta',
+    unlisted: true,
+    effect: 'read',
+  },
+)
+  .input(
+    z.strictObject({
+      workspaceId: WorkspaceRefSchema,
+      name: NameSchema.meta({ description: 'Display name of the brain to be created.' }),
+    }),
+  )
+  .output(BrainAliasPreviewSchema);
+
+export const updateWorkspace = procedure(
+  {
+    method: 'PATCH',
+    path: '/v1/workspaces/{workspaceId}',
+    operationId: 'workspaces_update',
+    summary: 'Update a workspace',
+    description:
+      'Updates a workspace’s display name, description, or both. Its alias stays unchanged.',
+  },
+  {
+    credentials: 'api-client',
+    permission: workspaceAction(
+      updateWorkspaceAction,
+      'If concurrent updates change the same field, the last update wins.',
+    ),
+    stability: 'stable',
+    effect: 'update',
+    idempotent: true,
+  },
+)
+  .meta(bodyNamingAnyOf(['name', 'description']))
+  .errors({ FORBIDDEN: {} })
+  .input(
+    z
+      .strictObject({
+        workspaceId: WorkspaceRefSchema,
+        name: NameSchema.optional().meta({ description: 'New display name.' }),
+        description: DescriptionSchema.optional().meta({
+          description: `Short summary of the workspace’s purpose. ${DESCRIPTION_TEXT_RULE} Send \`""\` to clear.`,
+        }),
+      })
+      .refine((value) => value.name !== undefined || value.description !== undefined, {
+        error: 'Expected a name or description',
+      }),
+  )
+  .output(WorkspaceSchema);
+
+export const removeWorkspaceMember = procedure(
+  {
+    method: 'DELETE',
+    path: '/v1/workspaces/{workspaceId}/members/{userId}',
+    operationId: 'workspaces_members_remove',
+    summary: 'Remove a workspace member',
+    description:
+      'Removes a member and cancels invitations they sent or received. Their account and contributions remain. You take over brains they alone owned (`takenOverBrains`). Access can take a moment to end. Signed file links work until expiry, up to 60 minutes. Use `workspaces_leave` for yourself.',
+  },
+  {
+    credentials: 'api-client',
+    permission: workspaceMemberAction(
+      'remove',
+      'Ask a workspace Owner for help with `SOLE_BRAIN_OWNER`. For `CONCURRENT_OPERATION`, wait for brain creation or another pending change to finish. For `BRAIN_ACCESS_BLOCKED`, resolve the earlier access error first. A `503` leaves access unchanged and is safe to retry. After a `500`, read the member with `workspaces_members_get`: the removal may have taken effect, and brains you took over list you in `owners` in `brains_list`.',
+      {
+        replayAdmittedBecause:
+          'a repeat request succeeds without changing access. It returns the removed member again with an empty `takenOverBrains` list.',
+      },
+    ),
+    stability: 'stable',
+    effect: 'delete',
+    idempotent: true,
+  },
+)
+  .errors(
+    causes(
+      'INSUFFICIENT_ROLE',
+      'SELF',
+      'MEMBER_REMOVED',
+      'LAST_OWNER',
+      'SOLE_BRAIN_OWNER',
+      'BRAIN_ACCESS_BLOCKED',
+      'CONCURRENT_OPERATION',
+      'ADMINISTRATOR_REQUIRED',
+    ),
+  )
+  .input(
+    z.strictObject({
+      workspaceId: WorkspaceRefSchema,
+      userId: UserIdSchema,
+    }),
+  )
+  .output(WorkspaceMemberRemovedSchema);
+
+export const leaveWorkspace = procedure(
+  {
+    method: 'POST',
+    path: '/v1/workspaces/{workspaceId}/leave',
+    operationId: 'workspaces_leave',
+    summary: 'Leave a workspace',
+    description:
+      'Leaves a Team workspace while preserving your account and contributions. Members lose access to all brains and their pending invitations are canceled; Guests lose shared document access and keep invitations. Personal workspaces cannot be left.',
+  },
+  {
+    credentials: 'api-client',
+    permission: {
+      requires: {
+        kind: 'workspace-departure',
+        asMember: { object: 'workspace', relation: 'can_discover' },
+        asGuest: { object: 'workspace', relation: 'guest' },
+      },
+      text: 'Requires `can_discover` for members or `guest` for Guests. A second request after leaving returns `404`. You can safely retry a `503`.\n\n- `LAST_OWNER` means you are the last workspace Owner.\n- `LAST_BRAIN_OWNER` lists affected brains in `brains`. Assign another Owner or delete each one before leaving.\n- `CONCURRENT_OPERATION` means a brain you created is still in setup or another change is pending. Retry later.\n- `BRAIN_ACCESS_BLOCKED` requires resolving an earlier access error first.',
+    },
+    stability: 'stable',
+    effect: 'action',
+    idempotent: true,
+  },
+)
+  .errors(
+    causes(
+      'LAST_OWNER',
+      'LAST_BRAIN_OWNER',
+      'CONCURRENT_OPERATION',
+      'BRAIN_ACCESS_BLOCKED',
+      'ADMINISTRATOR_REQUIRED',
+    ),
+  )
+  .input(z.strictObject({ workspaceId: WorkspaceRefSchema }))
+  .output(WorkspaceDepartureSchema);
+
+export const updateWorkspaceMemberRole = procedure(
+  {
+    method: 'PATCH',
+    path: '/v1/workspaces/{workspaceId}/members/{userId}',
+    operationId: 'workspaces_members_update',
+    summary: "Change a workspace member's role",
+    description:
+      'Sets an active member’s workspace role (`owner`, `admin`, or `member`); brain roles stay unchanged. Demoting an Owner or Admin to Member cancels pending invitations a Member could not send. To transfer ownership, promote the new Owner first.',
+  },
+  {
+    credentials: 'api-client',
+    permission: workspaceMemberAction(
+      'changeRole',
+      'You may change your own role under the same rules. After a `500`, read the member with `workspaces_members_get`: the change may have been saved.',
+    ),
+    stability: 'stable',
+    effect: 'update',
+    idempotent: true,
+  },
+)
+  .errors(
+    causes(
+      'INSUFFICIENT_ROLE',
+      'SELF',
+      'MEMBER_REMOVED',
+      'LAST_OWNER',
+      'CONCURRENT_OPERATION',
+      'ADMINISTRATOR_REQUIRED',
+    ),
+  )
+  .input(
+    z.strictObject({
+      workspaceId: WorkspaceRefSchema,
+      userId: UserIdSchema,
+      role: WorkspaceRoleSchema.meta({
+        description: 'New workspace role to assign: `owner`, `admin`, or `member`.',
+      }),
+    }),
+  )
+  .output(WorkspaceMemberSchema);
+
+export const invitationRevocationPermission = invitationKinds(
+  workspaceAction(manageMembers, 'Owners and Admins can cancel any workspace invitation.', {
+    workspaceFrom: 'invitation.workspaceId',
+    senderAdmittedBecause:
+      'whoever sent an invitation, or last resent or changed it, can cancel it, which the workspace capability does not report because it depends on the invitation.',
+  }),
+  {
+    requires: fileInvitationMutation,
+    text: 'Requires `can_discover` on the workspace and `can_share` on the document. You do not need permission to manage workspace invitations. Inaccessible documents or brains return `404`. If you can view the document but cannot share it, or the workspace is read-only until an Owner subscribes, the API returns `INSUFFICIENT_ROLE` or `WORKSPACE_READ_ONLY`. Check `data.reasons`. An accepted document invitation returns `INVITATION_UNUSABLE`. Remove the access through document sharing instead.',
+  },
+  'Unknown invitations return `404`. Accepted or declined workspace invitations return `INVITATION_ANSWERED`.',
+);
+
+export const INVITATION_REVOCATION_ERRORS = {
+  FORBIDDEN: {},
+  ...BRAIN_ACCESS_CAUSES,
+  ...causes(
+    'TEAM_WORKSPACE_REQUIRED',
+    'INVITATION_ANSWERED',
+    'INVITATION_UNUSABLE',
+    'MEMBER_LIMIT',
+    'CONCURRENT_OPERATION',
+  ),
+};
+
+const INVITATION_CREATION_ADVICE =
+  'an address with a pending workspace invitation is refused with ALREADY_INVITED, so check `list` with sender `me` after a lost response, and on INVITATION_LIMIT report when to retry';
+
+export const createInvitation = procedure(
+  {
+    method: 'POST',
+    path: '/v1/workspaces/{workspaceId}/invitations',
+    operationId: 'workspaces_invitations_create',
+    summary: 'Invite someone to a workspace or document',
+    description: `Creates a ${INVITATION_LIFETIME_DAYS}-day workspace or document invitation and emails the recipient; share \`invitationUrl\` only with them. Workspace invitations notify Owners and can add a paid seat on acceptance. Document invitations grant document-only access with no seat charge.`,
+    successStatus: 201,
+  },
+  {
+    credentials: 'api-client',
+    permission: invitationKinds(
+      workspaceRequirementByInput(
+        WorkspaceInvitationCreationInputSchema,
+        'role',
+        {
+          byValue: {
+            member: workspaceAction(
+              inviteMembers,
+              'Owners, Admins and Members have `can_invite_members`. Members also need an email address at an approved company domain.',
+              { eachSelectedBrain: true },
+            ),
+            admin: workspaceAction(manageMembers, 'Owners and Admins have `can_manage_members`.', {
+              eachSelectedBrain: true,
+            }),
+          },
+        },
+        `Members can invite only people at their own approved domain. Other addresses return \`OUTSIDE_COMPANY_DOMAINS\`. You must be able to view and share every selected brain. Grant Viewer or Editor access for each. If the workspace has a per-seat subscription, accepting an invitation can add a paid seat (see \`me_invitations_accept\`).`,
+      ),
+      {
+        requires: fileInvitationMutation,
+        text: `Requires \`can_discover\` on the workspace and \`can_share\` on the document. Inaccessible documents return \`404\`. Missing share permissions return \`403\`. Read-only workspaces return \`403\` until an Owner subscribes.`,
+      },
+      INVITATION_SEND_LIMITS,
+    ),
+    stability: 'stable',
+    effect: 'create',
+    mcp: {
+      fixed: { kind: 'workspace' },
+      summary: `Invite a person by email to a workspace; other workspace Owners are notified. Acceptance can charge a seat on a per-seat subscription, except during trial or when already paid for this period; ${INVITATION_CREATION_ADVICE}`,
+    },
+  },
+)
+  .errors({
+    FORBIDDEN: {},
+    ...BRAIN_ACCESS_CAUSES,
+    ...causes(
+      'OUTSIDE_COMPANY_DOMAINS',
+      'TEAM_WORKSPACE_REQUIRED',
+      'COMPANY_DOMAIN_REQUIRED',
+      'RECIPIENT_IS_MEMBER',
+      'RECIPIENT_IS_GUEST',
+      'ALREADY_INVITED',
+      'INVITATION_LIMIT',
+      'MEMBER_LIMIT',
+      'CONCURRENT_OPERATION',
+    ),
+  })
+  .input(UnifiedInvitationCreationInputSchema)
+  .output(InvitationCreationSchema);
+
+const INVITATION_RESEND_LIMITS = `Each workspace can resend up to ${INVITATION_RESENDS_PER_EMAIL_PER_HOUR} invitations per hour to one address. You can resend up to ${INVITATION_RESENDS_PER_INVITER_PER_HOUR} per hour across workspaces. Exceeding either limit returns \`INVITATION_LIMIT\` with \`retryAt\`.`;
+
+export function invitationResendPermission(unknownInvitation: string) {
+  return invitationKinds(
+    workspaceAction(manageMembers, 'You must be able to view and share each selected brain.', {
+      workspaceFrom: 'invitation.workspaceId',
+      eachSelectedBrain: true,
+    }),
+    {
+      requires: fileInvitationMutation,
+      text: 'Requires `can_discover` on the workspace and `can_share` on the document. Inaccessible documents return `404`. Missing share permissions return `403`. Read-only workspaces return `403` until an Owner subscribes.',
+    },
+    `${unknownInvitation} ${INVITATION_RESEND_LIMITS}`,
+  );
+}
+
+export const INVITATION_RESEND_ERRORS = {
+  FORBIDDEN: {},
+  ...BRAIN_ACCESS_CAUSES,
+  ...causes(
+    'TEAM_WORKSPACE_REQUIRED',
+    'INVITATION_LIMIT',
+    'INVITATION_UNUSABLE',
+    'MEMBER_LIMIT',
+    'CONCURRENT_OPERATION',
+  ),
+};
+
+const billingUnavailableText =
+  'Retry a `503` shortly; for a `500`, give its `x-request-id` to support@openknowledge.com.';
+
+const brainLifecycleSettlingText =
+  'A pending access change returns `503` (`MEMBERSHIP_PENDING`). Follow `Retry-After`. `BRAIN_ACCESS_BLOCKED` requires resolving an earlier access error first. If access changes during the request, review the latest access before retrying (`412`).';
+
+export const deleteBrainProcedure = procedure(
+  {
+    method: 'DELETE',
+    inputStructure: 'detailed',
+    path: '/v1/brains/{brainId}',
+    operationId: 'brains_delete',
+    summary: 'Delete a brain',
+    description:
+      'Deletes the brain and revokes access while retaining stored data. Pending document invitations are canceled. Sessions and the published site stop shortly afterward. Pass `expectedWorkspaceId` to guard against a transfer. Send no body.',
+  },
+  {
+    credentials: 'api-client',
+    permission: {
+      requires: brainRelationAction('can_delete'),
+      text: `Requires \`can_delete\` on the brain (Owners only) and \`can_discover\` on its workspace. Without \`can_view\`, the API returns \`404\`. ${brainLifecycleSettlingText}`,
+    },
+    stability: 'stable',
+    effect: 'delete',
+    idempotent: true,
+  },
+)
+  .errors({
+    FORBIDDEN: {},
+    ...BRAIN_ACCESS_CAUSES,
+    NOT_FOUND: {},
+    PRECONDITION_FAILED: {},
+    ...causes('BRAIN_ACCESS_BLOCKED', 'CONCURRENT_OPERATION'),
+  })
+  .input(
+    z.strictObject({
+      params: z.strictObject({ brainId: BrainPathIdSchema }),
+      query: z
+        .strictObject({
+          expectedWorkspaceId: WorkspaceIdSchema.optional().meta({
+            description:
+              'Workspace ID only. An inaccessible brain returns `404`. For a visible brain, deletion fails with `412` if the current workspace ID differs. This check cannot detect a transfer out and back to the same workspace.',
+          }),
+        })
+        .optional(),
+      headers: detailedInputHeaders,
+      body: z.undefined().optional(),
+    }),
+  )
+  .output(BrainLifecycleSchema);
+
+export const previewBrainTransfer = procedure(
+  {
+    method: 'GET',
+    path: '/v1/brains/{brainId}/preview-transfer',
+    operationId: 'brains_previewTransfer',
+    summary: 'Preview brain transfer access changes',
+    description:
+      'Previews access changes without moving the brain and returns a `preview` token for `brains_transfer`. Only destination workspace members keep brain roles; workspace-wide document shares close, pending document invitations cancel, and pending workspace invitations lose this brain.',
+  },
+  {
+    credentials: 'api-client',
+    permission: {
+      requires: brainTransfer,
+      text: 'Like `brains_transfer`, requires `can_delete` on the brain (Owners only), `can_discover` on its workspace and `can_create_brains` on the target workspace.',
+    },
+    stability: 'stable',
+    effect: 'read',
+    mcp: {
+      summary: `Preview without moving the brain. Match preview to transfer destination and audience. Moving can end access. Even with empty affected, transfer closes workspace-wide document shares, cancels pending document invitations and removes this brain from pending workspace invitations. The preview checks changed access, not human approval.`,
+    },
+  },
+)
+  .errors({
+    FORBIDDEN: {},
+    ...causes('INSUFFICIENT_ROLE', 'SAME_WORKSPACE'),
+  })
+  .input(
+    z.strictObject({
+      brainId: BrainPathIdSchema,
+      targetWorkspaceId: WorkspaceIdSchema.meta({
+        description: 'Destination workspace ID only, not an alias.',
+      }),
+      audience: BrainAudienceSchema.meta({
+        description:
+          'Choose `team` for all members of the destination workspace or `restricted` for assigned roles only. Personal workspaces require `restricted`.',
+      }),
+    }),
+  )
+  .output(BrainTransferPreviewSchema);
+
+export const transferBrain = procedure(
+  {
+    method: 'POST',
+    path: '/v1/brains/{brainId}/transfer',
+    operationId: 'brains_transfer',
+    summary: 'Transfer a brain to another workspace',
+    description:
+      'Moves the brain, files and site to another workspace, keeping its ID; old aliases stop working. Requires the matching `preview` from `brains_previewTransfer`. Only destination members keep roles. Workspace-wide shares close, pending document invitations cancel and pending workspace invitations drop this brain. Moving back does not restore access.',
+  },
+  {
+    credentials: 'api-client',
+    permission: {
+      requires: brainTransfer,
+      text: `Requires \`can_delete\` on the brain (Owners only), \`can_discover\` on its workspace and \`can_create_brains\` on the target workspace.\n\nRefusals name their cause: \`PREVIEW_CHANGED\`, \`ALIAS_TAKEN\`, \`PLAN_LIMIT\`, \`WORKSPACE_READ_ONLY\` or \`SAME_WORKSPACE\`. For \`BILLING_UNAVAILABLE\`, follow \`Retry-After\`. ${brainLifecycleSettlingText}`,
+    },
+    stability: 'stable',
+    effect: 'action',
+    mcp: {
+      summary:
+        'Move; ID stays, old aliases break. Match preview_transfer destination and audience. You stay Owner; only destination members keep roles; they and Guests with accepted document invites keep direct shares. Workspace-wide shares close, pending document invitations cancel, pending workspace invitations lose this brain, even with empty affected. No invitations sent. No undo: moving back restores none.',
+      retired: RETIRED_OPERATION_ID,
+    },
+  },
+)
+  .errors({
+    FORBIDDEN: {},
+    ...BRAIN_ACCESS_CAUSES,
+    PRECONDITION_FAILED: {},
+    SERVICE_UNAVAILABLE: {},
+    ...causes(
+      'PREVIEW_CHANGED',
+      'ALIAS_TAKEN',
+      'PLAN_LIMIT',
+      'WORKSPACE_READ_ONLY',
+      'SAME_WORKSPACE',
+      'BRAIN_ACCESS_BLOCKED',
+      'BILLING_UNAVAILABLE',
+      'CONCURRENT_OPERATION',
+    ),
+  })
+  .input(
+    z.strictObject({
+      brainId: BrainPathIdSchema,
+      targetWorkspaceId: WorkspaceIdSchema.meta({
+        description: 'Destination workspace ID only, not an alias.',
+      }),
+      alias: AliasSchema.optional().meta({
+        description:
+          'Alias for the brain in the target workspace (lowercase letters and digits separated by single hyphens). Defaults to its current alias.',
+      }),
+      audience: BrainAudienceSchema.meta({
+        description:
+          'Use the same audience as the preview. `team` gives all members of the destination workspace access. `restricted` limits access to assigned roles.',
+      }),
+      preview: z.string().min(1).max(200).meta({
+        description:
+          'Value of `preview` from `brains_previewTransfer` for this destination and audience.',
+      }),
+    }),
+  )
+  .output(CloudBrainAnswerSchema);
+
+export const deleteWorkspace = procedure(
+  {
+    method: 'DELETE',
+    inputStructure: 'detailed',
+    path: '/v1/workspaces/{workspaceId}',
+    operationId: 'workspaces_delete',
+    summary: 'Delete a workspace',
+    description: [
+      'Deletes the workspace for good; pass its name as `confirmation` and send no body. A `200` means access to it and its brains has ended; pending invitations and approved domains go, and sessions and sites shut down soon after. Any Stripe subscription is canceled without refund.',
+      `A JSON body, even \`{}\`, returns \`400\`. Over ${WORKSPACE_DELETION_BRAIN_LIMIT} brains returns \`409\` (\`DELETION_LIMIT\`); contact support@openknowledge.com. After \`504\`, retry the same request.`,
+    ].join('\n\n'),
+  },
+  {
+    credentials: 'api-client',
+    permission: workspaceAction(
+      deleteWorkspaceAction,
+      'Only Owners can delete a workspace. A mismatched `confirmation` returns `400`. If brain creation is in progress (`CONCURRENT_OPERATION`), retry after setup finishes.',
+      {
+        replayAdmittedBecause:
+          'only the person who deleted the workspace gets the original response. Everyone else gets `404`.',
+      },
+    ),
+    stability: 'stable',
+    effect: 'delete',
+    idempotent: true,
+  },
+)
+  .errors({
+    BAD_REQUEST: { data: InputValidationIssuesOrSubscriptionCanceledSchema.optional() },
+    FORBIDDEN: {},
+    NOT_FOUND: errorWithProblemTypeOnly(
+      z
+        .union([
+          WorkspaceSubscriptionCanceledSchema.extend({
+            resource: z
+              .literal('workspace')
+              .meta({
+                description: 'The missing or inaccessible workspace.',
+              })
+              .optional(),
+          }).meta({
+            id: 'CanceledWorkspaceNotFound',
+            description: 'The workspace became unavailable after Stripe canceled its subscription.',
+          }),
+          WorkspaceNotFoundSchema,
+        ])
+        .meta({
+          id: 'WorkspaceDeletionNotFound',
+          description:
+            'The missing resource. Check `subscriptionCanceled` to see whether the workspace became unavailable after cancellation.',
+        }),
+    ),
+    PAYLOAD_TOO_LARGE: {},
+    UNSUPPORTED_MEDIA_TYPE: {},
+    INTERNAL_SERVER_ERROR: {},
+    SERVICE_UNAVAILABLE: {},
+    GATEWAY_TIMEOUT: {},
+    ...causes(
+      'DELETION_LIMIT',
+      'BILLING_NOT_CONFIGURED',
+      'BRAIN_ACCESS_BLOCKED',
+      'DELETION_FAILED',
+      'DELETION_INCOMPLETE',
+      'CONCURRENT_OPERATION',
+      'ADMINISTRATOR_REQUIRED',
+    ),
+  })
+  .input(
+    z.strictObject({
+      params: z.strictObject({ workspaceId: WorkspaceRefSchema }),
+      query: z.strictObject({
+        confirmation: NameSchema.meta({
+          description:
+            'Exact workspace display name. Required on retries, even though the server skips the comparison after deletion.',
+        }),
+      }),
+      headers: z
+        .record(z.string(), z.union([z.string(), z.array(z.string()), z.undefined()]))
+        .optional(),
+      body: z.undefined().optional(),
+    }),
+  )
+  .output(WorkspaceDeletionReceiptSchema);
+
+const billingPermission = workspaceAction(
+  manageBilling,
+  'Only workspace Owners can make this change in the web app. Access tokens return `BROWSER_SESSION_REQUIRED`.',
+);
+
+export const getWorkspaceTrial = procedure(
+  {
+    method: 'GET',
+    path: '/v1/workspaces/{workspaceId}/trial',
+    operationId: 'workspaces_trial_get',
+    summary: 'Get free trial status',
+    description:
+      'Returns the workspace’s active or resumable free trial. An Owner can resume an `ended_early` trial until `endsAt`.',
+  },
+  {
+    credentials: 'api-client',
+    permission: {
+      requires: {
+        kind: 'workspace-relation',
+        requirement: { object: 'workspace', relation: 'can_discover' },
+      },
+      text: 'Requires `can_discover` on the workspace (Owners, Admins and Members).',
+    },
+    stability: 'stable',
+    effect: 'read',
+  },
+)
+  .input(z.strictObject({ workspaceId: WorkspaceRefSchema }))
+  .output(WorkspaceTrialSchema);
+
+export const updateWorkspaceTrial = procedure(
+  {
+    method: 'PATCH',
+    path: '/v1/workspaces/{workspaceId}/trial',
+    operationId: 'workspaces_trial_update',
+    summary: 'Leave or rejoin the free trial',
+    description:
+      'Ends a free trial early (applying the free plan’s limits while keeping all brains) or resumes an unexpired trial with no card. Sending the current status makes no change.',
+  },
+  {
+    permission: billingPermission,
+    credentials: 'browser-session',
+    stability: 'stable',
+    effect: 'update',
+    idempotent: true,
+  },
+)
+  .errors({
+    FORBIDDEN: {},
+    ...causes(
+      'BROWSER_SESSION_REQUIRED',
+      'BILLING_NOT_CONFIGURED',
+      'NO_FREE_PLAN',
+      'PAID_SUBSCRIPTION',
+      'TRIAL_ENDED',
+    ),
+  })
+  .input(
+    z.strictObject({
+      workspaceId: WorkspaceRefSchema,
+      status: z.enum(PUBLIC_TRIAL_STATUSES).meta({
+        description:
+          'Use `ended_early` to switch to the free plan or `active` to rejoin an unexpired trial.',
+      }),
+    }),
+  )
+  .output(WorkspaceTrialSchema);
+
+export const openWorkspaceBillingPortal = procedure(
+  {
+    method: 'POST',
+    path: '/v1/workspaces/{workspaceId}/billing/open-portal',
+    operationId: 'workspaces_billing_openPortal',
+    summary: 'Open the Stripe customer portal',
+    description: `Returns a short-lived Stripe portal URL where Owners update payment details, view invoices, change billing intervals or cancel; Stripe returns to Billing settings. \`switchTo: year\` opens the annual billing confirmation.\n\nA \`409\` gives \`SWITCH_AFTER_TRIAL\` (Checkout opened in the trial’s last 48 hours; wait for \`retryAt\`), \`INTERVAL_NOT_OFFERED\`, \`NOT_SWITCHABLE\` or \`NO_BILLING_ACCOUNT\`. ${billingUnavailableText}`,
+  },
+  {
+    permission: billingPermission,
+    credentials: 'browser-session',
+    stability: 'stable',
+    effect: 'create',
+  },
+)
+  .errors({
+    FORBIDDEN: {},
+    ...causes(
+      'BROWSER_SESSION_REQUIRED',
+      'NO_BILLING_ACCOUNT',
+      'BILLING_NOT_CONFIGURED',
+      'INTERVAL_NOT_OFFERED',
+      'NOT_SWITCHABLE',
+      'SWITCH_AFTER_TRIAL',
+    ),
+  })
+  .input(
+    z.strictObject({
+      workspaceId: WorkspaceRefSchema,
+      switchTo: z.enum(['year']).optional().meta({
+        description:
+          'Set `year` to switch from monthly to annual billing at the plan’s yearly price. Omit to open the portal home page.',
+      }),
+    }),
+  )
+  .output(BillingSessionSchema);
+
+export const openWorkspaceBillingCheckout = procedure(
+  {
+    method: 'POST',
+    path: '/v1/workspaces/{workspaceId}/billing/open-checkout',
+    operationId: 'workspaces_billing_openCheckout',
+    summary: 'Add a card with Stripe Checkout',
+    description: `Returns a Stripe Checkout URL to subscribe to the workspace type’s paid plan, monthly by default; per-seat plans charge one seat per active member. Only the newest page accepts payment; the same request in the same UTC hour returns it while it is open and billing details are unchanged. Billing starts no earlier than a trial’s original end.\n\nA \`409\` gives \`ALREADY_SUBSCRIBED\` (use the portal), \`BILLING_NOT_CONFIGURED\` or \`INTERVAL_NOT_OFFERED\`. ${billingUnavailableText}`,
+  },
+  {
+    permission: billingPermission,
+    credentials: 'browser-session',
+    stability: 'stable',
+    effect: 'create',
+    idempotent: true,
+  },
+)
+  .errors({
+    FORBIDDEN: {},
+    ...causes(
+      'BROWSER_SESSION_REQUIRED',
+      'BILLING_NOT_CONFIGURED',
+      'ALREADY_SUBSCRIBED',
+      'INTERVAL_NOT_OFFERED',
+    ),
+  })
+  .input(
+    z.strictObject({
+      workspaceId: WorkspaceRefSchema,
+      interval: z.enum(PLAN_PRICE_INTERVALS).optional().meta({
+        description:
+          'Billing interval. Use `month` (default) or `year` to select the price with that `interval` from the plan’s `prices`.',
+      }),
+    }),
+  )
+  .output(BillingSessionSchema);

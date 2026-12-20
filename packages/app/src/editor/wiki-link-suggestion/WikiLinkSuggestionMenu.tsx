@@ -1,7 +1,11 @@
 import { t } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react/macro';
-import { FilePlus2 } from 'lucide-react';
+import { FilePlus2, Link } from 'lucide-react';
 import { useEffect, useId, useRef } from 'react';
+import { LIST_ITEM_HIGHLIGHT_CLASSES } from '@/components/ui/list-item-states';
+import { viewerExtensionOfPath } from '@/lib/asset-view';
+import { pageLabelOf } from '@/lib/listed-entry';
+import { cn } from '@/lib/utils';
 import type { WikiLinkSuggestionItem } from '../extensions/wiki-link-suggestion';
 import { getFileIcon } from '../registry/file-icons';
 
@@ -9,7 +13,10 @@ function itemIcon(item: WikiLinkSuggestionItem) {
   if (item.kind === 'create') {
     return <FilePlus2 className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />;
   }
-  const assetExt = item.kind === 'asset' ? (item.path.split('.').pop() ?? '') : undefined;
+  if (item.kind === 'link') {
+    return <Link className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />;
+  }
+  const assetExt = item.kind === 'asset' ? viewerExtensionOfPath(item.path) : undefined;
   const Icon = getFileIcon({ kind: item.kind, assetExt });
   return <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />;
 }
@@ -29,10 +36,29 @@ interface WikiLinkSuggestionMenuProps {
 
 function itemKey(item: WikiLinkSuggestionItem): string {
   if (item.kind === 'asset') return item.target;
-  return item.kind === 'anchor' ? `${item.docName}#${item.slug}` : item.docName;
+  return item.kind === 'anchor' ? `${item.documentPath}#${item.slug}` : item.documentPath;
 }
 
-function announcementText(item: WikiLinkSuggestionItem): string {
+type PageSuggestion = Extract<WikiLinkSuggestionItem, { kind: 'page' }>;
+
+function sharedPageTitles(items: readonly WikiLinkSuggestionItem[]): ReadonlySet<string> {
+  const seen = new Set<string>();
+  const shared = new Set<string>();
+  for (const item of items) {
+    if (item.kind !== 'page') continue;
+    if (seen.has(item.title)) shared.add(item.title);
+    seen.add(item.title);
+  }
+  return shared;
+}
+
+function pageSecondaryLabel(item: PageSuggestion, sharedTitles: ReadonlySet<string>) {
+  if (sharedTitles.has(item.title)) return item.documentPath;
+  const label = pageLabelOf(item.documentPath);
+  return item.title === label ? null : label;
+}
+
+function announcementText(item: WikiLinkSuggestionItem, sharedTitles: ReadonlySet<string>): string {
   if (item.kind === 'anchor') {
     const { level, text } = item;
     return t`Heading H${level}: ${text}`;
@@ -41,8 +67,8 @@ function announcementText(item: WikiLinkSuggestionItem): string {
     const { title } = item;
     return t`Asset: ${title}`;
   }
-  if (item.kind === 'create') return item.actionLabel;
-  return item.title;
+  if (item.kind === 'create' || item.kind === 'link') return item.actionLabel;
+  return sharedTitles.has(item.title) ? item.documentPath : item.title;
 }
 
 export function WikiLinkSuggestionMenu({
@@ -117,6 +143,7 @@ export function WikiLinkSuggestionMenu({
     );
   }
 
+  const sharedTitles = sharedPageTitles(items);
   const selectedItem =
     selectedIndex >= 0 && selectedIndex < items.length ? items[selectedIndex] : null;
 
@@ -132,7 +159,7 @@ export function WikiLinkSuggestionMenu({
       style={{ maxHeight: 'var(--suggestion-menu-max-height, 40vh)' }}
     >
       <span className="sr-only" aria-live="polite" aria-atomic="true">
-        {selectedItem ? announcementText(selectedItem) : ''}
+        {selectedItem ? announcementText(selectedItem, sharedTitles) : ''}
       </span>
       {error && <div className="rounded-md px-2 py-1.5 text-xs text-warning">{error}</div>}
       {mode === 'anchor' && (
@@ -143,6 +170,7 @@ export function WikiLinkSuggestionMenu({
       {items.map((item, idx) => {
         const isSelected = idx === selectedIndex;
         const key = itemKey(item);
+        const pageLabel = item.kind === 'page' ? pageSecondaryLabel(item, sharedTitles) : null;
 
         if (item.kind === 'anchor') {
           return (
@@ -153,9 +181,11 @@ export function WikiLinkSuggestionMenu({
               role="option"
               aria-selected={isSelected}
               data-selected={isSelected}
-              className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm text-left ${
-                isSelected ? 'bg-accent text-accent-foreground' : ''
-              }`}
+              className={cn(
+                'flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-sm text-left',
+                isSelected && 'bg-accent text-accent-foreground',
+                LIST_ITEM_HIGHLIGHT_CLASSES,
+              )}
               style={{ paddingLeft: `${(item.level - 1) * 10 + 8}px` }}
               onMouseDown={(e) => {
                 e.preventDefault();
@@ -178,9 +208,11 @@ export function WikiLinkSuggestionMenu({
             role="option"
             aria-selected={isSelected}
             data-selected={isSelected}
-            className={`flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-sm text-left ${
-              isSelected ? 'bg-accent text-accent-foreground' : ''
-            }`}
+            className={cn(
+              'flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-sm text-left',
+              isSelected && 'bg-accent text-accent-foreground',
+              LIST_ITEM_HIGHLIGHT_CLASSES,
+            )}
             onMouseDown={(e) => {
               e.preventDefault();
               onSelect(item);
@@ -189,11 +221,11 @@ export function WikiLinkSuggestionMenu({
             <span className="mt-0.5">{itemIcon(item)}</span>
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="truncate font-medium">
-                {item.kind === 'create' ? item.actionLabel : item.title}
+                {item.kind === 'create' || item.kind === 'link' ? item.actionLabel : item.title}
               </span>
-              {item.kind === 'page' && item.title !== item.docName && (
+              {pageLabel !== null && (
                 <span className="line-clamp-2 break-all text-xs text-muted-foreground">
-                  {item.docName}
+                  {pageLabel}
                 </span>
               )}
               {item.kind === 'asset' && (
@@ -203,7 +235,7 @@ export function WikiLinkSuggestionMenu({
               )}
               {item.kind === 'create' && (
                 <span className="line-clamp-2 break-all text-xs text-muted-foreground">
-                  {item.docName}.md
+                  {item.documentPath}.md
                 </span>
               )}
             </span>

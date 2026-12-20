@@ -2,39 +2,21 @@ import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { expect, test, waitForActiveProviderSynced as waitForProvider } from './_helpers';
 
-async function sourceFor(page: Page, docName: string): Promise<string> {
-  return page.evaluate((name) => {
-    const pool = (
-      window as unknown as {
-        __providerPool?: {
-          entries?: {
-            get?: (
-              n: string,
-            ) =>
-              | { provider?: { document?: { getText: (s: string) => { toString(): string } } } }
-              | undefined;
-          };
-        };
-      }
-    ).__providerPool;
-    const viaPool = pool?.entries?.get?.(name)?.provider?.document?.getText('source')?.toString();
-    if (viaPool) return viaPool;
-    const active = (
-      window as unknown as {
-        __activeProvider?: { document?: { getText: (s: string) => { toString(): string } } };
-      }
-    ).__activeProvider;
-    return active?.document?.getText('source')?.toString() ?? '';
-  }, docName);
+async function sourceFor(page: Page, documentPath: string): Promise<string> {
+  return page.evaluate(
+    (name) =>
+      window.__providerPool?.entries.get(name)?.provider.document.getText('source').toString() ??
+      '',
+    documentPath,
+  );
 }
 
 test('PRD-6955(b): remote fix to a hidden-but-mounted doc survives reveal + local touch', async ({
   page,
   api,
-  baseURL,
 }) => {
-  const docA = `prd-6955b-a-${randomUUID().slice(0, 8)}`;
-  const docB = `prd-6955b-b-${randomUUID().slice(0, 8)}`;
+  const docA = `prd-6955b-a-${randomUUID().slice(0, 8)}.md`;
+  const docB = `prd-6955b-b-${randomUUID().slice(0, 8)}.md`;
   const ORIG = '# Doc A\n\nstate one CORRUPT marker.\n\ntail para.\n';
   await api.seedDocs([
     { name: docA, markdown: ORIG },
@@ -52,16 +34,7 @@ test('PRD-6955(b): remote fix to a hidden-but-mounted doc survives reveal + loca
     'parking doc.',
   );
 
-  const res = await fetch(`${baseURL}/api/agent-patch`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      docName: docA,
-      find: 'state one CORRUPT marker.',
-      replace: 'state two FIXED marker.',
-    }),
-  });
-  expect(res.ok).toBe(true);
+  await api.patchDoc(docA, 'state one CORRUPT marker.', 'state two FIXED marker.');
 
   await expect
     .poll(() => sourceFor(page, docA), { timeout: 10_000 })

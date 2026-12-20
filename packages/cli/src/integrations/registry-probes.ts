@@ -1,86 +1,104 @@
-import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
-  AGENTS_SKILLS_ROOT,
+  type AgentId,
   buildProbeSnapshot,
-  EDITOR_PROJECT_SKILL_ROOT,
-  EDITOR_USER_SKILL_ROOT,
+  CLOUD_SKILL_ROOTS,
+  classifyMcpLauncherEntry,
+  currentDesktopProduct,
   type EditorId,
   EMPTY_DETECTION_SNAPSHOT,
   type HostSnapshot,
-  HUB_READER_EDITORS,
   type ProbeAnswer,
   type ProbeResolver,
   type ProbeStrictness,
   parsePathId,
-} from '@inkeep/open-knowledge-core';
-import { scanSkillFolderStates } from '@inkeep/open-knowledge-core/skill-folder-state';
-import {
-  BUNDLE_SKILL_NAME,
-  type BundleId,
-  detectUserSkillHosts,
-} from '@inkeep/open-knowledge-server';
+  retiredBuiltinSkillNames,
+  skillRootsReadBy,
+} from '@inkeep/openknowledge-core';
 import { ownServerMatcherFor } from '../commands/acp-harness-probe.ts';
 import {
-  ALL_EDITOR_IDS,
   canonicalEntryFor,
   EDITOR_TARGETS,
+  type EditorMcpTarget,
   entryCarriesDroppedManagedKey,
+  entryLaunchesOk,
   isEntryUpToDate,
   isOwnManagedEntry,
+  isReclaimableOwnEntry,
+  userMcpTarget,
   writerReplacesForeignEntry,
 } from '../commands/editors.ts';
+import { retiredMcpServerNames } from '../commands/mcp-config-key-move.ts';
 import {
-  classifyExistingMcpEntry,
   isEditorTargetAvailable,
   writeWouldFabricateDetection,
-} from '../commands/init.ts';
+} from '../commands/mcp-config-write.ts';
+import { classifyExistingMcpEntry } from '../commands/mcp-entry-classification.ts';
+import {
+  cloudSkillCopyPeers,
+  cloudSkillDir,
+  cloudSkillFolderState,
+  cloudSkillRootDir,
+  findCloudSkillCopy,
+  isCloudUserSkillHostPresent,
+} from './cloud-skill-roots.ts';
+import {
+  classifyDiscoverySkillCopy,
+  matchesDiscoverySkillEdition,
+} from './discovery-skill-index.ts';
+import { isOwnPiManagedFileEntry } from './pi-extension.ts';
+import { retiredSkillCopyState } from './retired-skill-copies.ts';
 
 export interface CliProbeContext {
   readonly cwd: string;
   readonly home?: string;
+  readonly cliCommandEvidence?: (agent: AgentId) => ProbeAnswer | Promise<ProbeAnswer>;
 }
 
-function skillBundleAnswer(
-  root: string,
-  bundle: BundleId,
-  sharedWith: readonly EditorId[] = [],
-): ProbeAnswer {
-  const state = existsSync(join(root, BUNDLE_SKILL_NAME[bundle])) ? 'satisfied' : 'absent';
-  return {
-    ...(state === 'satisfied' ? { state, strictness: ['reclaim-permissive'] as const } : { state }),
-    ...(sharedWith.length === 0 ? {} : { sharedWith }),
-  };
-}
-
-function skillRootEntries(
-  roots: Readonly<Record<EditorId, string | null>>,
-  scope: 'project' | 'global',
-): { editor: string; root: string }[] {
-  const editorRoots = ALL_EDITOR_IDS.flatMap((id) => {
-    const root = roots[id];
-    return root === null ? [] : [{ editor: id, root }];
-  });
-  const hubReaders = HUB_READER_EDITORS.filter((reader) => reader.scope === scope).map(
-    (reader) => ({ editor: reader.editorId, root: AGENTS_SKILLS_ROOT }),
+function retiredUserSkills(editor: EditorId, home: string, name: string) {
+  const retiredNames = retiredBuiltinSkillNames(name);
+  return skillRootsReadBy(editor, 'user').flatMap((root) =>
+    retiredNames.flatMap((retired) => {
+      const dir = join(cloudSkillRootDir('user', home, root), retired);
+      const state = retiredSkillCopyState(dir);
+      if (state === 'absent' || state === 'unreadable') return [];
+      return [{ path: `${displayPath(dir, home)}/`, state }];
+    }),
   );
-  return [...editorRoots, ...hubReaders];
 }
 
-function skillRootPeers(
-  base: string,
-  roots: Readonly<Record<EditorId, string | null>>,
-  editor: EditorId,
-  scope: 'project' | 'global',
-): EditorId[] {
-  const states = scanSkillFolderStates(base, skillRootEntries(roots, scope));
-  const own = states.find((entry) => entry.host === editor);
-  if (own === undefined || own.state === 'absent') return [];
-  const ownReal = own.real;
-  return states
-    .filter((entry) => entry.host !== editor && entry.state !== 'absent' && entry.real === ownReal)
-    .map((entry) => entry.host as EditorId);
+function userSkillAnswer(editor: EditorId, home: string): ProbeAnswer {
+  const product = currentDesktopProduct();
+  const name = product.discoverySkillDirName;
+  const copy = findCloudSkillCopy('user', editor, home, name);
+  const dir = copy?.dir ?? cloudSkillDir('user', editor, home, name);
+  if (dir === null) return null;
+  const path = `${displayPath(dir, home)}/`;
+  const retired = retiredUserSkills(editor, home, name);
+  const loaded = retired.length === 0 ? {} : { alsoLoads: retired.map((copy) => copy.path) };
+  if (copy !== null) {
+    const found = classifyDiscoverySkillCopy(dir, product);
+    const editedOwnCopy =
+      found.kind === 'changed' &&
+      found.writer?.discoverySkillDirName === product.discoverySkillDirName;
+    if (!editedOwnCopy && !matchesDiscoverySkillEdition(found, product, 'read'))
+      return { state: 'drifted', path, ...loaded };
+    const sharedWith = cloudSkillCopyPeers('user', editor, home, name);
+    return {
+      state: 'satisfied',
+      strictness: ['reclaim_permissive'],
+      path,
+      ...(sharedWith.length === 0 ? {} : { sharedWith }),
+      ...loaded,
+    };
+  }
+  const ownership = cloudSkillFolderState(dir);
+  if (ownership === 'unreadable') return null;
+  if (ownership !== 'foreign' && retired.some((copy) => copy.state === 'ours')) {
+    return { state: 'drifted', strictness: ['reclaim_permissive'], path, ...loaded };
+  }
+  return { state: ownership === 'foreign' ? 'foreign' : 'absent', path, ...loaded };
 }
 
 export function displayPath(absolute: string, home?: string): string {
@@ -96,11 +114,54 @@ export function displayPath(absolute: string, home?: string): string {
     : absolute;
 }
 
-function userConfigWriterWouldRefuse(editor: EditorId, home: string | undefined): boolean {
-  const target = EDITOR_TARGETS[editor];
+function userConfigWriterWouldRefuse(target: EditorMcpTarget, home: string | undefined): boolean {
   return (
     writeWouldFabricateDetection(target, '', home) && !isEditorTargetAvailable(target, '', home)
   );
+}
+
+function launcherKept(entry: unknown): boolean {
+  const launcher = classifyMcpLauncherEntry(entry);
+  return launcher.kind === 'recognized' && launcher.disposition === 'keep';
+}
+
+function strictnessPassedBy(editor: EditorId, entry: unknown): ProbeStrictness[] {
+  const passed: ProbeStrictness[] = [];
+  if (isEntryUpToDate(entry)) passed.push('reclaim_permissive');
+  if (isOwnManagedEntry(entry)) passed.push('pre_approval_exact');
+  if (ownServerMatcherFor(editor)(entry)) passed.push('injection_functional');
+  return passed;
+}
+
+function retiredOwnEntryStrictness(
+  editor: EditorId,
+  target: EditorMcpTarget,
+  cwd: string,
+  home: string | undefined,
+  override: string | undefined,
+): ProbeStrictness[] | null {
+  if (target.format === 'file') {
+    if (override === undefined) return null;
+    for (const name of retiredMcpServerNames()) {
+      const found = classifyExistingMcpEntry(
+        target,
+        cwd,
+        home,
+        join(dirname(override), `${name}.ts`),
+      );
+      if (found.kind === 'present' && isOwnPiManagedFileEntry(found.entry)) {
+        return strictnessPassedBy(editor, found.entry);
+      }
+    }
+    return null;
+  }
+  for (const name of retiredMcpServerNames()) {
+    const found = classifyExistingMcpEntry(target, cwd, home, override, name);
+    if (found.kind === 'present' && entryLaunchesOk(found.entry)) {
+      return strictnessPassedBy(editor, found.entry);
+    }
+  }
+  return null;
 }
 
 function mcpEntryAnswer(
@@ -110,7 +171,7 @@ function mcpEntryAnswer(
   home?: string,
   override?: string,
 ): ProbeAnswer {
-  const target = EDITOR_TARGETS[editor];
+  const target = override === undefined ? userMcpTarget(editor) : EDITOR_TARGETS[editor];
   let resolved: string | undefined;
   if (override === undefined) {
     try {
@@ -126,27 +187,34 @@ function mcpEntryAnswer(
   switch (classification.kind) {
     case 'absent':
     case 'no-entry':
-      if (override === undefined && userConfigWriterWouldRefuse(editor, home)) {
+      {
+        const retired = retiredOwnEntryStrictness(editor, target, cwd, home, override);
+        if (retired !== null) return { state: 'drifted', strictness: retired, path };
+      }
+      if (override === undefined && userConfigWriterWouldRefuse(target, home)) {
         return { state: 'structural-na' };
       }
       return { state: 'absent', path };
     case 'decline':
       return { state: 'unprobed' };
+    case 'foreign':
+      return { state: 'foreign', path };
     case 'present': {
       const { entry } = classification;
-      const passed: ProbeStrictness[] = [];
-      if (isEntryUpToDate(entry)) passed.push('reclaim-permissive');
-      if (isOwnManagedEntry(entry)) passed.push('pre-approval-exact');
-      if (ownServerMatcherFor(editor)(entry)) passed.push('injection-functional');
+      const passed = strictnessPassedBy(editor, entry);
       const canonical = canonicalEntryFor(target, cwd);
+      const outdatedChain =
+        target.format !== 'file' && !passed.includes('reclaim_permissive') && !launcherKept(entry);
       const editedSinceWritten =
         passed.length > 0 &&
-        ((canonical !== null && entryCarriesDroppedManagedKey(entry, canonical)) ||
-          (declared.includes('pre-approval-exact') &&
-            passed.includes('reclaim-permissive') &&
-            !passed.includes('pre-approval-exact')));
+        (outdatedChain ||
+          (canonical !== null && entryCarriesDroppedManagedKey(entry, canonical)) ||
+          (declared.includes('pre_approval_exact') &&
+            passed.includes('reclaim_permissive') &&
+            !passed.includes('pre_approval_exact')));
       if (editedSinceWritten) return { state: 'drifted', strictness: passed, path };
       if (passed.length > 0) return { state: 'satisfied', strictness: passed, path };
+      if (isReclaimableOwnEntry(entry)) return { state: 'drifted', strictness: [], path };
       return writerReplacesForeignEntry(target)
         ? { state: 'foreign-replaceable', path }
         : { state: 'foreign', path };
@@ -160,39 +228,25 @@ export function createCliProbeResolver(ctx: CliProbeContext): ProbeResolver {
     if (item.pathId === null) return null;
     const location = parsePathId(item.pathId);
     if (location === null) return null;
+    if (location.kind === 'agent-cli-command')
+      return ctx.cliCommandEvidence?.(location.agent) ?? null;
     if (location.kind === 'central-skill-store') {
-      return home === undefined
-        ? null
-        : skillBundleAnswer(
-            join(home, AGENTS_SKILLS_ROOT),
-            'discovery',
-            skillRootPeers(home, EDITOR_USER_SKILL_ROOT, item.agent as EditorId, 'global'),
-          );
+      if (home === undefined) return null;
+      const agent = item.agent as EditorId;
+      return isCloudUserSkillHostPresent(agent, home)
+        ? userSkillAnswer(agent, home)
+        : { state: 'structural-na' };
     }
     const editor = location.editor;
     switch (location.kind) {
       case 'editor-user-skill-root': {
-        const root = EDITOR_USER_SKILL_ROOT[editor];
-        if (root === null || home === undefined) return null;
-        if (!detectUserSkillHosts(home).some((host) => host.editorId === editor)) {
-          return { state: 'structural-na' };
-        }
-        return skillBundleAnswer(
-          join(home, root),
-          'discovery',
-          skillRootPeers(home, EDITOR_USER_SKILL_ROOT, editor, 'global'),
-        );
+        if (home === undefined || CLOUD_SKILL_ROOTS.user[editor] === null) return null;
+        return isCloudUserSkillHostPresent(editor, home)
+          ? userSkillAnswer(editor, home)
+          : { state: 'structural-na' };
       }
-      case 'editor-project-skill-root': {
-        const root = EDITOR_PROJECT_SKILL_ROOT[editor];
-        return root === null
-          ? null
-          : skillBundleAnswer(
-              join(cwd, root),
-              'project',
-              skillRootPeers(cwd, EDITOR_PROJECT_SKILL_ROOT, editor, 'project'),
-            );
-      }
+      case 'editor-project-skill-root':
+        return null;
       case 'editor-user-config':
         return mcpEntryAnswer(editor, item.strictness, cwd, home);
       case 'editor-project-config': {
@@ -207,7 +261,10 @@ export function createCliProbeResolver(ctx: CliProbeContext): ProbeResolver {
 
 export async function collectCliHostSnapshot(ctx: CliProbeContext): Promise<HostSnapshot> {
   return {
-    probes: await buildProbeSnapshot({ env: 'desktop', resolve: createCliProbeResolver(ctx) }),
+    probes: await buildProbeSnapshot({
+      env: 'desktop',
+      resolve: createCliProbeResolver(ctx),
+    }),
     detection: EMPTY_DETECTION_SNAPSHOT,
   };
 }

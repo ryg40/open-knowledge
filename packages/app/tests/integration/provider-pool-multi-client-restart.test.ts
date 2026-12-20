@@ -3,14 +3,16 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { afterEach, describe, expect, test } from 'vitest';
+import { createMultiClientContext } from './renderer-harness.test-helper';
 import {
   assertNoClientIdDrift,
   clientIdsInDoc,
-  createMultiClientContext,
   createRestartableServer,
   createTestClient,
   pollDiskContentStable,
   pollUntil,
+  type RestartableServer,
+  withServerRestart,
 } from './test-harness';
 
 const MULTI_FIXTURE = `# T2 Multi-Client Doc
@@ -41,12 +43,12 @@ describe('T2: Multi-client fast restart', () => {
     let server = await createRestartableServer();
     cleanups.push(() => server.shutdown());
 
-    const docName = 'multi-doc';
-    writeFileSync(join(server.contentDir, `${docName}.md`), MULTI_FIXTURE, 'utf-8');
+    const documentPath = 'multi-doc.md';
+    writeFileSync(join(server.contentDir, documentPath), MULTI_FIXTURE, 'utf-8');
 
     const ctx = await createMultiClientContext({
       server,
-      docName,
+      documentPath,
       clientCount: 2,
     });
     cleanups.push(() => ctx.cleanup());
@@ -56,7 +58,7 @@ describe('T2: Multi-client fast restart', () => {
 
     await wait(300);
 
-    const baseline = readFileSync(join(server.contentDir, `${docName}.md`), 'utf-8');
+    const baseline = readFileSync(join(server.contentDir, documentPath), 'utf-8');
     const baselineSectionA = (baseline.match(/## Section A/g) ?? []).length;
     const baselineSectionB = (baseline.match(/## Section B/g) ?? []).length;
     const baselineSibling = (baseline.match(/\[\[sibling-page\]\]/g) ?? []).length;
@@ -71,7 +73,11 @@ describe('T2: Multi-client fast restart', () => {
     });
     const preRestartSummary = preRestartClientIdSets.map((s) => [...s]);
 
-    server = await server.killAndRestartOnSamePort({ downtimeMs: 500 });
+    const restartHoldingEachClientDial = ctx.pools.reduce<() => Promise<RestartableServer>>(
+      (restart, pool) => () => withServerRestart(pool.session.websocket, restart),
+      () => server.killAndRestartOnSamePort({ downtimeMs: 500 }),
+    );
+    server = await restartHoldingEachClientDial();
     cleanups.unshift(() => server.shutdown());
 
     await pollUntil(
@@ -94,7 +100,7 @@ describe('T2: Multi-client fast restart', () => {
     });
 
     const afterRestart = await pollDiskContentStable(
-      join(server.contentDir, `${docName}.md`),
+      join(server.contentDir, documentPath),
       (c) => c.includes('Section A') && c.includes('Section B'),
       { timeoutMs: 8000, settleMs: 400 },
     );
@@ -116,7 +122,7 @@ describe('T2: Multi-client fast restart', () => {
     expect(afterSectionB).toBe(baselineSectionB);
     expect(afterSibling).toBe(baselineSibling);
 
-    const serverPeer = await createTestClient(server.port, docName);
+    const serverPeer = await createTestClient(server.port, documentPath);
     cleanups.push(() => serverPeer.cleanup());
     for (let i = 0; i < ctx.pools.length; i++) {
       const entry = ctx.pools[i].getActive();
@@ -124,7 +130,7 @@ describe('T2: Multi-client fast restart', () => {
       const doc = entry.provider.document;
       assertNoClientIdDrift(
         {
-          docName,
+          documentPath,
           doc,
           ytext: doc.getText('source'),
           fragment: doc.getXmlFragment('default'),

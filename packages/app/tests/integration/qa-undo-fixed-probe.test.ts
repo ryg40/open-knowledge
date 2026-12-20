@@ -5,6 +5,7 @@ import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
 import {
   agentUndo,
   agentWriteMd,
+  agentWriteMdSession,
   createTestClients,
   createTestServer,
   pollUntil,
@@ -39,25 +40,32 @@ async function settle(predicate: () => boolean, timeoutMs: number): Promise<bool
 
 describe('W5 agent undo across an edge-run write (corrected timing)', () => {
   test('FWD-04b: undo restores pre-write bytes and fragments on every peer', async () => {
-    const docName = `qa-undo-${crypto.randomUUID()}`;
+    const documentPath = `qa-undo-${crypto.randomUUID()}.md`;
     const rawId = crypto.randomUUID().replace(/-/g, '').slice(0, 12);
-    const connectionId = `agent-${rawId}`;
     const original = 'Original.\n';
     const withRuns = '\n\nHead.\n\nTail.\n\n\n';
     const clients = await createTestClients(server.port, {
       count: 2,
-      docName,
+      documentPath,
       perClientOptions: { skipInvariantWatcher: true },
     });
     try {
-      await agentWriteMd(server.port, original, { docName, position: 'replace', agentId: rawId });
+      await agentWriteMd(server.port, original, {
+        documentPath,
+        position: 'replace',
+        agentId: rawId,
+      });
       await pollUntil(() => clients.every((c) => c.ytext.toString() === original), 10_000);
       await wait(600);
-      await agentWriteMd(server.port, withRuns, { docName, position: 'replace', agentId: rawId });
+      const session = await agentWriteMdSession(server.port, withRuns, {
+        documentPath,
+        position: 'replace',
+        agentId: rawId,
+      });
       await pollUntil(() => clients.every((c) => c.ytext.toString() === withRuns), 10_000);
       await wait(600);
 
-      await agentUndo(server.port, { docName, connectionId, scope: 'last' });
+      await agentUndo(server.port, { documentPath, sessionId: session });
       const converged = await settle(
         () =>
           clients.every(

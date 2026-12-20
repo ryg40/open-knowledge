@@ -1,13 +1,15 @@
 import { basename } from 'node:path';
+import { DESKTOP_PRODUCTS } from '@inkeep/openknowledge-core/constants/product';
 
 const DEFAULT_USERDATA_NAMES = new Set([
   'OpenKnowledge',
   'Open Knowledge',
   'OpenKnowledge Beta',
+  DESKTOP_PRODUCTS.cloud.productName,
   'Electron',
 ]);
 
-const DEV_WRAPPER = /^(?:OpenKnowledge|Open Knowledge) \((.+)\)$/;
+const DEV_WRAPPER = /^(?:OpenKnowledge(?: Beta| Cloud)?|Open Knowledge) \((.+)\)$/;
 
 export function resolveInstanceLabel(userDataDir: string): string | null {
   const base = basename(userDataDir);

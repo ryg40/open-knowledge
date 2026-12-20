@@ -1,10 +1,10 @@
-import { setTimeout as wait } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import * as Y from 'yjs';
 import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
 import {
   agentWriteMd,
   assertBridgeInvariant,
+  awaitConvergedServerText,
   createTestClients,
   createTestServer,
   pollUntil,
@@ -48,18 +48,18 @@ interface SpliceCase {
 }
 
 async function runSpliceCase(c: SpliceCase): Promise<{ texts: string[]; clients: TestClient[] }> {
-  const docName = `splice-${crypto.randomUUID()}`;
+  const documentPath = `splice-${crypto.randomUUID()}.md`;
   const clients = await createTestClients(server.port, {
     count: 2,
-    docName,
+    documentPath,
     perClientOptions: { skipInvariantWatcher: true },
   });
   try {
-    await agentWriteMd(server.port, c.seed, { docName, position: 'replace' });
+    await agentWriteMd(server.port, c.seed, { documentPath, position: 'replace' });
     for (const client of clients) {
       await pollUntil(() => client.ytext.toString().includes(c.editMarker), 5000);
     }
-    await wait(400);
+    for (const client of clients) await awaitConvergedServerText(server, client);
 
     const target = findXmlTextContaining(clients[0].fragment, c.editMarker);
     if (!target) throw new Error(`edit marker not found in fragment: ${c.editMarker}`);
@@ -68,7 +68,7 @@ async function runSpliceCase(c: SpliceCase): Promise<{ texts: string[]; clients:
     for (const client of clients) {
       await pollUntil(() => client.ytext.toString().includes('EDITWORD'), 5000);
     }
-    await wait(600);
+    for (const client of clients) await awaitConvergedServerText(server, client);
 
     const texts = clients.map((cl) => cl.ytext.toString());
     for (const client of clients) {

@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
-import { expectKnownBug } from '../../../../test-support/known-bug.test-helper';
 import {
   expect,
   landingMarkCount,
@@ -49,7 +48,7 @@ const PADDING = `\n${Array.from(
 
 const EOL_TAIL = 'g-walker paper)';
 
-function docName(label: string): string {
+function documentPath(label: string): string {
   return `msod-${label}-${randomUUID().slice(0, 8)}`;
 }
 
@@ -83,7 +82,7 @@ async function openSplitDoc(
   extra = '',
 ): Promise<void> {
   await api.seedDocs([{ name, markdown: SEED + extra }]);
-  await page.goto(`/#/${name}`);
+  await page.goto(`/#/${name}.md`);
   await waitForActiveProviderSynced(page);
   await expect(page.locator(WYSIWYG).first()).toBeVisible();
 
@@ -113,15 +112,11 @@ async function openSplitDoc(
 test.describe('landings on a document with adjacent lists', () => {
   test.describe.configure({ retries: 0 });
 
-  test('view-in-source jumps to the selected block of a divergent doc, and an unverified landing does not flash', {
-    tag: '@known-bug',
-    annotation: [
-      { type: 'issue', description: 'https://github.com/inkeep/agents-private/issues/5143' },
-      { type: 'owner', description: 'get-main-green' },
-      { type: 'until', description: '2026-12-15' },
-    ],
-  }, async ({ page, api }) => {
-    const name = docName('jump');
+  test('view-in-source jumps to the selected block of a divergent doc, and an unverified landing does not flash', async ({
+    page,
+    api,
+  }) => {
+    const name = documentPath('jump');
     await openSplitDoc(page, api, name);
 
     await selectText(page, EOL_TAIL);
@@ -143,20 +138,14 @@ test.describe('landings on a document with adjacent lists', () => {
 
     expect(flashes, 'an ordinal-grade landing must not paint the landing flash').toBe(0);
 
-    await expectKnownBug(/Received string:\s+"competitors"/, () => {
-      expect(landed.text).toContain(EOL_TAIL);
-    });
+    expect(landed.text).toContain(EOL_TAIL);
   });
 
-  test('the plain mode toggle keeps the anchored block on a divergent doc', {
-    tag: '@known-bug',
-    annotation: [
-      { type: 'issue', description: 'https://github.com/inkeep/agents-private/issues/5143' },
-      { type: 'owner', description: 'get-main-green' },
-      { type: 'until', description: '2026-12-15' },
-    ],
-  }, async ({ page, api }) => {
-    const name = docName('toggle');
+  test('the plain mode toggle keeps the anchored block on a divergent doc', async ({
+    page,
+    api,
+  }) => {
+    const name = documentPath('toggle');
     await openSplitDoc(page, api, name, PADDING);
 
     const anchor = 'BLOCK-060';
@@ -192,7 +181,7 @@ test.describe('landings on a document with adjacent lists', () => {
         | undefined;
       if (!view) throw new Error('no CodeMirror view');
       const box = scroller.getBoundingClientRect();
-      const pos = view.posAtCoords({ x: box.left + 40, y: box.top + 56 + 4 }, false);
+      const pos = view.posAtCoords({ x: box.left + 40, y: box.top + 4 }, false);
       const line = view.state.doc.lineAt(pos);
       return `L${line.number}: ${line.text}`;
     });
@@ -200,11 +189,6 @@ test.describe('landings on a document with adjacent lists', () => {
       `toggle: grade=${mark.grade} anchored=${anchor} topmost=${JSON.stringify(topLine)}`,
     );
 
-    await expectKnownBug(
-      /Expected substring: "BLOCK-060"\s+Received string:\s+"L144: BLOCK-061 padding paragraph"/,
-      () => {
-        expect(topLine).toContain(anchor);
-      },
-    );
+    expect(topLine).toContain(anchor);
   });
 });

@@ -1,8 +1,16 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { SPAWN_ERROR_LOG_MAX_BYTES } from '@inkeep/open-knowledge-core';
-import { afterEach, expect, test } from 'vitest';
+import { SPAWN_ERROR_LOG_MAX_BYTES } from '@inkeep/openknowledge-core';
+import { afterEach, describe, expect, test } from 'vitest';
 import {
   type AcpLaunchFailureEntry,
   acpLaunchFailureLogPath,
@@ -28,7 +36,7 @@ function entry(overrides: Partial<AcpLaunchFailureEntry> = {}): AcpLaunchFailure
     reason: 'connect',
     detail: 'initialize failed: ACP connection closed',
     machineDetail:
-      'npm error code ENOENT\nnpm error path /Users/andrew/.npm/_npx/4142609e2aa780f6/package.json',
+      'npm error code ENOENT\nnpm error path /Users/tester/.npm/_npx/0123456789abcdef/package.json',
     ...overrides,
   };
 }
@@ -49,9 +57,9 @@ test('appends one redacted entry per failure', async () => {
   );
   const text = readFileSync(acpLaunchFailureLogPath(localDir), 'utf8');
   expect(text).toContain(
-    '=== acp launch failure 2026-09-23T12:00:00.000Z thread=thread-1 agent=codex-acp source=registry reason=connect ===\ninitialize failed: ACP connection closed\n--- stderr tail ---\nnpm error code ENOENT\nnpm error path ~/.npm/_npx/4142609e2aa780f6/package.json\n\n',
+    '=== acp launch failure 2026-09-23T12:00:00.000Z thread=thread-1 agent=codex-acp source=registry reason=connect ===\ninitialize failed: ACP connection closed\n--- stderr tail ---\nnpm error code ENOENT\nnpm error path ~/.npm/_npx/0123456789abcdef/package.json\n\n',
   );
-  expect(text).not.toContain('/Users/andrew');
+  expect(text).not.toContain('/Users/tester');
   expect(text).toContain(
     '=== acp launch failure 2026-09-23T12:00:00.000Z thread=thread-2 agent=house-agent source=custom reason=session-setup ===\nsession setup failed: boom\n--- stderr tail ---\n',
   );
@@ -111,4 +119,22 @@ test('concurrent writes at the bound keep every entry', async () => {
   expect(text).not.toContain('xxxx');
   expect(text).toContain('thread=thread-1');
   expect(text).toContain('thread=thread-2');
+});
+
+describe.skipIf(process.platform === 'win32')('a link at the log path', () => {
+  test.each([
+    ['below the size bound', 'outside\n'],
+    ['at the size bound', 'x'.repeat(SPAWN_ERROR_LOG_MAX_BYTES)],
+  ])('leaves the linked file unchanged when it is %s', async (_size, body) => {
+    const localDir = tmp();
+    const outside = join(tmp(), 'notes.txt');
+    writeFileSync(outside, body);
+    symlinkSync(outside, acpLaunchFailureLogPath(localDir));
+
+    const [outcome] = await Promise.allSettled([recordAcpLaunchFailure(localDir, entry())]);
+
+    expect(readFileSync(outside, 'utf8')).toBe(body);
+    expect(outcome.status).toBe('rejected');
+    expect(lstatSync(acpLaunchFailureLogPath(localDir)).isSymbolicLink()).toBe(true);
+  });
 });

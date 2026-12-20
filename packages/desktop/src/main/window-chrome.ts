@@ -3,7 +3,7 @@ import {
   CHROME_BG_DARK,
   CHROME_BG_LIGHT,
   REDUCED_CHROME_HEADER_HEIGHT_PX,
-} from '@inkeep/open-knowledge-core';
+} from '@inkeep/openknowledge-core';
 import type { BrowserWindowConstructorOptions } from 'electron';
 import type { OkChromeColors } from '../shared/bridge-contract.ts';
 
@@ -83,6 +83,7 @@ export function windowChromeOptsForKind(
 }
 
 interface ThemeableWindow {
+  readonly webContents: { getZoomFactor(): number };
   isDestroyed(): boolean;
   setBackgroundColor(color: string): void;
   setTitleBarOverlay?(options: TitleBarOverlayOptions): void;
@@ -113,8 +114,9 @@ export function applyThemeToWindow(
     (platform === 'win32' || platform === 'linux') &&
     typeof win.setTitleBarOverlay === 'function'
   ) {
-    const height = titleBarOverlayHeightForKind(windowChromeKindOf(win));
+    const headerHeight = titleBarOverlayHeightForKind(windowChromeKindOf(win));
     try {
+      const height = Math.round(headerHeight * win.webContents.getZoomFactor());
       win.setTitleBarOverlay(computeTitleBarOverlay(isDark, live, height));
     } catch {}
   }

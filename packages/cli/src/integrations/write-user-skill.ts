@@ -1,46 +1,120 @@
 import { existsSync, rmSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import {
-  AGENTS_SKILLS_ROOT,
-  ALL_EDITOR_IDS,
-  EDITOR_USER_SKILL_ROOT,
-} from '@inkeep/open-knowledge-core';
-import {
-  BUNDLE_SKILL_NAME,
-  detectUserSkillHosts,
-  resolveBundledSkillDir,
-} from '@inkeep/open-knowledge-server';
+import { currentDesktopProduct, type DesktopProduct } from '@inkeep/openknowledge-core';
+import { resolveBundledSkillDir } from '@inkeep/openknowledge-server/cli-support';
 import type { EditorId } from '../commands/editors.ts';
-import { replaceBundleDir } from './replace-bundle-dir.ts';
 import {
-  assertAncestorsContainedIn,
-  type ProjectSkillRemoveResult,
-  type ProjectSkillResult,
-} from './write-project-skill.ts';
+  assertSkillTargetContained,
+  cloudSkillDir,
+  cloudSkillFolderState,
+  cloudUserSkillBase,
+  findCloudSkillCopy,
+  isCloudUserSkillHostPresent,
+} from './cloud-skill-roots.ts';
+import {
+  cachedDiscoveryCatalog,
+  classifyDiscoverySkillCopy,
+  discoverySkillTextFor,
+  matchesDiscoverySkillEdition,
+  refreshDiscoverySkill,
+  skillRefreshLog,
+} from './discovery-skill-index.ts';
+import { replaceBundleDir } from './replace-bundle-dir.ts';
+import { sweepRetiredBuiltinSkillCopies } from './retired-skill-copies.ts';
 
-function userSkillPath(editor: EditorId, home: string): string | null {
-  const root = EDITOR_USER_SKILL_ROOT[editor];
-  return root === null
-    ? null
-    : join(home, ...root.split('/'), BUNDLE_SKILL_NAME.discovery, 'SKILL.md');
+function userSkillPath(editor: EditorId, home: string, product: DesktopProduct): string | null {
+  const dir = cloudSkillDir('user', editor, home, product.discoverySkillDirName);
+  return dir === null ? null : join(dir, 'SKILL.md');
 }
 
-export type UserSkillWriteResult = Omit<ProjectSkillResult, 'action'> & {
-  readonly action: Exclude<ProjectSkillResult['action'], 'skipped-prerequisite'>;
-};
+interface UserSkillResultBase {
+  readonly editorId: EditorId;
+  readonly label: string;
+  readonly path: string;
+  readonly error?: string;
+}
+
+export interface UserSkillWriteResult extends UserSkillResultBase {
+  readonly action:
+    | 'written'
+    | 'overwritten'
+    | 'skipped-unsupported'
+    | 'skipped-present'
+    | 'skipped-foreign'
+    | 'failed';
+}
+
+export interface UserSkillRemoveResult extends UserSkillResultBase {
+  readonly action:
+    | 'removed'
+    | 'not-present'
+    | 'skipped-unsupported'
+    | 'skipped-foreign'
+    | 'kept-changed'
+    | 'failed';
+}
+
+interface OwnershipBlocked extends UserSkillResultBase {
+  readonly action: 'failed' | 'skipped-foreign';
+}
+
+function ownershipBlock(editor: EditorId, skillPath: string): OwnershipBlocked | null {
+  const ownership = cloudSkillFolderState(dirname(skillPath));
+  if (ownership === 'unreadable')
+    return {
+      editorId: editor,
+      label: editor,
+      action: 'failed',
+      path: skillPath,
+      error: `Could not read the existing skill at ${skillPath}.`,
+    };
+  if (ownership === 'foreign')
+    return { editorId: editor, label: editor, action: 'skipped-foreign', path: skillPath };
+  return null;
+}
 
 export function writeUserSkill(editor: EditorId, home: string): UserSkillWriteResult {
-  const skillPath = userSkillPath(editor, home);
+  const product = currentDesktopProduct();
+  const skillPath = userSkillPath(editor, home, product);
   if (skillPath === null) {
     return { editorId: editor, label: editor, action: 'skipped-unsupported', path: '' };
   }
-  if (!detectUserSkillHosts(home).some((host) => host.editorId === editor)) {
+  if (!isCloudUserSkillHostPresent(editor, home)) {
     return { editorId: editor, label: editor, action: 'skipped-unsupported', path: skillPath };
   }
+  const copy = findCloudSkillCopy('user', editor, home, product.discoverySkillDirName);
   try {
+    if (copy === null || copy.own) {
+      const blocked = ownershipBlock(editor, skillPath);
+      if (blocked !== null) return blocked;
+      assertSkillTargetContained(dirname(skillPath), cloudUserSkillBase(editor, home));
+    }
+    if (copy !== null) {
+      const existing = classifyDiscoverySkillCopy(copy.dir, product);
+      if (!matchesDiscoverySkillEdition(existing, product, copy.own ? 'write' : 'read'))
+        throw new Error(
+          'The existing discovery skill was modified or belongs to another installation. Move it aside before installing this copy.',
+        );
+      if (!copy.own) {
+        if (product.discoverySkillDirName !== 'openknowledge-oss')
+          sweepRetiredBuiltinSkillCopies({ home, editors: [editor] });
+        return {
+          editorId: editor,
+          label: editor,
+          action: 'skipped-present',
+          path: join(copy.dir, 'SKILL.md'),
+        };
+      }
+    }
     const sourceDir = resolveBundledSkillDir('discovery', { checkDesktop: true });
-    assertAncestorsContainedIn(dirname(skillPath), home);
-    const action = replaceBundleDir(sourceDir, skillPath);
+    const action = replaceBundleDir(sourceDir, skillPath, (text) =>
+      discoverySkillTextFor(text, product),
+    );
+    if (product.discoverySkillDirName === 'openknowledge-oss')
+      return { editorId: editor, label: editor, action, path: skillPath };
+    const cached = cachedDiscoveryCatalog(home, product);
+    if (cached.kind === 'complete') refreshDiscoverySkill(home, skillRefreshLog(home), cached);
+    sweepRetiredBuiltinSkillCopies({ home, editors: [editor] });
     return { editorId: editor, label: editor, action, path: skillPath };
   } catch (err) {
     return {
@@ -53,27 +127,30 @@ export function writeUserSkill(editor: EditorId, home: string): UserSkillWriteRe
   }
 }
 
-export function userSkillPresentAnywhere(home: string): boolean {
-  if (existsSync(join(home, ...AGENTS_SKILLS_ROOT.split('/'), BUNDLE_SKILL_NAME.discovery))) {
-    return true;
-  }
-  return ALL_EDITOR_IDS.some((editor) => {
-    const path = userSkillPath(editor, home);
-    return path !== null && existsSync(dirname(path));
-  });
-}
-
-export function removeUserSkill(editor: EditorId, home: string): ProjectSkillRemoveResult {
-  const skillPath = userSkillPath(editor, home);
+export function removeUserSkill(editor: EditorId, home: string): UserSkillRemoveResult {
+  const product = currentDesktopProduct();
+  const skillPath = userSkillPath(editor, home, product);
   if (skillPath === null) {
     return { editorId: editor, label: editor, action: 'skipped-unsupported', path: '' };
   }
-  const targetDir = dirname(skillPath);
+  return removeUserSkillAt(editor, dirname(skillPath), cloudUserSkillBase(editor, home));
+}
+
+export function removeUserSkillAt(
+  editor: EditorId,
+  targetDir: string,
+  base: string,
+): UserSkillRemoveResult {
+  const skillPath = join(targetDir, 'SKILL.md');
   try {
     if (!existsSync(skillPath)) {
       return { editorId: editor, label: editor, action: 'not-present', path: skillPath };
     }
-    assertAncestorsContainedIn(targetDir, home);
+    const blocked = ownershipBlock(editor, skillPath);
+    if (blocked !== null) return blocked;
+    assertSkillTargetContained(targetDir, base);
+    if (classifyDiscoverySkillCopy(targetDir, currentDesktopProduct()).kind !== 'ours')
+      return { editorId: editor, label: editor, action: 'kept-changed', path: skillPath };
     rmSync(targetDir, { recursive: true, force: true });
     return { editorId: editor, label: editor, action: 'removed', path: skillPath };
   } catch (err) {

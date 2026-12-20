@@ -2,9 +2,9 @@ import type { Document } from '@hocuspocus/server';
 import {
   documentBodyLineEnding,
   type MarkdownManager,
+  parsedBodyOf,
   sharedExtensions,
-  stripFrontmatter,
-} from '@inkeep/open-knowledge-core';
+} from '@inkeep/openknowledge-core';
 import { getSchema, type JSONContent } from '@tiptap/core';
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap';
 import * as Y from 'yjs';
@@ -26,9 +26,9 @@ const EMPTY_UPDATE_META = () => ({ mapping: new Map(), isOMark: new Map() });
 
 const USER_KEYSTROKE_ORIGIN = { context: { origin: 'corpus-user-keystroke' } };
 
-function createMockHocuspocus(ydoc: Y.Doc, docName: string) {
+function createMockHocuspocus(ydoc: Y.Doc, documentPath: string) {
   const doc = {
-    name: docName,
+    name: documentPath,
     awareness: { setLocalState() {}, setLocalStateField() {} },
     getText: (name: string) => ydoc.getText(name),
     getMap: (name: string) => ydoc.getMap(name),
@@ -67,7 +67,7 @@ export interface DiscriminatorRig {
 }
 
 export async function createDiscriminatorRig(baseMd: string): Promise<DiscriminatorRig> {
-  const docName = `corpus-${Math.round(performance.now())}-${baseMd.length}`;
+  const documentPath = `corpus-${Math.round(performance.now())}-${baseMd.length}`;
   const ydoc = new Y.Doc();
   const frag = ydoc.getXmlFragment('default');
   const ytext = ydoc.getText('source');
@@ -83,8 +83,8 @@ export async function createDiscriminatorRig(baseMd: string): Promise<Discrimina
     );
   }, 'seed');
 
-  const manager = new AgentSessionManager(createMockHocuspocus(ydoc, docName) as never);
-  const session = await manager.getSession(docName, 'agent-corpus');
+  const manager = new AgentSessionManager(createMockHocuspocus(ydoc, documentPath) as never);
+  const session = await manager.getSession(documentPath, 'agent-corpus');
   const doc = session.dc.document;
 
   const serializeFragment = (): string =>
@@ -92,7 +92,7 @@ export async function createDiscriminatorRig(baseMd: string): Promise<Discrimina
 
   const bodyState = (): { body: string; fmPrefixLen: number } => {
     const full = ytext.toString();
-    const { body } = stripFrontmatter(full);
+    const body = parsedBodyOf(full);
     return { body, fmPrefixLen: full.length - body.length };
   };
   const fragmentJson = () => yXmlFragmentToProseMirrorRootNode(frag, schema).toJSON();
@@ -103,7 +103,15 @@ export async function createDiscriminatorRig(baseMd: string): Promise<Discrimina
     serializeFragment,
     agentWrite: (markdown, position) => {
       doc.transact(() => {
-        applyAgentMarkdownWrite(doc, markdown, position);
+        applyAgentMarkdownWrite(
+          doc,
+          markdown,
+          position,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+        );
       }, session.origin);
     },
     stageKeystroke: (mutate) => {

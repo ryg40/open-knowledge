@@ -1,0 +1,121 @@
+import * as z from 'zod';
+import { DocumentSchema } from '../schemas/api/document-read.ts';
+import { BrainPathIdSchema } from './contract-shared.ts';
+import { procedure } from './define.ts';
+import {
+  DocumentGrantEtagSchema,
+  GuestUserSchema,
+  guestKindDescription,
+  memberKindDescription,
+  PublicDocumentDirectRoleSchema,
+} from './document-access.ts';
+import { causes } from './errors/causes/index.ts';
+import { IncludeTotalCountSchema, ListTotalCountSchema } from './list-count.ts';
+import { brainRelationAction } from './permission.ts';
+import { responseUnion } from './response-union.ts';
+import {
+  CursorSchema,
+  LimitSchema,
+  NextCursorSchema,
+  PAGE_PAGINATION,
+  UserSchema,
+} from './schemas.ts';
+import { timestampSchema } from './timestamps.ts';
+
+const documentShareFields = {
+  document: DocumentSchema,
+  role: PublicDocumentDirectRoleSchema,
+  etag: DocumentGrantEtagSchema,
+  sharedBy: UserSchema.nullable().meta({
+    description:
+      'Who shared the document, or `null` if the original record lacks this information.',
+  }),
+  sharedAt: timestampSchema(
+    'When this person received direct access. Older shares may use an estimate.',
+  ),
+  createdAt: timestampSchema(
+    'Same as `sharedAt`. Sharing the document again leaves this timestamp unchanged while the original share is active.',
+  ),
+};
+
+const BrainDocumentShareSchema = responseUnion(
+  z.discriminatedUnion('kind', [
+    z
+      .object({
+        kind: z.literal('member').meta({ description: memberKindDescription }),
+        user: UserSchema,
+        ...documentShareFields,
+      })
+      .meta({
+        id: 'MemberDocumentShare',
+        description: 'A document shared directly with a workspace member.',
+      }),
+    z
+      .object({
+        kind: z.literal('guest').meta({ description: guestKindDescription }),
+        user: GuestUserSchema,
+        ...documentShareFields,
+      })
+      .meta({
+        id: 'GuestDocumentShare',
+        description:
+          'A document shared directly with a Guest. Guests open only documents shared with them.',
+      }),
+  ]),
+  {
+    id: 'BrainDocumentShare',
+    description:
+      'A document shared directly with one person. Check `kind` for a member or a Guest.',
+  },
+);
+
+const BrainDocumentSharePageSchema = z
+  .object({
+    items: z.array(BrainDocumentShareSchema).meta({
+      description:
+        'Direct shares, newest first. Excludes deleted documents and former workspace members. Skipping deleted documents can leave a page short or empty. Follow `nextCursor` until it is `null`.',
+    }),
+    nextCursor: NextCursorSchema,
+    totalCount: ListTotalCountSchema,
+  })
+  .meta({
+    id: 'BrainDocumentSharePage',
+    description: 'One page of a brain’s direct document shares.',
+  });
+
+export const listBrainDocumentShares = procedure(
+  {
+    method: 'GET',
+    path: '/v1/brains/{brainId}/document-shares',
+    operationId: 'brains_documentShares_list',
+    summary: 'List direct document shares',
+    description:
+      'Lists direct document shares in the brain (one entry per document and recipient), excluding inherited access. Pass an entry’s `etag` as `ifMatch` to `brains_documents_access_remove` to revoke it. On `CONCURRENT_OPERATION`, restart from the first page.',
+  },
+  {
+    credentials: 'api-client',
+    defaultOrder: {
+      kind: 'natural',
+      name: 'recent_shares',
+      reason:
+        'newest share first, then descending document ID and recipient ID (`user.id` for members and Guests)',
+    },
+    permission: {
+      requires: brainRelationAction('can_share'),
+      text: 'Requires `can_share` on the brain (Owners and Editors). Workspace Admins also need this permission. Retry later if the server cannot check permissions or locate a document (`503`).',
+    },
+    stability: 'stable',
+    effect: 'read',
+    pagination: PAGE_PAGINATION,
+  },
+)
+  .errors({ NOT_FOUND: {}, ...causes('CONCURRENT_OPERATION') })
+  .input(
+    z.strictObject({
+      brainId: BrainPathIdSchema,
+      cursor: CursorSchema,
+      limit: LimitSchema,
+      includeTotalCount: IncludeTotalCountSchema,
+    }),
+  )
+  .output(BrainDocumentSharePageSchema);

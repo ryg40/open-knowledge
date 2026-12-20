@@ -1,26 +1,45 @@
-import { isPresenceSentinelDocName } from '@inkeep/open-knowledge-core/types/awareness';
-import { AGENT_PRESENCE_STALE_MS, hasAgentPresenceShape } from '@/lib/agent-presence';
-import { sanitizeDocName } from './follow-file';
+import {
+  isPresenceSentinelRoom,
+  isPublishedAsAgent,
+  threadAgentSessionId,
+} from '@inkeep/openknowledge-core/types/awareness';
+import {
+  AGENT_PRESENCE_STALE_MS,
+  hasAgentPresenceShape,
+  hasReadableFollowFields,
+  presenceEntryWriter,
+} from '@/lib/agent-presence';
+import { getFollowPrincipalId } from '@/lib/follow-principal';
+import { sanitizePath } from './follow-file';
 
 export interface PresenceWrite {
   doc: string;
   ts: number;
 }
 
-export function latestAgentWrite(awareness: unknown, now: number): PresenceWrite | null {
+export function latestThreadWrite(
+  awareness: unknown,
+  threadId: string,
+  now: number,
+): PresenceWrite | null {
   if (!hasAgentPresenceShape(awareness)) return null;
+  const chat = threadAgentSessionId(threadId);
+  const ownPrincipalId = getFollowPrincipalId();
   let latest: PresenceWrite | null = null;
   for (const state of awareness.getStates().values()) {
     const presence = state.agentPresence;
     if (!presence) continue;
-    for (const entry of Object.values(presence)) {
+    for (const [key, entry] of Object.entries(presence)) {
+      const writer = presenceEntryWriter(key, entry);
+      if (writer === null || !isPublishedAsAgent(writer, chat, ownPrincipalId)) continue;
+      if (!hasReadableFollowFields(entry)) continue;
       if (!entry.currentDoc) continue;
-      if (isPresenceSentinelDocName(entry.currentDoc)) continue;
+      if (isPresenceSentinelRoom(entry.currentDoc)) continue;
       const docTs = entry.docTs;
       if (docTs === undefined) continue;
       if (now - docTs >= AGENT_PRESENCE_STALE_MS) continue;
       if (latest !== null && docTs <= latest.ts) continue;
-      const doc = sanitizeDocName(entry.currentDoc);
+      const doc = sanitizePath(entry.currentDoc);
       if (doc === null) continue;
       latest = { doc, ts: docTs };
     }

@@ -1,21 +1,21 @@
 import { describe, expect, test } from 'vitest';
+import type { Brain } from './brain-paths';
 import {
   buildSendToAiInputForActiveTarget,
   resolveActiveTargetAbsPath,
   resolveActiveTargetRelativePath,
 } from './file-menu-target-resolvers';
-import type { Workspace } from './workspace-paths';
 
-const WORKSPACE: Workspace = {
+const WORKSPACE: Brain = {
   contentDir: '/Users/test/project',
   pathSeparator: '/',
 };
 
 describe('resolveActiveTargetAbsPath', () => {
-  test('doc scope joins contentDir + markdown relative path', () => {
+  test('doc scope joins contentDir + the document path', () => {
     expect(
       resolveActiveTargetAbsPath(
-        { kind: 'doc', target: 'specs/foo', docName: 'specs/foo' },
+        { kind: 'doc', target: 'specs/foo.md', documentPath: 'specs/foo.md' },
         WORKSPACE,
       ),
     ).toBe('/Users/test/project/specs/foo.md');
@@ -28,7 +28,7 @@ describe('resolveActiveTargetAbsPath', () => {
           kind: 'folder-index',
           target: 'specs',
           folderPath: 'specs',
-          docName: 'specs/index',
+          documentPath: 'specs/index.md',
           noteKind: 'canonical-index',
         },
         WORKSPACE,
@@ -36,10 +36,10 @@ describe('resolveActiveTargetAbsPath', () => {
     ).toBe('/Users/test/project/specs/index.md');
   });
 
-  test('extension-qualified doc scope uses active target docName', () => {
+  test('extension-qualified doc scope uses active target documentPath', () => {
     expect(
       resolveActiveTargetAbsPath(
-        { kind: 'doc', target: 'specs/foo.mdx', docName: 'specs/foo.mdx' },
+        { kind: 'doc', target: 'specs/foo.mdx', documentPath: 'specs/foo.mdx' },
         WORKSPACE,
       ),
     ).toBe('/Users/test/project/specs/foo.mdx');
@@ -54,7 +54,7 @@ describe('resolveActiveTargetAbsPath', () => {
     ).toBe('/Users/test/project/reports');
   });
 
-  test('null scope (project) returns contentDir verbatim', () => {
+  test('null scope (brain) returns contentDir verbatim', () => {
     expect(resolveActiveTargetAbsPath(null, WORKSPACE)).toBe('/Users/test/project');
   });
 
@@ -75,9 +75,13 @@ describe('resolveActiveTargetAbsPath', () => {
 });
 
 describe('resolveActiveTargetRelativePath', () => {
-  test('doc scope returns markdown relative path', () => {
+  test('doc scope returns the document path', () => {
     expect(
-      resolveActiveTargetRelativePath({ kind: 'doc', target: 'specs/foo', docName: 'specs/foo' }),
+      resolveActiveTargetRelativePath({
+        kind: 'doc',
+        target: 'specs/foo.md',
+        documentPath: 'specs/foo.md',
+      }),
     ).toBe('specs/foo.md');
   });
 
@@ -87,7 +91,7 @@ describe('resolveActiveTargetRelativePath', () => {
         kind: 'folder-index',
         target: 'specs',
         folderPath: 'specs',
-        docName: 'specs/index',
+        documentPath: 'specs/index.md',
         noteKind: 'canonical-index',
       }),
     ).toBe('specs/index.md');
@@ -98,7 +102,7 @@ describe('resolveActiveTargetRelativePath', () => {
       resolveActiveTargetRelativePath({
         kind: 'doc',
         target: 'specs/foo.mdx',
-        docName: 'specs/foo.mdx',
+        documentPath: 'specs/foo.mdx',
       }),
     ).toBe('specs/foo.mdx');
   });
@@ -127,7 +131,7 @@ describe('resolveActiveTargetRelativePath', () => {
 });
 
 describe('buildSendToAiInputForActiveTarget', () => {
-  test('null scope (project) returns project-scoped handoff input', () => {
+  test('null scope (brain) returns brain-scoped handoff input', () => {
     const input = buildSendToAiInputForActiveTarget(null, WORKSPACE);
     expect(input).not.toBeNull();
     expect(input?.docContext).toBeNull();
@@ -135,7 +139,7 @@ describe('buildSendToAiInputForActiveTarget', () => {
     expect(input?.docPath).toBe('');
   });
 
-  test('folder scope returns folder-scoped handoff input with contentDir projectDir + relative path', () => {
+  test('folder scope returns folder-scoped handoff input with contentDir brainDir + relative path', () => {
     const input = buildSendToAiInputForActiveTarget(
       { kind: 'folder', target: 'reports', folderPath: 'reports' },
       WORKSPACE,
@@ -148,7 +152,7 @@ describe('buildSendToAiInputForActiveTarget', () => {
 
   test('doc + folder-index scopes return file-scoped handoff input', () => {
     const docInput = buildSendToAiInputForActiveTarget(
-      { kind: 'doc', target: 'specs/foo', docName: 'specs/foo' },
+      { kind: 'doc', target: 'specs/foo.md', documentPath: 'specs/foo.md' },
       WORKSPACE,
     );
     expect(docInput?.docContext?.relativePath).toBe('specs/foo.md');
@@ -159,7 +163,7 @@ describe('buildSendToAiInputForActiveTarget', () => {
         kind: 'folder-index',
         target: 'specs',
         folderPath: 'specs',
-        docName: 'specs/index',
+        documentPath: 'specs/index.md',
         noteKind: 'canonical-index',
       },
       WORKSPACE,
@@ -169,7 +173,7 @@ describe('buildSendToAiInputForActiveTarget', () => {
 
   test('extension-qualified doc scope keeps the selected file extension', () => {
     const docInput = buildSendToAiInputForActiveTarget(
-      { kind: 'doc', target: 'specs/foo.mdx', docName: 'specs/foo.mdx' },
+      { kind: 'doc', target: 'specs/foo.mdx', documentPath: 'specs/foo.mdx' },
       WORKSPACE,
     );
     expect(docInput?.docContext?.relativePath).toBe('specs/foo.mdx');
@@ -190,7 +194,10 @@ describe('buildSendToAiInputForActiveTarget', () => {
 
   test('returns null when workspace is unresolved on doc / folder scopes', () => {
     expect(
-      buildSendToAiInputForActiveTarget({ kind: 'doc', target: 'foo', docName: 'foo' }, null),
+      buildSendToAiInputForActiveTarget(
+        { kind: 'doc', target: 'foo.md', documentPath: 'foo.md' },
+        null,
+      ),
     ).toBeNull();
     expect(
       buildSendToAiInputForActiveTarget({ kind: 'folder', target: 'foo', folderPath: 'foo' }, null),

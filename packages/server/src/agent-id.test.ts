@@ -3,9 +3,8 @@ import {
   AGENT_ID_MAX_LEN,
   AGENT_ID_RE,
   AGENT_NAME_MAX_LEN,
-  ANONYMOUS_WRITER_ID,
+  agentWriteSession,
   parseAgentBodyFields,
-  resolveAgentType,
   sessionWriterId,
   toBroadcasterKey,
   UNIDENTIFIED_WRITER_ID,
@@ -54,12 +53,19 @@ describe('toBroadcasterKey', () => {
   });
 });
 
-describe('sessionWriterId', () => {
+describe('agentWriteSession', () => {
   test.each([
-    { label: 'the anonymous principal', agentId: ANONYMOUS_WRITER_ID },
-    { label: 'the stand-in for a caller that supplied none', agentId: UNIDENTIFIED_WRITER_ID },
-  ])('$label is not a writer identity, so it cannot be recorded as a peer', ({ agentId }) => {
-    expect(sessionWriterId({ agentId })).toBeUndefined();
+    { agentId: 'restore-bot', session: 'agent-restore-bot' },
+    { agentId: 'stored-text-file-migration', session: 'agent-stored-text-file-migration' },
+    { agentId: 'claude-1', session: 'claude-1' },
+  ])('a client agent named $agentId writes in session $session', ({ agentId, session }) => {
+    expect(agentWriteSession(agentId)).toBe(session);
+  });
+});
+
+describe('sessionWriterId', () => {
+  test('the default session ID cannot be recorded as a peer', () => {
+    expect(sessionWriterId({ agentId: UNIDENTIFIED_WRITER_ID })).toBeUndefined();
   });
 
   test('an agent writer brands', () => {
@@ -78,20 +84,6 @@ describe('sessionWriterId', () => {
       deliberate,
     );
     expect(sessionWriterId({ agentId: deliberate })).toBe(deliberate);
-  });
-});
-
-describe('resolveAgentType', () => {
-  test('classifies known clients; unknown → bot', () => {
-    expect(resolveAgentType('claude-code')).toBe('claude');
-    expect(resolveAgentType('local-agent-mode-open-knowledge')).toBe('claude');
-    expect(resolveAgentType('local-agent-mode')).toBe('bot');
-    expect(resolveAgentType('Cursor IDE')).toBe('cursor');
-    expect(resolveAgentType('codex-cli')).toBe('codex');
-    expect(resolveAgentType('cline')).toBe('cline');
-    expect(resolveAgentType('Windsurf')).toBe('windsurf');
-    expect(resolveAgentType('mystery')).toBe('bot');
-    expect(resolveAgentType(undefined)).toBe('bot');
   });
 });
 
@@ -133,8 +125,8 @@ describe('parseAgentBodyFields', () => {
     expect(fields.suppliedWriterId).toBeUndefined();
   });
 
-  test('agentName sanitized; missing defaults to "Claude"', () => {
-    expect(parseAgentBodyFields({}).displayName).toBe('Claude');
+  test('agentName sanitized; missing defaults to "Agent"', () => {
+    expect(parseAgentBodyFields({}).displayName).toBe('Agent');
     expect(parseAgentBodyFields({ agentName: '  Bob  ' }).displayName).toBe('Bob');
     expect(parseAgentBodyFields({ agentName: 'Eve<script>' }).displayName).toBe('Evescript');
     expect(parseAgentBodyFields({ agentName: 'a\nb' }).displayName).toBe('ab');

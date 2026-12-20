@@ -1,5 +1,9 @@
 import { setTimeout as wait } from 'node:timers/promises';
-import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { MarkdownManager, sharedExtensions } from '@inkeep/openknowledge-core';
+import { readObservedBridgeState } from '@inkeep/openknowledge-server';
+import type { JSONContent } from '@tiptap/core';
+import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap';
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 import * as Y from 'yjs';
 import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
 import {
@@ -9,13 +13,36 @@ import {
   createTestClients,
   createTestServer,
   getServerState,
+  mdManager,
+  pollUntil,
+  schema,
   type TestServer,
 } from './test-harness';
 
+const COMPONENT_DOC =
+  '## Guide\n\nIntro paragraph.\n\n<Steps>\n\n<Step>\n\nStep one bod\n\n</Step>\n\n</Steps>\n';
+const STALE_LINE = 'Step one bod';
+const OWED_LINE = 'Step one body.';
+const freshMdManager = new MarkdownManager({
+  extensions: sharedExtensions,
+  deriveStructuralFreshness: true,
+});
+
+function retypeFirstText(node: JSONContent, from: string, to: string): boolean {
+  if (typeof node.text === 'string' && node.text === from) {
+    node.text = to;
+    return true;
+  }
+  return (node.content ?? []).some((child) => retypeFirstText(child, from, to));
+}
+
 let server: TestServer;
+const deferredDocs: string[] = [];
 
 beforeAll(async () => {
-  server = await createTestServer();
+  server = await createTestServer({
+    bridgeGuards: { onDeriveTimingDefer: (documentName) => deferredDocs.push(documentName) },
+  });
 }, HARNESS_BOOT_TIMEOUT_MS);
 
 afterAll(async () => {
@@ -28,7 +55,7 @@ describe('awaitConvergedServerText', () => {
     try {
       client.pauseSync();
       await agentWriteMd(server.port, 'held body\n', {
-        docName: client.docName,
+        documentPath: client.documentPath,
         position: 'replace',
       });
 
@@ -44,7 +71,7 @@ describe('awaitConvergedServerText', () => {
       expect(failure?.message).toContain('server Y.Text');
       expect(failure?.message).not.toContain('server has no document by that name');
 
-      expect(getServerState(server, client.docName)?.ytext.toString()).toContain('held body');
+      expect(getServerState(server, client.documentPath)?.ytext.toString()).toContain('held body');
       expect(client.ytext.toString()).not.toContain('held body');
     } finally {
       client.resumeSync();
@@ -56,14 +83,21 @@ describe('awaitConvergedServerText', () => {
     const client = await createTestClient(server.port, undefined, { syncControl: true });
     try {
       client.setDropOutbound(true);
-      client.fragment.push([new Y.XmlElement('thematicBreak')]);
+      const initialChildren = client.fragment.toArray();
+      const unsentThematicBreak = new Y.XmlElement('thematicBreak');
+      client.fragment.push([unsentThematicBreak]);
 
       await expect(
         awaitConvergedServerText(server, client, { timeoutMs: 400, pollIntervalMs: 10 }),
       ).rejects.toThrow(/did not converge/);
 
-      expect(getServerState(server, client.docName)?.ytext.toString()).toBe('');
-      expect(client.fragment.length).toBe(1);
+      expect(getServerState(server, client.documentPath)?.ytext.toString()).toBe('');
+      const clientChildren = client.fragment.toArray();
+      expect(clientChildren).toHaveLength(initialChildren.length + 1);
+      for (const [index, child] of initialChildren.entries()) {
+        expect(clientChildren[index]).toBe(child);
+      }
+      expect(clientChildren.at(-1)).toBe(unsentThematicBreak);
     } finally {
       client.setDropOutbound(false);
       await client.cleanup();
@@ -74,7 +108,7 @@ describe('awaitConvergedServerText', () => {
     const client = await createTestClient(server.port, undefined, { syncControl: true });
     try {
       await agentWriteMd(server.port, 'alpha\n\nbravo\n', {
-        docName: client.docName,
+        documentPath: client.documentPath,
         position: 'replace',
       });
       const seeded = await awaitConvergedServerText(server, client);
@@ -90,7 +124,7 @@ describe('awaitConvergedServerText', () => {
         awaitConvergedServerText(server, client, { timeoutMs: 400, pollIntervalMs: 10 }),
       ).rejects.toThrow(/did not converge/);
 
-      expect(getServerState(server, client.docName)?.ytext.toString()).toContain('alpha');
+      expect(getServerState(server, client.documentPath)?.ytext.toString()).toContain('alpha');
     } finally {
       client.setDropOutbound(false);
       await client.cleanup();
@@ -104,7 +138,7 @@ describe('awaitConvergedServerText', () => {
     });
     try {
       await agentWriteMd(server.port, 'alpha\n\nbravo\n', {
-        docName: reader.docName,
+        documentPath: reader.documentPath,
         position: 'replace',
       });
       expect(await awaitConvergedServerText(server, reader)).toContain('alpha');
@@ -151,7 +185,7 @@ describe('awaitConvergedServerText', () => {
 
       expect(failure).not.toBeNull();
       expect(failure?.message).toMatch(/did not converge/);
-      expect(failure?.message).toContain(client.docName);
+      expect(failure?.message).toContain(client.documentPath);
       expect(failure?.message).toMatch(/client Y\.Text \([1-9]\d* chars\)/);
       expect(failure?.message).not.toContain('server has no document by that name');
       expect(elapsedMs).toBeLessThan(1_000);
@@ -166,7 +200,7 @@ describe('awaitConvergedServerText', () => {
     const client = await createTestClient(server.port, undefined, { syncControl: true });
     try {
       await agentWriteMd(server.port, 'zero budget body\n', {
-        docName: client.docName,
+        documentPath: client.documentPath,
         position: 'replace',
       });
       await awaitConvergedServerText(server, client);
@@ -177,7 +211,7 @@ describe('awaitConvergedServerText', () => {
 
       client.pauseSync();
       await agentWriteMd(server.port, 'held past the zero budget\n', {
-        docName: client.docName,
+        documentPath: client.documentPath,
         position: 'replace',
       });
 
@@ -199,7 +233,7 @@ describe('awaitConvergedServerText', () => {
     try {
       client.pauseSync();
       await agentWriteMd(server.port, 'cadence larger than budget\n', {
-        docName: client.docName,
+        documentPath: client.documentPath,
         position: 'replace',
       });
 
@@ -226,7 +260,7 @@ describe('awaitConvergedServerText', () => {
     try {
       client.pauseSync();
       await agentWriteMd(server.port, 'cadence smaller than budget\n', {
-        docName: client.docName,
+        documentPath: client.documentPath,
         position: 'replace',
       });
 
@@ -260,7 +294,7 @@ describe('awaitConvergedServerText', () => {
     try {
       client.pauseSync();
       await agentWriteMd(server.port, 'late body\n', {
-        docName: client.docName,
+        documentPath: client.documentPath,
         position: 'replace',
       });
 
@@ -279,7 +313,7 @@ describe('awaitConvergedServerText', () => {
       const converged = await pending;
       expect(converged).toContain('late body');
       expect(client.ytext.toString()).toBe(converged);
-      expect(getServerState(server, client.docName)?.ytext.toString()).toBe(converged);
+      expect(getServerState(server, client.documentPath)?.ytext.toString()).toBe(converged);
     } finally {
       await client.cleanup();
     }
@@ -295,8 +329,93 @@ describe('awaitConvergedServerText', () => {
 
       expect(converged).toContain('---');
       expect(client.ytext.toString()).toBe(converged);
-      expect(getServerState(server, client.docName)?.ytext.toString()).toBe(converged);
+      expect(getServerState(server, client.documentPath)?.ytext.toString()).toBe(converged);
     } finally {
+      await client.cleanup();
+    }
+  });
+
+  test('keeps waiting while the server owes a deferred Y.Text write, then returns the bytes carrying it', async () => {
+    const client = await createTestClient(server.port);
+    try {
+      client.doc.transact(() => {
+        client.ytext.insert(0, COMPONENT_DOC);
+      });
+      expect(await awaitConvergedServerText(server, client)).toContain(STALE_LINE);
+
+      const serverDoc = server.hocuspocus.documents.get(client.documentPath);
+      if (serverDoc === undefined)
+        throw new Error(`the server has no document ${client.documentPath}`);
+      const serverText = serverDoc.getText('source');
+      const serverFragment = serverDoc.getXmlFragment('default');
+      serverDoc.transact(() => {
+        serverText.insert(serverText.length, '\nTrailing.\n');
+      }, 'source-peer');
+      const echo = mdManager.parse(serverText.toString()) as JSONContent;
+      expect(retypeFirstText(echo, STALE_LINE, OWED_LINE)).toBe(true);
+      serverDoc.transact(() => {
+        updateYFragment(serverDoc, serverFragment, schema.nodeFromJSON(echo), {
+          mapping: new Map(),
+          isOMark: new Map(),
+        });
+      }, 'wysiwyg-peer');
+      serverDoc.transact(() => {
+        serverText.insert(serverText.length, '\nAnother source line.\n');
+      }, 'source-peer');
+
+      expect(deferredDocs).toContain(client.documentPath);
+      expect(serverText.toString()).not.toContain(OWED_LINE);
+      await pollUntil(
+        () => Y.equalSnapshots(Y.snapshot(serverDoc), Y.snapshot(client.doc)),
+        5_000,
+        10,
+        'the client to hold every server update',
+      );
+      expect(readObservedBridgeState(serverDoc)).toBe('deferred');
+      const defersBeforeWait = deferredDocs.length;
+
+      const failure = await awaitConvergedServerText(server, client, {
+        timeoutMs: 300,
+        pollIntervalMs: 10,
+      }).then(
+        () => null,
+        (error: Error) => error,
+      );
+
+      expect(failure?.message).toMatch(/did not converge/);
+      expect(failure?.message).toContain('server bridge deferred');
+      expect(deferredDocs).toHaveLength(defersBeforeWait);
+      expect(readObservedBridgeState(serverDoc)).toBe('deferred');
+      expect(Y.equalSnapshots(Y.snapshot(serverDoc), Y.snapshot(client.doc))).toBe(true);
+
+      const pendingFragment = freshMdManager.serialize(
+        yXmlFragmentToProseMirrorRootNode(serverFragment, schema).toJSON(),
+      );
+      expect(pendingFragment).toContain(OWED_LINE);
+      const typed = mdManager.parse(
+        pendingFragment.replace('Intro paragraph.', 'Intro paragraph typed.'),
+      ) as JSONContent;
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        vi.setSystemTime(Date.now() + 10_000);
+        serverDoc.transact(() => {
+          updateYFragment(serverDoc, serverFragment, schema.nodeFromJSON(typed), {
+            mapping: new Map(),
+            isOMark: new Map(),
+          });
+        }, 'wysiwyg-peer');
+      } finally {
+        vi.useRealTimers();
+      }
+
+      const converged = await awaitConvergedServerText(server, client);
+      expect(readObservedBridgeState(serverDoc)).toBe('clean');
+      expect(converged).toContain(OWED_LINE);
+      expect(converged).toContain('Intro paragraph typed.');
+      expect(converged).toContain('Another source line.');
+      expect(client.ytext.toString()).toBe(converged);
+    } finally {
+      vi.useRealTimers();
       await client.cleanup();
     }
   });

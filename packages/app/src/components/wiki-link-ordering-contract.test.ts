@@ -1,12 +1,12 @@
 import {
   buildPagesByBasenameIndex,
   buildPagesBySlugIndex,
-  resolveWikiLinkTargetDocName,
+  resolveWikiLinkTargetPath,
   toWikiLinkSlug,
   type WikiLinkLookupIndex,
-} from '@inkeep/open-knowledge-core';
+} from '@inkeep/openknowledge-core';
 import { describe, expect, test } from 'vitest';
-import { docNameForNavigationTarget, resolveNavigationTarget } from './navigation-targets';
+import { documentPathForNavigationTarget, resolveNavigationTarget } from './navigation-targets';
 
 function lookupFor(pages: ReadonlySet<string>): WikiLinkLookupIndex {
   return {
@@ -18,7 +18,7 @@ function lookupFor(pages: ReadonlySet<string>): WikiLinkLookupIndex {
 
 function viaNavigation(target: string, pages: ReadonlySet<string>): string | null {
   const lookup = lookupFor(pages);
-  return docNameForNavigationTarget(
+  return documentPathForNavigationTarget(
     resolveNavigationTarget(target, {
       pages,
       pagesBySlug: lookup.pagesBySlug,
@@ -28,7 +28,7 @@ function viaNavigation(target: string, pages: ReadonlySet<string>): string | nul
 }
 
 function viaShared(target: string, pages: ReadonlySet<string>): string | undefined {
-  return resolveWikiLinkTargetDocName(target, lookupFor(pages));
+  return resolveWikiLinkTargetPath(target, lookupFor(pages));
 }
 
 describe('bare-name resolution ordering contract', () => {
@@ -74,22 +74,23 @@ describe('bare-name resolution ordering contract', () => {
 
 describe('explicit Markdown suffix navigation parity', () => {
   test.each([
-    ['x.md', ['x', 'x.md'], 'x.md'],
-    ['x.md.md', ['x', 'x.md', 'x.md.md'], 'x.md.md'],
-    ['x.md.md', ['x', 'x.md'], 'x.md'],
-    ['notes/beta.md', ['notes/beta', 'notes/beta-md'], 'notes/beta'],
-    ['notes/beta.md', ['Notes/Beta', 'notes/beta-md'], 'Notes/Beta'],
-    ['Beta Guide.MDX', ['notes/Beta Guide', 'beta-guide-mdx'], 'notes/Beta Guide'],
-    ['reports.md', ['reports/index', 'reports-md'], 'reports/index'],
-    ['reports.mdx', ['reports/reports', 'reports-mdx'], 'reports/reports'],
-    ['beta.md', ['notes/beta', 'beta-md'], 'notes/beta'],
-    ['notes/beta.md', ['notes/beta-md'], 'notes/beta-md'],
-    ['beta.md', ['notes/beta-md'], 'notes/beta-md'],
-    ['reports.md', ['reports.md/index'], 'reports.md/index'],
+    ['x.md', ['x.md', 'x.md.md'], 'x.md'],
+    ['x.md.md', ['x.md', 'x.md.md', 'x.md.md.md'], 'x.md.md'],
+    ['x.md.md', ['x.md', 'x.md.md'], 'x.md.md'],
+    ['notes/beta.md', ['notes/beta.md', 'notes/beta-md.md'], 'notes/beta.md'],
+    ['notes/beta.md', ['Notes/Beta.md', 'notes/beta-md.md'], 'Notes/Beta.md'],
+    ['Beta Guide.MDX', ['notes/Beta Guide.md', 'beta-guide-mdx.md'], 'beta-guide-mdx.md'],
+    ['Beta Guide.MDX', ['notes/Beta Guide.md', 'notes/Beta Guide.mdx'], 'notes/Beta Guide.mdx'],
+    ['reports.md', ['reports/index.md', 'reports-md.md'], 'reports/index.md'],
+    ['reports.mdx', ['reports/reports.md', 'reports-mdx.md'], 'reports-mdx.md'],
+    ['beta.md', ['notes/beta.md', 'beta-md.md'], 'notes/beta.md'],
+    ['notes/beta.md', ['notes/beta-md.md'], 'notes/beta-md.md'],
+    ['beta.md', ['notes/beta-md.md'], 'notes/beta-md.md'],
+    ['reports.md', ['reports.md/index.md'], 'reports.md/index.md'],
   ] satisfies Array<[string, string[], string]>)(
     '%s in %j opens %s',
-    (target, docNames, expected) => {
-      const pages = new Set(docNames);
+    (target, documentPaths, expected) => {
+      const pages = new Set(documentPaths);
       expect(viaShared(target, pages)).toBe(expected);
       expect(viaNavigation(target, pages)).toBe(expected);
     },

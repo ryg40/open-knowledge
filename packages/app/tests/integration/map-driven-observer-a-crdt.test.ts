@@ -1,13 +1,15 @@
-import { setTimeout as wait } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import * as Y from 'yjs';
 import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
 import {
   agentWriteMd,
+  assertAllConverged,
   assertBridgeInvariant,
+  awaitConvergedServerText,
   createTestClients,
   createTestServer,
   pollUntil,
+  readTestDoc,
   type TestClient,
   type TestServer,
 } from './test-harness';
@@ -36,7 +38,7 @@ async function awaitConvergence(clients: TestClient[], markers: string[]): Promi
       await pollUntil(() => client.ytext.toString().includes(marker), 5000);
     }
   }
-  await wait(500);
+  for (const client of clients) await awaitConvergedServerText(server, client);
 }
 
 describe('map-driven Observer A — cross-CRDT integration', () => {
@@ -99,16 +101,16 @@ describe('map-driven Observer A — cross-CRDT integration', () => {
   });
 
   test('(c) indented-JSX doc converges within byte budget, no Step duplication (PRD-7110 amplifier)', async () => {
-    const docName = `map-driven-jsx-${crypto.randomUUID()}`;
+    const documentPath = `map-driven-jsx-${crypto.randomUUID()}.md`;
     const clients = await createTestClients(server.port, {
       count: 2,
-      docName,
+      documentPath,
       perClientOptions: { skipInvariantWatcher: true },
     });
     try {
       const seed =
         '<Steps>\n\n<Step>\n\nSTEP-ALPHA-BODY paragraph.\n\n</Step>\n\n<Step>\n\nSTEP-BRAVO-BODY paragraph.\n\n</Step>\n\n</Steps>\n';
-      await agentWriteMd(server.port, seed, { docName, position: 'replace' });
+      await agentWriteMd(server.port, seed, { documentPath, position: 'replace' });
       await awaitConvergence(clients, ['STEP-ALPHA-BODY', 'STEP-BRAVO-BODY']);
 
       appendParagraph(clients[0], 'MAP-JSX-EDIT-A');
@@ -140,4 +142,47 @@ describe('map-driven Observer A — cross-CRDT integration', () => {
       for (const c of clients) await c.cleanup();
     }
   }, 30_000);
+});
+
+test('a Source paste continues after its first chunk when Visual closes the fence', async () => {
+  const clients = await createTestClients(server.port, {
+    count: 2,
+    perClientOptions: { syncControl: true },
+  });
+  const [source, visual] = clients;
+  const beforePaste = 'Untouched paragraph\n\n```html\n<div></div>\n```';
+  const suffix = '\n\nExisting paragraph\n';
+  const firstChunk = 'Paste header\n\nFirst chunk';
+  const continuation = ' and its continuation';
+  const following = 'Following paragraph';
+  try {
+    await agentWriteMd(server.port, beforePaste + suffix, {
+      documentPath: source.documentPath,
+      position: 'replace',
+    });
+    await pollUntil(() => clients.every((c) => c.ytext.toString() === beforePaste + suffix));
+    source.ytext.insert(beforePaste.length, firstChunk);
+    await pollUntil(() => visual.fragment.toString().includes(firstChunk));
+    source.pauseSync();
+    appendParagraph(visual, following);
+    const closedSuffix = `\n\nExisting paragraph\n\`\`\`\n\n${following}\n`;
+    await pollUntil(() => visual.ytext.toString().endsWith(closedSuffix));
+    expect(source.ytext.toString()).toBe(beforePaste + firstChunk + suffix);
+    source.ytext.insert(beforePaste.length + firstChunk.length, continuation);
+    source.resumeSync();
+    for (const client of clients) await awaitConvergedServerText(server, client);
+    await assertAllConverged(clients);
+    await server.settleLocalFiles();
+    await pollUntil(() =>
+      readTestDoc(server.contentDir, source.documentPath).includes(continuation),
+    );
+    const expected = beforePaste + firstChunk + continuation + closedSuffix;
+    expect({
+      source: source.ytext.toString(),
+      visual: visual.ytext.toString(),
+      saved: readTestDoc(server.contentDir, source.documentPath),
+    }).toEqual({ source: expected, visual: expected, saved: expected });
+  } finally {
+    for (const client of clients) await client.cleanup();
+  }
 });

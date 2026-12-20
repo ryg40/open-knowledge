@@ -1,22 +1,13 @@
-import { type ChildProcess, spawn } from 'node:child_process';
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { appleAppLinks } from '@inkeep/openknowledge-core';
 import { afterEach, describe, expect, test } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 import {
   betaBuildVersion,
   createLocalEntitlements,
+  createSignedEntitlements,
   createVariantBuilderConfig,
   createVariantHelperInfo,
   createVariantNsisInclude,
@@ -27,145 +18,15 @@ import {
 } from '../../scripts/desktop-variant-config.ts';
 import { MAC_UPDATE_MINIMUM_DARWIN_VERSION } from '../../scripts/mac-update-manifest.ts';
 import { DESKTOP_VARIANTS } from '../../src/shared/desktop-variant.ts';
-import { removeTempDirBestEffort } from '../support/temp-dir-cleanup.test-helper';
+import {
+  cleanupBuilderFixtures,
+  MAC_MANIFEST,
+  runBuilder,
+} from '../support/electron-builder-wrapper.test-helper';
 
 const desktopRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 
-const MAC_MANIFEST = `version: 1.0.0
-files:
-  - url: OpenKnowledge-arm64.zip
-    sha512: abc
-    size: 1
-path: OpenKnowledge-arm64.zip
-sha512: abc
-releaseDate: '2026-10-01T00:00:00.000Z'
-`;
-
-const fixtures: string[] = [];
-const children = new Map<ChildProcess, Promise<void>>();
-
-afterEach(async () => {
-  for (const [child, closed] of children) {
-    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null)
-      child.kill();
-    await closed;
-  }
-  children.clear();
-  for (const fixture of fixtures.splice(0)) removeTempDirBestEffort(fixture);
-});
-
-async function runBuilder(
-  args: string[],
-  status = 0,
-  signal = false,
-  platform: NodeJS.Platform = process.platform,
-  variant = 'stable',
-  writesMacManifest = true,
-) {
-  const fixture = mkdtempSync(join(tmpdir(), 'ok-builder-wrapper-'));
-  fixtures.push(fixture);
-  for (const file of [
-    'scripts/run-electron-builder.mjs',
-    'scripts/desktop-variant-config.ts',
-    'scripts/mac-update-manifest.ts',
-    'scripts/packaging-diagnostics.mjs',
-    'src/shared/desktop-variant.ts',
-    'package.json',
-    'electron-builder.yml',
-    'build/installer.nsh',
-    'build/deb-postinst.sh',
-    'build/deb-postrm.sh',
-    'build/entitlements.mac.plist',
-    'build/helper-bundle/Info.plist',
-  ]) {
-    const target = join(fixture, file);
-    mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(join(desktopRoot, file), target);
-  }
-  for (const dep of ['yaml', '@inkeep/open-knowledge-core']) {
-    const target = join(fixture, 'node_modules', dep);
-    mkdirSync(dirname(target), { recursive: true });
-    symlinkSync(realpathSync(join(desktopRoot, 'node_modules', dep)), target, 'junction');
-  }
-  const builderDir = join(fixture, 'node_modules/electron-builder');
-  mkdirSync(builderDir, { recursive: true });
-  writeFileSync(
-    join(builderDir, 'package.json'),
-    JSON.stringify({ name: 'electron-builder', type: 'module' }),
-  );
-  writeFileSync(
-    join(builderDir, 'cli.js'),
-    `
-    import { mkdirSync, writeFileSync } from 'node:fs';
-    if (process.argv.includes('--mac') && process.env.OK_BUILDER_TEST_MAC_MANIFEST === '1') {
-      mkdirSync('dist-desktop', { recursive: true });
-      writeFileSync('dist-desktop/latest-mac.yml', ${JSON.stringify(MAC_MANIFEST)});
-    }
-    writeFileSync('invocation.json', JSON.stringify({
-      execPath: process.execPath,
-      args: process.argv.slice(2),
-      entry: process.argv[1],
-      cwd: process.cwd(),
-      marker: process.env.OK_BUILDER_TEST_MARKER,
-    }));
-    process.exit(Number(process.env.OK_BUILDER_TEST_STATUS));
-  `,
-  );
-  const preload = join(fixture, 'platform.mjs');
-  writeFileSync(
-    preload,
-    `
-    import childProcess from 'node:child_process';
-    import { writeFileSync } from 'node:fs';
-    import { syncBuiltinESMExports } from 'node:module';
-    Object.defineProperty(process, 'platform', { value: process.env.OK_BUILDER_TEST_PLATFORM });
-    const spawnSync = childProcess.spawnSync;
-    childProcess.spawnSync = (command, args, options) => {
-      writeFileSync('spawn.json', JSON.stringify({ command, args, shell: options?.shell ?? false, platform: process.platform }));
-      return process.env.OK_BUILDER_TEST_SIGNAL === '1'
-        ? { status: null, signal: 'SIGTERM' }
-        : spawnSync(command, args, options);
-    };
-    syncBuiltinESMExports();
-  `,
-  );
-  const child = spawn(
-    process.execPath,
-    ['--import', preload, join(fixture, 'scripts/run-electron-builder.mjs'), ...args],
-    {
-      cwd: fixture,
-      env: {
-        ...process.env,
-        PATH: '',
-        CSC_LINK: '',
-        CSC_KEYCHAIN: '',
-        OK_DESKTOP_VARIANT: variant,
-        OK_BUILDER_TEST_MARKER: 'forwarded',
-        OK_BUILDER_TEST_STATUS: String(status),
-        OK_BUILDER_TEST_SIGNAL: signal ? '1' : '0',
-        OK_BUILDER_TEST_PLATFORM: platform,
-        OK_BUILDER_TEST_MAC_MANIFEST: writesMacManifest ? '1' : '0',
-      },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    },
-  );
-  children.set(child, new Promise<void>((resolve) => child.once('close', () => resolve())));
-  let stderr = '';
-  child.stdout.resume();
-  child.stderr.setEncoding('utf8');
-  child.stderr.on('data', (chunk: string) => {
-    stderr += chunk;
-  });
-  const result = await new Promise<{
-    status: number | null;
-    signal: NodeJS.Signals | null;
-    stderr: string;
-  }>((resolve, reject) => {
-    child.once('error', reject);
-    child.once('close', (status, signal) => resolve({ status, signal, stderr }));
-  });
-  return { fixture: realpathSync(fixture), result };
-}
+afterEach(cleanupBuilderFixtures);
 
 const configSource = `
 appId: com.inkeep.open-knowledge
@@ -176,7 +37,7 @@ protocols:
 publish:
   - provider: github
     owner: inkeep
-    repo: open-knowledge
+    repo: openknowledge
     channel: latest
 mac:
   icon: build/okglass.icon
@@ -189,9 +50,9 @@ win:
   icon: build/icon.png
   extraResources:
     - from: resources/cli/bin/ok.cmd
-      to: cli/bin/ok.cmd
+      to: cli/bin/openknowledge.cmd
     - from: resources/cli/bin/ok.ps1
-      to: cli/bin/ok.ps1
+      to: cli/bin/openknowledge.ps1
 dmg:
   artifactName: \${productName}-\${arch}.\${ext}
 linux:
@@ -217,6 +78,7 @@ const paths = {
   postRemovePath: '.variant-build/deb-postrm.sh',
   postTransactionPath: '.variant-build/rpm-posttrans.sh',
   localEntitlementsPath: '.variant-build/entitlements.mac.local.plist',
+  signedEntitlementsPath: '.variant-build/entitlements.mac.signed.plist',
   helperInfoPath: '.variant-build/helper-Info.plist',
   profileAvailable: false,
 };
@@ -252,6 +114,28 @@ describe('desktop variant builder config', () => {
     });
   });
 
+  test('every variant tells Electron the Linux desktop entry it is installed under', () => {
+    const desktopNames = Object.fromEntries(
+      (Object.keys(DESKTOP_VARIANTS) as (keyof typeof DESKTOP_VARIANTS)[]).map((variant) => {
+        const config = createVariantBuilderConfig(
+          parseBuilderConfig(configSource),
+          variant,
+          paths,
+          '0.77.7',
+        );
+        expect(config.extraMetadata?.desktopName).toBe(`${config.linux.executableName}.desktop`);
+        return [variant, config.extraMetadata?.desktopName];
+      }),
+    );
+    expect(desktopNames).toEqual({
+      stable: 'openknowledge.desktop',
+      oss: 'openknowledge-oss.desktop',
+      beta: 'openknowledge-beta.desktop',
+      'legacy-beta': 'openknowledge.desktop',
+      cloud: 'openknowledge-cloud.desktop',
+    });
+  });
+
   test('preserves Stable identity', () => {
     const config = createVariantBuilderConfig(
       parseBuilderConfig(configSource),
@@ -268,6 +152,7 @@ describe('desktop variant builder config', () => {
         icon: 'build/okglass.icon',
         artifactName: macArtifact('OpenKnowledge'),
         provisioningProfile: 'build/embedded.provisionprofile',
+        entitlements: paths.signedEntitlementsPath,
       },
       dmg: { artifactName: platformArtifact('OpenKnowledge') },
       nsis: { artifactName: nsisArtifact('OpenKnowledge') },
@@ -297,8 +182,8 @@ describe('desktop variant builder config', () => {
       },
     });
     expect(config.win.extraResources).toEqual([
-      { from: 'resources/cli/bin/ok.cmd', to: 'cli/bin/ok.cmd' },
-      { from: 'resources/cli/bin/ok.ps1', to: 'cli/bin/ok.ps1' },
+      { from: 'resources/cli/bin/ok.cmd', to: 'cli/bin/openknowledge.cmd' },
+      { from: 'resources/cli/bin/ok.ps1', to: 'cli/bin/openknowledge.ps1' },
     ]);
   });
 
@@ -307,7 +192,7 @@ describe('desktop variant builder config', () => {
       parseBuilderConfig(configSource),
       'beta',
       paths,
-      '0.77.7',
+      betaBuildVersion('0.77.7'),
     );
     expect(beta).toMatchObject({
       appId: 'com.inkeep.open-knowledge.beta',
@@ -320,7 +205,7 @@ describe('desktop variant builder config', () => {
         version: '0.77.7-beta.0',
       },
       mac: {
-        icon: 'build/icon-beta.png',
+        icon: 'build/okglass-beta.icon',
         artifactName: macArtifact('OpenKnowledge-Beta'),
         entitlements: paths.localEntitlementsPath,
       },
@@ -360,17 +245,106 @@ describe('desktop variant builder config', () => {
     });
     expect(beta.mac.provisioningProfile).toBeUndefined();
     expect(beta.win.extraResources.map((entry) => entry.to)).toEqual([
-      'cli/bin/ok-beta.cmd',
-      'cli/bin/ok-beta.ps1',
-      'cli/bin/open-knowledge-beta.cmd',
-      'cli/bin/open-knowledge-beta.ps1',
+      'cli/bin/openknowledge-beta.cmd',
+      'cli/bin/openknowledge-beta.ps1',
     ]);
   });
+
+  test('builds isolated Cloud config published on the cloud channel of the public repository', () => {
+    const cloud = createVariantBuilderConfig(
+      parseBuilderConfig(configSource),
+      'cloud',
+      paths,
+      '0.77.7',
+    );
+    expect(cloud).toMatchObject({
+      appId: 'com.inkeep.open-knowledge.cloud',
+      productName: 'OpenKnowledge Cloud',
+      protocols: [{ schemes: ['openknowledge-cloud'] }],
+      publish: [{ provider: 'github', channel: 'cloud', owner: 'inkeep', repo: 'openknowledge' }],
+      extraMetadata: { name: 'openknowledge-cloud-desktop', productName: 'OpenKnowledge Cloud' },
+      mac: {
+        icon: 'build/okglass.icon',
+        artifactName: macArtifact('OpenKnowledge-Cloud'),
+        entitlements: paths.localEntitlementsPath,
+      },
+      dmg: { artifactName: platformArtifact('OpenKnowledge-Cloud') },
+      nsis: { artifactName: nsisArtifact('OpenKnowledge-Cloud') },
+      linux: {
+        artifactName: platformArtifact('OpenKnowledge-Cloud'),
+        executableName: 'openknowledge-cloud',
+      },
+      deb: {
+        packageName: 'openknowledge-cloud',
+        fpm: [
+          '--replaces',
+          'openknowledge-cloud-desktop',
+          '--conflicts',
+          'openknowledge-cloud-desktop',
+          '--provides',
+          'openknowledge-cloud-desktop',
+        ],
+      },
+      rpm: {
+        packageName: 'openknowledge-cloud',
+        fpm: [
+          '--replaces',
+          'openknowledge-cloud-desktop',
+          '--provides',
+          'openknowledge-cloud-desktop',
+          '--rpm-posttrans',
+          paths.postTransactionPath,
+        ],
+      },
+    });
+    expect(cloud.publish[0]).not.toHaveProperty('private');
+    expect(cloud.extraMetadata?.version).toBe('0.77.7');
+    expect(cloud.mac.provisioningProfile).toBeUndefined();
+    const signed = createVariantBuilderConfig(
+      parseBuilderConfig(configSource),
+      'cloud',
+      { ...paths, profileAvailable: true },
+      '0.77.7',
+    );
+    expect(signed.mac.provisioningProfile).toBe('build/embedded.cloud.provisionprofile');
+    expect(signed.mac.entitlements).toBe(paths.signedEntitlementsPath);
+  });
+
+  test.each([
+    { variant: 'stable', icon: 'build/okglass.icon' },
+    { variant: 'beta', icon: 'build/okglass-beta.icon' },
+    { variant: 'legacy-beta', icon: 'build/okglass.icon' },
+    { variant: 'cloud', icon: 'build/okglass.icon' },
+  ] as const)(
+    'selects the committed Icon Composer icon for $variant on macOS',
+    ({ variant, icon }) => {
+      const manifest: { groups: { layers: { 'image-name': string }[] }[] } = JSON.parse(
+        readFileSync(resolve(desktopRoot, icon, 'icon.json'), 'utf8'),
+      );
+      const images = manifest.groups.flatMap((group) =>
+        group.layers.map((layer) => layer['image-name']),
+      );
+      expect(images, `${icon} names no layer image`).not.toEqual([]);
+      for (const image of images)
+        expect(
+          existsSync(resolve(desktopRoot, icon, 'Assets', image)),
+          `${icon}/Assets/${image}`,
+        ).toBe(true);
+      const config = createVariantBuilderConfig(
+        parseBuilderConfig(configSource),
+        variant,
+        paths,
+        '0.77.7',
+      );
+      expect(config.mac.icon).toBe(icon);
+    },
+  );
 
   test.each([
     { variant: 'stable', icon: 'build/icon.ico' },
     { variant: 'beta', icon: 'build/icon-beta.ico' },
     { variant: 'legacy-beta', icon: 'build/icon.ico' },
+    { variant: 'cloud', icon: 'build/icon.ico' },
   ] as const)('selects the committed Windows icon for $variant', ({ variant, icon }) => {
     expect(existsSync(resolve(desktopRoot, icon)), icon).toBe(true);
     const config = createVariantBuilderConfig(
@@ -385,6 +359,7 @@ describe('desktop variant builder config', () => {
   test.each([
     { variant: 'stable', icons: 'build/linux-icons' },
     { variant: 'beta', icons: 'build/linux-icons-beta' },
+    { variant: 'cloud', icons: 'build/linux-icons' },
     { variant: 'legacy-beta', icons: 'build/linux-icons' },
   ] as const)('selects the committed Linux icon set for $variant', ({ variant, icons }) => {
     expect(existsSync(resolve(desktopRoot, icons, '512x512.png')), icons).toBe(true);
@@ -408,7 +383,7 @@ describe('desktop variant builder config', () => {
       '0.77.7-beta.4',
     );
     expect(beta.mac.provisioningProfile).toBe('build/embedded.beta.provisionprofile');
-    expect(beta.mac.entitlements).toBe('build/entitlements.mac.plist');
+    expect(beta.mac.entitlements).toBe(paths.signedEntitlementsPath);
     expect(beta.extraMetadata?.version).toBe('0.77.7-beta.4');
   });
 
@@ -427,27 +402,32 @@ describe('desktop variant builder config', () => {
     ).toBe('openknowledge-beta:// Software\\Classes\\openknowledge-beta URL:OpenKnowledge Beta');
     expect(
       createVariantPostInstall(
-        'ln -sf "$OK_WRAPPER" /usr/bin/ok\nln -sf "$OK_WRAPPER" /usr/bin/open-knowledge',
+        'install_cli_link "$OK_WRAPPER" /usr/bin/openknowledge\nfor RETIRED_LINK in /usr/bin/ok /usr/bin/open-knowledge; do\n',
         'beta',
       ),
-    ).toContain(
-      'ln -sf "$OK_WRAPPER" /usr/bin/ok-beta\nln -sf "$OK_WRAPPER" /usr/bin/open-knowledge-beta',
+    ).toBe(
+      'install_cli_link "$OK_WRAPPER" /usr/bin/openknowledge-beta\nfor RETIRED_LINK in /usr/bin/ok-beta /usr/bin/open-knowledge-beta; do\n',
     );
-    expect(
-      createVariantPostRemove('for link in /usr/bin/ok /usr/bin/open-knowledge; do', 'beta'),
-    ).toContain('/usr/bin/ok-beta /usr/bin/open-knowledge-beta');
+    expect(createVariantPostRemove('CLI_LINK=/usr/bin/openknowledge\n', 'beta')).toBe(
+      'CLI_LINK=/usr/bin/openknowledge-beta\n',
+    );
   });
 
   test.each([
     {
       variant: 'stable',
-      links: ['/usr/bin/ok', '/usr/bin/open-knowledge'],
+      links: ['/usr/bin/openknowledge'],
       exe: "'/opt/OpenKnowledge/openknowledge'",
     },
     {
       variant: 'beta',
-      links: ['/usr/bin/ok-beta', '/usr/bin/open-knowledge-beta'],
+      links: ['/usr/bin/openknowledge-beta'],
       exe: "'/opt/OpenKnowledge Beta/openknowledge-beta'",
+    },
+    {
+      variant: 'cloud',
+      links: ['/usr/bin/openknowledge-cloud'],
+      exe: "'/opt/OpenKnowledge Cloud/openknowledge-cloud'",
     },
   ] as const)(
     'rebuilds the $variant postinst as an rpm post-transaction script with every macro expanded',
@@ -456,14 +436,14 @@ describe('desktop variant builder config', () => {
       const script = createVariantPostTransaction(postInstall, variant);
       expect(script).not.toMatch(/\$\{/);
       expect(script).toContain(exe);
-      for (const link of links) expect(script).toContain(`ln -sf "$OK_WRAPPER" ${link}`);
+      for (const link of links) expect(script).toContain(`install_cli_link "$OK_WRAPPER" ${link}`);
     },
   );
 
   test('refuses a post-transaction template with a macro it cannot expand', () => {
     expect(() =>
       createVariantPostTransaction(
-        `ln -sf "$OK_WRAPPER" /usr/bin/ok\nln -sf "$OK_WRAPPER" /usr/bin/open-knowledge\n${token('version')}`,
+        `install_cli_link "$OK_WRAPPER" /usr/bin/openknowledge\nfor RETIRED_LINK in /usr/bin/ok /usr/bin/open-knowledge; do\n${token('version')}`,
         'beta',
       ),
     ).toThrow(/\$\{version\}/);
@@ -477,16 +457,30 @@ describe('desktop variant builder config', () => {
     ).toBe('<dict>\n</dict>');
   });
 
-  test('names the detached helper bundle with the variant identity', () => {
-    expect(
-      createVariantHelperInfo(
-        'com.inkeep.open-knowledge.server OpenKnowledge Server OpenKnowledge Helper',
-        'beta',
-      ),
-    ).toBe(
-      'com.inkeep.open-knowledge.beta.server OpenKnowledge Beta Server OpenKnowledge Beta Helper',
-    );
-  });
+  test.each([
+    ['stable', 'OpenKnowledge', 'com.inkeep.open-knowledge.server'],
+    ['beta', 'OpenKnowledge Beta', 'com.inkeep.open-knowledge.beta.server'],
+    ['cloud', 'OpenKnowledge Cloud', 'com.inkeep.open-knowledge.cloud.server'],
+  ] as const)(
+    'the %s helper bundle shows the plain product name and keeps its identifier and executable',
+    (variant, productName, identifier) => {
+      const source = readFileSync(resolve(desktopRoot, 'build/helper-bundle/Info.plist'), 'utf8');
+      const value = (plist: string, key: string) =>
+        new RegExp(`<key>${key}</key>\\s*<string>([^<]*)</string>`).exec(plist)?.[1];
+      const helperInfo = createVariantHelperInfo(source, variant, '1.2.3');
+      expect({
+        name: value(helperInfo, 'CFBundleName'),
+        displayName: value(helperInfo, 'CFBundleDisplayName'),
+        identifier: value(helperInfo, 'CFBundleIdentifier'),
+        executable: value(helperInfo, 'CFBundleExecutable'),
+      }).toEqual({
+        name: productName,
+        displayName: productName,
+        identifier,
+        executable: `${productName} Helper`,
+      });
+    },
+  );
 
   test('transforms every committed packaging template for both variants', () => {
     const installer = readFileSync(resolve(desktopRoot, 'build/installer.nsh'), 'utf8');
@@ -495,34 +489,111 @@ describe('desktop variant builder config', () => {
     const entitlements = readFileSync(resolve(desktopRoot, 'build/entitlements.mac.plist'), 'utf8');
     const helperInfo = readFileSync(resolve(desktopRoot, 'build/helper-bundle/Info.plist'), 'utf8');
 
-    for (const variant of ['stable', 'beta'] as const) {
-      expect(() => createVariantNsisInclude(installer, variant)).not.toThrow();
+    const runKey = 'HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run"';
+    const productMacro = `"$${'{PRODUCT_NAME}'}"`;
+    const isUpdatedGuard = `$${'{ifNot}'} $${'{isUpdated}'}`;
+    const endIfMacro = `$${'{endIf}'}`;
+    for (const variant of ['stable', 'legacy-beta', 'beta', 'cloud'] as const) {
+      const nsis = createVariantNsisInclude(installer, variant);
+      const guardStart = nsis.indexOf(isUpdatedGuard);
+      const readIdx = nsis.indexOf(`ReadRegStr $0 ${runKey} ${productMacro}`);
+      const deleteIdx = nsis.indexOf(`DeleteRegValue ${runKey} ${productMacro}`);
+      const guardEnd = nsis.indexOf(endIfMacro, deleteIdx);
+      expect(guardStart).toBeGreaterThan(-1);
+      expect(readIdx).toBeGreaterThan(guardStart);
+      expect(deleteIdx).toBeGreaterThan(readIdx);
+      expect(guardEnd).toBeGreaterThan(deleteIdx);
       expect(() => createVariantPostInstall(postInstall, variant)).not.toThrow();
       expect(() => createVariantPostRemove(postRemove, variant)).not.toThrow();
       expect(() => createVariantPostTransaction(postInstall, variant)).not.toThrow();
-      expect(() => createVariantHelperInfo(helperInfo, variant)).not.toThrow();
+      expect(() => createVariantHelperInfo(helperInfo, variant, '1.2.3')).not.toThrow();
     }
     expect(() => createLocalEntitlements(entitlements)).not.toThrow();
   });
 
+  test('a Cloud build with its profile hands the builder a signing plist that claims the granted identifiers', async () => {
+    const { fixture, result } = await runBuilder(
+      ['--linux', '--publish', 'never'],
+      0,
+      false,
+      'linux',
+      'cloud',
+      {},
+      true,
+      ['build/embedded.cloud.provisionprofile'],
+    );
+    expect(result.status, result.stderr).toBe(0);
+    const generated = parseYaml(
+      readFileSync(join(fixture, '.variant-build/electron-builder.yml'), 'utf8'),
+    );
+    const signing = readFileSync(join(fixture, generated.mac.entitlements), 'utf8');
+
+    expect(signing).toMatch(
+      /<key>com\.apple\.application-identifier<\/key>\s*<string>6NZGSG335T\.com\.inkeep\.open-knowledge\.cloud<\/string>/,
+    );
+    expect(signing).toMatch(
+      /<key>com\.apple\.developer\.team-identifier<\/key>\s*<string>6NZGSG335T<\/string>/,
+    );
+    expect(signing).toContain('<string>applinks:app.openknowledge.com</string>');
+  });
+
+  test.each([
+    ['stable', 'build/embedded.provisionprofile'],
+    ['beta', 'build/embedded.beta.provisionprofile'],
+    ['cloud', 'build/embedded.cloud.provisionprofile'],
+  ] as const)(
+    'the signing plist generated for %s claims the application identifier its provisioning profile grants',
+    (variant, profilePath) => {
+      const profile = readFileSync(resolve(desktopRoot, profilePath), 'latin1');
+      const granted = (key: string): string | undefined =>
+        new RegExp(`<key>${key.replaceAll('.', '\\.')}</key>\\s*<string>([^<]+)</string>`).exec(
+          profile,
+        )?.[1];
+      const signed = createSignedEntitlements(
+        readFileSync(resolve(desktopRoot, 'build/entitlements.mac.plist'), 'utf8'),
+        variant,
+      );
+      const claimed = (key: string): string | undefined =>
+        new RegExp(`<key>${key.replaceAll('.', '\\.')}</key>\\s*<string>([^<]+)</string>`).exec(
+          signed,
+        )?.[1];
+
+      expect(claimed('com.apple.application-identifier')).toBe(
+        granted('com.apple.application-identifier'),
+      );
+      expect(claimed('com.apple.developer.team-identifier')).toBe(
+        granted('com.apple.developer.team-identifier'),
+      );
+      expect(appleAppLinks().applinks.details[0]?.appIDs).toContain(
+        claimed('com.apple.application-identifier'),
+      );
+      expect(signed).toContain('<string>applinks:app.openknowledge.com</string>');
+    },
+  );
+
   test('fails closed when a packaging template loses a required anchor', () => {
     expect(() => createVariantNsisInclude('openknowledge://', 'beta')).toThrow(/registry key/);
-    expect(() => createVariantPostInstall('ln -sf "$OK_WRAPPER" /usr/bin/ok', 'beta')).toThrow(
-      /open-knowledge install command/,
+    expect(() => createVariantPostInstall('ln -sf "$OK_WRAPPER" /usr/bin/ok\n', 'beta')).toThrow(
+      /openknowledge install command/,
     );
-    expect(() => createVariantPostRemove('missing', 'beta')).toThrow(/removal loop/);
+    expect(() =>
+      createVariantPostInstall('install_cli_link "$OK_WRAPPER" /usr/bin/openknowledge\n', 'beta'),
+    ).toThrow(/retired command link cleanup/);
+    expect(() => createVariantPostRemove('missing', 'beta')).toThrow(/CLI removal/);
     expect(() => createLocalEntitlements('<dict/>')).toThrow(/associated-domains/);
-    expect(() => createVariantHelperInfo('OpenKnowledge Server', 'beta')).toThrow(
+    expect(() => createVariantHelperInfo('OpenKnowledge Server', 'beta', '1.2.3')).toThrow(
       /bundle identifier/,
     );
   });
 });
 
-const WRAPPER_CELLS = Object.keys(DESKTOP_VARIANTS).flatMap((variant) =>
-  ['--linux', '--win', '--mac'].flatMap((target) =>
-    (['darwin', 'win32', 'linux'] as const).map((platform) => ({ variant, target, platform })),
-  ),
-);
+const WRAPPER_CELLS = Object.keys(DESKTOP_VARIANTS)
+  .filter((variant) => variant !== 'cloud')
+  .flatMap((variant) =>
+    ['--linux', '--win', '--mac'].flatMap((target) =>
+      (['darwin', 'win32', 'linux'] as const).map((platform) => ({ variant, target, platform })),
+    ),
+  );
 
 describe('electron-builder wrapper execution', () => {
   const baseRebuild = parseYaml(
@@ -548,6 +619,11 @@ describe('electron-builder wrapper execution', () => {
         '--config',
         '.variant-build/electron-builder.yml',
       ];
+      expect(JSON.parse(readFileSync(join(fixture, 'prepare-sqlite.json'), 'utf8'))).toEqual([
+        target,
+        '--publish',
+        'never',
+      ]);
       expect(JSON.parse(readFileSync(join(fixture, 'spawn.json'), 'utf8'))).toEqual({
         command: process.execPath,
         args: [entry, ...args],
@@ -573,13 +649,29 @@ describe('electron-builder wrapper execution', () => {
       expect(readFileSync(join(fixture, '.variant-build/rpm-posttrans.sh'), 'utf8')).toContain(
         `/opt/${DESKTOP_VARIANTS[variant as keyof typeof DESKTOP_VARIANTS].productName}/`,
       );
-      if (target === '--mac') {
+      if (target === '--mac' && variant !== 'oss') {
         const manifest = parseYaml(
           readFileSync(join(fixture, 'dist-desktop/latest-mac.yml'), 'utf8'),
         );
         expect(manifest.minimumSystemVersion).toBe(MAC_UPDATE_MINIMUM_DARWIN_VERSION);
         expect(manifest.version).toBe('1.0.0');
       }
+    },
+  );
+
+  test.each<NodeJS.Platform>(['linux', 'win32', 'darwin'])(
+    'a bare --dir build on %s keeps host targeting and skips dependency rebuilds only on Linux',
+    async (platform) => {
+      const args = ['--dir', '--publish', 'never'];
+      const { fixture, result } = await runBuilder(args, 0, false, platform);
+      expect(result.status, result.stderr).toBe(0);
+      for (const file of ['prepare-sqlite.json', 'sqlite-driver.json']) {
+        expect(JSON.parse(readFileSync(join(fixture, file), 'utf8'))).toEqual(args);
+      }
+      const generated = parseBuilderConfig(
+        readFileSync(join(fixture, '.variant-build/electron-builder.yml'), 'utf8'),
+      );
+      expect(generated.npmRebuild).toBe(platform === 'linux' ? false : baseRebuild);
     },
   );
 
@@ -590,6 +682,7 @@ describe('electron-builder wrapper execution', () => {
       false,
       'darwin',
       'stable',
+      {},
       false,
     );
     expect(result.status).toBe(1);
@@ -615,6 +708,7 @@ describe('electron-builder wrapper execution', () => {
       false,
       'darwin',
       'stable',
+      {},
       false,
     );
     expect(result.status).toBe(7);
@@ -631,11 +725,36 @@ describe('electron-builder wrapper execution', () => {
     expect(result.status).toBe(1);
     expect(result.stderr).toContain('electron-builder terminated by SIGTERM');
   });
+});
 
-  test('the direct Linux overlay disables native rebuilds as well', () => {
-    const overlay = parseYaml(
-      readFileSync(join(desktopRoot, 'electron-builder.linux.yml'), 'utf8'),
-    );
-    expect(overlay.npmRebuild).toBe(false);
+test('OSS packages only its own identity and protocol without vendor metadata', () => {
+  const source = readFileSync(resolve(desktopRoot, 'electron-builder.yml'), 'utf8');
+  const config = createVariantBuilderConfig(
+    parseBuilderConfig(source),
+    'oss',
+    { ...paths, profileAvailable: true },
+    '0.0.0-unknown',
+  );
+  expect(config).toMatchObject({
+    appId: 'com.openknowledge.oss',
+    productName: 'OpenKnowledge-OSS',
+    extraMetadata: { name: 'openknowledge-oss-desktop', version: '0.0.0-unknown' },
+    protocols: [{ schemes: ['openknowledge-oss'] }],
+    mac: {
+      helperBundleId: 'com.openknowledge.oss.helper',
+      entitlements: paths.localEntitlementsPath,
+      identity: null,
+    },
+    linux: { executableName: 'openknowledge-oss' },
+    nsis: { guid: '67f2fbd0-b651-4b0c-b1de-3a1d58eadd39' },
   });
+  expect(config).not.toHaveProperty('fileAssociations');
+  expect(config.mac).not.toHaveProperty('provisioningProfile');
+  expect(config.publish).toEqual([]);
+  expect(
+    createVariantPostInstall(
+      readFileSync(resolve(desktopRoot, 'build/deb-postinst.sh'), 'utf8'),
+      'oss',
+    ),
+  ).not.toContain('RETIRED_LINK');
 });

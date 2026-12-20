@@ -15,6 +15,8 @@ generated:
 
 This file explains how to install OpenKnowledge in a container from a portable release. It gives each command that you type, in order. It also names each thing on your machine that a command reads, writes or creates.
 
+Warning: this release follows the v1 line of upstream OpenKnowledge, and the container kit is not yet ported to it. Upstream 1.x serves only the local machine and has no Git sync, so the container steps below do not give a working server. Use the last portable release of the v0 line for a container. For the desktop app on a Mac, see [deploy/docs/desktop-mac.md](deploy/docs/desktop-mac.md).
+
 The installer kit is the two directories `deploy/` and `scripts/tenant/`. [deploy/docs/deployment.md](deploy/docs/deployment.md) is the reference for the kit. This file is the walk-through for a developer who wants to know the footprint and the components.
 
 How to read this file:
@@ -117,12 +119,12 @@ Port, user ID and project name examples repeat values from the table. Review the
 
 | Fact | Value | Source |
 |---|---|---|
-| Portable release tag | `portable-v0.3.10` | Target release for this file. The release repository holds this tag. `git ls-remote --tags https://github.com/<organization>/<repository>.git 'portable-v*'` lists the tags of the release repository, with or without a clone. Without a network path, `git ls-remote --tags <bundle> 'portable-v*'` lists the tags of the bundle file. |
-| Portable version | `0.3.10` | The release tag without `portable-v` |
-| Upstream version | `0.89.21` | `ARG OK_VERSION` in `deploy/Dockerfile` |
+| Portable release tag | `portable-v0.4.0` | Target release for this file. The release repository holds this tag. `git ls-remote --tags https://github.com/<organization>/<repository>.git 'portable-v*'` lists the tags of the release repository, with or without a clone. Without a network path, `git ls-remote --tags <bundle> 'portable-v*'` lists the tags of the bundle file. |
+| Portable version | `0.4.0` | The release tag without `portable-v` |
+| Upstream version | `1.1.0` | `ARG OK_VERSION` in `deploy/Dockerfile` |
 | Image tag | `open-knowledge:<upstream version>-p<portable version>` | The "Release identity" format in `deploy/docs/deployment.md`, with this release's versions |
-| Base image | `node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54` | `ARG NODE_IMAGE` in `deploy/Dockerfile` |
-| Node.js in the base image | `v24.22.3` | `node --version` in the image |
+| Base image | `node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202` | `ARG NODE_IMAGE` in `deploy/Dockerfile` |
+| Node.js in the base image | `v24.24.0` | `node --version` in the image |
 | Earlier observed image | The image of an earlier release | The observations below predate this release. The smoke checks use that image, not a new pin. |
 | Tested tools | Linux `x86_64`, Git `2.39.5`, Docker Engine `29.7.2`, buildx `v0.36.1`, Compose `v5.5.0` | Versions from the earlier observations, not minimum requirements |
 | npm used for the signature check | `10.9.8` | The [launcher checklist](deploy/docs/hardening.md#mcp-client-launcher) explains the project-local signature check. |
@@ -130,9 +132,9 @@ Port, user ID and project name examples repeat values from the table. Review the
 | MCP tool count | 19 | Earlier connection check and `packages/server/src/mcp/tools` |
 | Dockerfile frontend image | `docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e` | The `# syntax=` line of `deploy/Dockerfile` |
 | Scanner version | `1.9.0` | `BETTERLEAKS_VERSION=` in `scripts/tenant/scan.sh` |
-| npm tarball of the native addons | `open-knowledge-<upstream version>.tgz` from `registry.npmjs.org` | Stage `native` of `deploy/Dockerfile` |
-| Tarball sha512 | `sha512-JxxFMn1Kl6Vqk9bHFRIqgfo4Oe/pCIyuqpCvaL34a1ZW0lQRHjTnNVT9iCJQSZyRNoWARBxxpLvP1wvJLt9v3g==` | `ARG OK_NPM_INTEGRITY` in `deploy/Dockerfile` |
-| pnpm version | `12.8.1` | `packageManager` in `package.json` |
+| npm tarball of the native addons | `openknowledge-<upstream version>.tgz` of `@inkeep/openknowledge` from `registry.npmjs.org` | Stage `native` of `deploy/Dockerfile` |
+| Tarball sha512 | `sha512-ivvwz9KkxrKjBQl1/U5syP0ni8L42JqocM5D6DyoCxRErTIBRIupx40qpUoKVVliG6nXLXj1OdUvCDqOo52OQw==` | `ARG OK_NPM_INTEGRITY` in `deploy/Dockerfile` |
+| pnpm version | `12.29.0` | `packageManager` in `package.json` |
 | Port in the container | `8080` | `PORT` in `deploy/compose.yaml`, `EXPOSE` in `deploy/Dockerfile` |
 | Default published address and port | `127.0.0.1:8080` | `OK_PUBLISH_ADDRESS` and `OK_PUBLISH_PORT` in `deploy/compose.yaml` |
 | User ID and group ID in the container | `10001` | `ARG OK_UID` and `ARG OK_GID` in `deploy/Dockerfile` |
@@ -176,7 +178,7 @@ These commands give you a running container with the fewest steps. They skip ste
 1. Get the source and build the image.
 
    ```sh
-   RELEASE_TAG=portable-v0.3.10
+   RELEASE_TAG=portable-v0.4.0
    git clone --branch "$RELEASE_TAG" https://github.com/<organization>/<repository>.git open-knowledge
    cd open-knowledge
    UPSTREAM_VERSION=$(awk -F= '/^ARG OK_VERSION=/ { print $2; exit }' deploy/Dockerfile)
@@ -323,7 +325,7 @@ This step changes nothing on the machine.
 Clone the release repository at the release tag. The tag gives you one fixed commit of the branch `portable`.
 
 ```sh
-RELEASE_TAG=portable-v0.3.10
+RELEASE_TAG=portable-v0.4.0
 git clone --branch "$RELEASE_TAG" https://github.com/<organization>/<repository>.git open-knowledge
 cd open-knowledge
 git describe --tags

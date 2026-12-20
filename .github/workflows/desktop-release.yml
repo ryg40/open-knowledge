@@ -1,6 +1,7 @@
 name: Desktop release
+run-name: Desktop release ${{ github.event.client_payload.release_tag || inputs.release_tag }}
 
-# Builds + signs + publishes EVERY desktop installer for an Open Knowledge
+# Builds + signs + publishes EVERY desktop installer for an OpenKnowledge
 # release — macOS DMG/ZIP, Windows NSIS x64/arm64, Linux deb/rpm x64/arm64 —
 # then promotes the GitHub Release from draft → published so it appears in
 # the .atom feed.
@@ -33,23 +34,22 @@ name: Desktop release
 # publish mode, so the fan-in uploads those alongside the installers.
 #
 #   - repository_dispatch (event_type: desktop-release) — primary cascade
-#     from release.yml (beta) and promote-stable.yml (stable). The
-#     upstream creates the GitHub Release as --draft (so it stays out
-#     of the .atom feed until every installer + channel manifest is
-#     uploaded) and dispatches this workflow with
-#     client_payload.{release_tag, ref}. We do not use `release: published`
-#     for the cascade because the upstream gh release create runs as
-#     GITHUB_TOKEN, and GitHub suppresses workflow runs from
-#     GITHUB_TOKEN-authored release events. repository_dispatch is the
-#     documented exemption.
-#     See https://docs.github.com/en/actions/concepts/security/github_token.
-# Required secrets, held in the release-signing environment (main only):
+#     from release.yml (beta) and promote-stable.yml (stable). Both
+#     upstreams create the GitHub Release as --draft (so it stays out of
+#     the .atom feed until every installer + channel manifest is uploaded)
+#     and dispatch this workflow with client_payload.{release_tag, ref}.
+#     `release: published` does not fire on draft creation; it fires only
+#     when this workflow later promotes the draft to published, and that
+#     promotion runs under GITHUB_TOKEN, so the event starts no workflow
+#     run (https://docs.github.com/en/actions/concepts/security/github_token).
+# Required secrets, held in the release-signing environment (main and v0):
 #   macOS (identical shape to desktop-build.yml):
 #     CSC_LINK / CSC_KEY_PASSWORD
 #     APPLE_ID + APPLE_APP_SPECIFIC_PASSWORD + APPLE_TEAM_ID
 #       OR APPLE_API_KEY + APPLE_API_KEY_ID [+ APPLE_API_ISSUER]
 #   Windows (Azure Trusted Signing — same names as desktop-build-win-linux.yml):
-#     secrets: AZURE_TENANT_ID / AZURE_CLIENT_ID / AZURE_CLIENT_SECRET
+#     secrets: AZURE_TENANT_ID / AZURE_CLIENT_ID (no client secret: azure/login
+#       signs in through the app's GitHub OIDC federated credential)
 #     repo variables: AZURE_SIGNING_ENDPOINT / AZURE_SIGNING_ACCOUNT /
 #       AZURE_SIGNING_PROFILE / AZURE_SIGNING_PUBLISHER (the certificate
 #       subject CN, e.g. "Inkeep, Inc." — azureSignOptions.publisherName is
@@ -82,9 +82,9 @@ on:
   # Primary cascade from release.yml (beta) and promote-stable.yml (stable).
   # Both fire repository_dispatch event_type=desktop-release with
   # client_payload.{release_tag, ref} after creating the GitHub Release
-  # as --draft. We cannot use `release: published` for this cascade
-  # because GitHub suppresses workflow runs from GITHUB_TOKEN-authored
-  # release events; repository_dispatch is the documented exemption.
+  # as --draft (`release: published` does not fire on draft creation; this
+  # workflow promotes the draft after uploading the installers, under
+  # GITHUB_TOKEN, so that `release: published` event starts no workflow run).
   repository_dispatch:
     types: [desktop-release]
   workflow_dispatch:
@@ -113,6 +113,125 @@ env:
   TURBO_TELEMETRY_DISABLED: 1
 
 jobs:
+  # Once this run passes prepare, on main: cancels this run itself when a newer
+  # beta of the same major is already published or has passed prepare, unless
+  # one of its own signing jobs has started; otherwise cancels any older beta
+  # whose run is waiting for the release-signing approval, only while every
+  # signing job of that run is still waiting, re-read just before the cancel,
+  # which leaves a window of a few seconds in which an approval can land. A
+  # stable or point release, a run whose title names no tag, and a beta
+  # approved before a newer one appeared are never cancelled.
+  supersede-waiting-betas:
+    needs: prepare
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    cache-mode: none
+    continue-on-error: true
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    outputs:
+      superseded: ${{ steps.supersede.outputs.superseded }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .node-version
+            .github/scripts/signing-approval-ping.mjs
+            .github/scripts/supersede-waiting-betas.mjs
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Cancel older betas still waiting for signing approval
+        id: supersede
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.client_payload.release_tag || inputs.release_tag }}
+          RUN_ID: ${{ github.run_id }}
+        run: node .github/scripts/supersede-waiting-betas.mjs
+
+  # Links what this release changes (the compare from the previous published
+  # release of the same channel) in the run summary. Its own job, because a
+  # job's summary shows only once the job finishes: this one finishes in
+  # seconds, while signing still waits for approval.
+  release-changes-summary:
+    runs-on: ubuntu-26.04
+    cache-mode: none
+    continue-on-error: true
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .node-version
+            .github/scripts/signing-approval-ping.mjs
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Link what this release changes in the run summary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.client_payload.release_tag || inputs.release_tag }}
+          SUMMARY_ONLY: "true"
+        run: node .github/scripts/signing-approval-ping.mjs
+
+
+  # Pings the release-signing reviewers on Slack each time this run's signing
+  # jobs go from none waiting to some waiting for the environment's approval.
+  # Every signing job needs prepare, so they wait together and one approval
+  # releases them all. It runs beside
+  # the build, requests no environment and holds no signing secret; the
+  # mentions come from the RELEASE_SIGNING_SLACK_MENTIONS repository variable,
+  # and a Slack failure only warns.
+  signing-approval-ping:
+    continue-on-error: true
+    needs: supersede-waiting-betas
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-26.04
+    cache-mode: none
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .node-version
+            .github/scripts/signing-approval-ping.mjs
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+
+      - name: Ping the reviewers while signing waits for approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLACK_RELEASES_WEBHOOK_URL: ${{ secrets.SLACK_RELEASES_WEBHOOK_URL }}
+          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+          SUPERSEDED: ${{ needs.supersede-waiting-betas.outputs.superseded }}
+          RELEASE_SIGNING_SLACK_MENTIONS: ${{ vars.RELEASE_SIGNING_SLACK_MENTIONS }}
+          RELEASE_TAG: ${{ github.event.client_payload.release_tag || inputs.release_tag }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: node .github/scripts/signing-approval-ping.mjs
+
   # Resolves the channel/version from the tag and builds the platform-neutral
   # workspace ONCE for the Windows/Linux packagers. The CLI build chain uses
   # `cp -r`/`mkdir -p` bash-isms that don't survive a Windows runner's default
@@ -210,7 +329,7 @@ jobs:
             echo "::error::Tag $RELEASE_TAG is missing the .N suffix — beta releases must be tagged -beta.N (e.g. -beta.0, -beta.1) so electron-updater's cascade walk can order them. See packages/desktop/README.md beta-channel runbook."
             exit 1
           elif [[ "$VERSION" == *-* ]]; then
-            echo "::error::Unsupported prerelease ID in tag $RELEASE_TAG — desktop releases accept only -beta.N."
+            echo "::error::Unsupported prerelease ID in tag $RELEASE_TAG — this public publisher accepts only -beta.N. Cloud prereleases are built and published here by agents-private's ok-cloud workflow."
             exit 1
           else
             {
@@ -314,7 +433,7 @@ jobs:
           guard="$RUNNER_TEMP/shipped-fix-containment"
           rm -rf "$guard"
           mkdir -p "$guard"
-          git archive "$GITHUB_SHA" .github/scripts/shipped-fix-containment.mjs scripts/git-clean-env.mjs | tar -x -C "$guard"
+          git archive "$GITHUB_SHA" .github/scripts/shipped-fix-containment.mjs .github/scripts/release-line.mjs scripts/git-clean-env.mjs | tar -x -C "$guard"
           args=(--candidate "refs/tags/${RELEASE_TAG}" --label "$RELEASE_TAG")
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
             args+=(--allow-published-repair "$RELEASE_TAG")
@@ -442,7 +561,7 @@ jobs:
           rustup toolchain install --no-self-update
           rustc -vV
 
-      # PRD-6650: no release commits a version (release.yml's header
+      # No release commits a version (release.yml's header
       # describes the transient override), so workspace package.json
       # files on disk at the tagged SHA always lag the release tag.
       # `tsdown` inlines `import pkgJson from "../package.json"` into
@@ -465,7 +584,7 @@ jobs:
 
       - name: Build workspace (produces packages/cli/dist for extraResources)
         run: |
-          pnpm exec turbo run build --filter=@inkeep/open-knowledge --cache=local:,remote:
+          pnpm exec turbo run build --filter='@inkeep/open-knowledge-desktop^...' --cache=local:,remote:
 
       - name: Assert the native-config binary set
         env:
@@ -483,10 +602,10 @@ jobs:
       #
       # core/server dist are load-bearing: `build:desktop` (electron-vite) in
       # the packaging jobs bundles the desktop main process + app renderer
-      # source, which import `@inkeep/open-knowledge-core` and
-      # `@inkeep/open-knowledge-server`. Those resolve via `exports` to
+      # source, which import `@inkeep/openknowledge-core` and
+      # `@inkeep/openknowledge-server`. Those resolve via `exports` to
       # `./dist/index.mjs`; without the built dist here, electron-vite fails
-      # with "Rolldown failed to resolve import @inkeep/open-knowledge-core".
+      # with "Rolldown failed to resolve import @inkeep/openknowledge-core".
       # The packaging jobs can't rebuild them (the Windows job's default shell
       # can't run the CLI build chain's `cp -r` bash-isms), so prepare builds
       # everything once and ships the dist forward.
@@ -496,8 +615,12 @@ jobs:
           name: workspace-bundle
           path: |
             packages/cli/dist/
+            packages/cli/project/
             packages/core/dist/
             packages/server/dist/
+            packages/daemon/dist/
+            packages/local-brain/dist/
+            packages/sqlite-storage/dist/
             packages/native-config/index.js
             packages/native-config/index.d.ts
             packages/native-config/*.node
@@ -505,12 +628,17 @@ jobs:
           if-no-files-found: error
           include-hidden-files: true
 
-  # Deliberately does NOT `needs: prepare` — the mac job is self-contained
-  # (own workspace build, no bundle consumption) and is the longest job in
-  # the pipeline, so serializing it behind prepare would add prepare's whole
-  # runtime to every cut. It re-runs the cheap channel detection itself; the
-  # two copies of that step live in one file and must stay in lockstep.
+  # Waits for prepare so that every signing job reaches the release-signing
+  # approval together and one approval releases them all: build-windows needs
+  # prepare's workspace bundle, and an approval given while build-macos alone
+  # was waiting left Windows asking again. The mac job is otherwise
+  # self-contained (own workspace build, no bundle consumption); waiting costs
+  # prepare's runtime, about 3 minutes, only when someone approves within that
+  # time. It still re-runs the cheap channel detection itself, a copy of
+  # prepare's that must stay in lockstep; reading prepare's outputs instead
+  # would remove the copy and is a separate change.
   build-macos:
+    needs: prepare
     strategy:
       fail-fast: false
       matrix:
@@ -536,6 +664,7 @@ jobs:
       # (job outputs from non-skipped steps are still exported).
       smoke_verdict: ${{ steps.dmg_smoke.outputs.verdict }}
       smoke_reason: ${{ steps.dmg_smoke.outputs.reason }}
+      post_sign_verdict: ${{ steps.post_sign_smoke.outputs.verdict }}
     steps:
       - name: Start packaging deadline
         env:
@@ -548,9 +677,9 @@ jobs:
         with:
           ref: ${{ github.event.client_payload.release_tag || inputs.release_tag }}
 
-      # Lockstep twin of the prepare job's step (see this job's header for why
-      # it exists twice) — same tag → same outputs, so `steps.channel.*` here
-      # and `needs.prepare.outputs.*` elsewhere always agree.
+      # Lockstep twin of the prepare job's step (see this job's header) — same
+      # tag → same outputs, so `steps.channel.*` here and
+      # `needs.prepare.outputs.*` elsewhere always agree.
       - name: Detect channel from release tag
         id: channel
         env:
@@ -581,6 +710,7 @@ jobs:
               echo "variant=stable"
               echo "version=$VERSION"
             } >> "$GITHUB_OUTPUT"
+            echo "OK_DESKTOP_VARIANT=stable" >> "$GITHUB_ENV"
           fi
 
       - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
@@ -614,7 +744,7 @@ jobs:
             echo "packages/app/package.json defines no i18n:compile script, so this build compiles no i18n catalogs"
           fi
 
-      # PRD-6650: same override as prepare, for the workspace build THIS job
+      # Same override as prepare, for the workspace build THIS job
       # does (the mac job stays self-contained on the proven signed-DMG path
       # rather than consuming the ubuntu-built bundle — see the prepare job's
       # header). Mirrors release.yml exactly so the workflows stay in lockstep.
@@ -637,7 +767,7 @@ jobs:
 
       - name: Build workspace (produces packages/cli/dist/public for extraResources)
         run: |
-          pnpm exec turbo run build --filter=@inkeep/open-knowledge --cache=local:,remote:
+          pnpm exec turbo run build --filter='@inkeep/open-knowledge-desktop^...' --cache=local:,remote:
 
       - name: Assert the native-config binary set
         run: |
@@ -684,7 +814,19 @@ jobs:
 
       - name: Build desktop main/preload/renderer
         working-directory: packages/desktop
-        run: pnpm run build:desktop
+        env:
+          OK_CLOUD_ORIGIN: ${{ vars.OK_CLOUD_ORIGIN || 'https://app.openknowledge.com' }}
+          BUILD_VERSION: ${{ steps.channel.outputs.version }}
+          OK_DESKTOP_BUILD_PURPOSE: distribution
+        run: |
+          if node -e 'process.exit(Object.hasOwn(require("./package.json").scripts,"build:desktop:official") ? 0 : 1)'; then
+            test -s scripts/compile-desktop.mjs
+            test -s scripts/run-electron-builder.mjs
+            pnpm run build:desktop:official
+          else
+            node -e 'if (require("node:fs").existsSync("scripts/compile-desktop.mjs") || !require("./package.json").scripts["build:desktop"]?.includes("electron-vite build")) throw Error("Incomplete desktop checkout")'
+            pnpm run build:desktop
+          fi
 
       - name: Validate variant provisioning profile
         if: steps.channel.outputs.variant == 'beta'
@@ -872,6 +1014,8 @@ jobs:
           BUILD_VERSION: ${{ steps.channel.outputs.version }}
           BUILD_CHANNEL: ${{ steps.channel.outputs.channel }}
           GITHUB_WORKFLOW_SHA: ${{ github.workflow_sha }}
+          OK_CLOUD_ORIGIN: ${{ vars.OK_CLOUD_ORIGIN || 'https://app.openknowledge.com' }}
+          OK_DESKTOP_BUILD_PURPOSE: distribution
           PKG_CMD: 'rm -rf dist-desktop && pnpm exec node "$DESKTOP_PACKAGER" --mac --publish never --config.extraMetadata.version="${BUILD_VERSION}"'
         working-directory: packages/desktop
         run: |
@@ -884,7 +1028,7 @@ jobs:
           # own metadata. But it does NOT reach the CLI bundle's
           # compile-time-inlined PACKAGE_VERSION, which is baked in at Build
           # time, so the workspace-wide on-disk override step above is what
-          # makes it match the tag. See PRD-6650.
+          # makes it match the tag.
           set -euo pipefail
           WRAPPER="${RUNNER_TEMP}/retry-transient.mjs"
           WRAPPER_TMP="${WRAPPER}.tmp.$$"
@@ -1055,6 +1199,64 @@ jobs:
           # on both non-pass verdicts without any branching here.
           node "$DRIVER" "$DMG"
 
+      - name: Post-sign smoke of the nested apps, the keychain and the login item
+        id: post_sign_smoke
+        working-directory: packages/desktop
+        env:
+          PRODUCT_NAME: ${{ matrix.variant == 'beta' && 'OpenKnowledge Beta' || 'OpenKnowledge' }}
+        run: |
+          set -euo pipefail
+          if [[ ! -f scripts/menubar.mjs ]]; then
+            echo "verdict=exempt" >> "$GITHUB_OUTPUT"
+            echo "::notice::This release ref predates the menu bar in public builds, so this build ships without the post-sign smoke."
+            exit 0
+          fi
+          node --input-type=module - "dist-desktop/mac-arm64/${PRODUCT_NAME}.app" "$PRODUCT_NAME" <<'WARM' || true
+          import { homedir } from 'node:os';
+          import { resolve } from 'node:path';
+          import { pathToFileURL } from 'node:url';
+          const [, app, productName] = process.argv.slice(1);
+          const { bundlePaths, startAtLogin } = await import(
+            pathToFileURL(resolve('scripts/post-sign-smoke.mjs')).href
+          );
+          const paths = bundlePaths(app, productName);
+          const started = Date.now();
+          const answered = (attempt, answer) =>
+            console.log(
+              `first start: the background process answered ${Date.now() - started} ms after the first start-at-login call (attempt ${attempt}, ${answer})`,
+            );
+          for (let attempt = 1; ; attempt += 1) {
+            try {
+              startAtLogin(paths, homedir(), 'background');
+              answered(attempt, 'changed');
+              break;
+            } catch (error) {
+              if (/"code": "icon_off"/.test(error.message)) {
+                answered(attempt, 'refused while the icon setting is off');
+                break;
+              }
+              if (Date.now() - started >= 90_000) {
+                console.log(`::warning::first start: no answer within 90 s: ${error.message}`);
+                break;
+              }
+              console.log(`first start: attempt ${attempt} ended without an answer: ${error.message}`);
+              await new Promise((done) => setTimeout(done, 1_000));
+            }
+          }
+          WARM
+          if node scripts/post-sign-smoke.mjs "dist-desktop/mac-arm64/${PRODUCT_NAME}.app" "$PRODUCT_NAME"; then
+            echo "verdict=pass" >> "$GITHUB_OUTPUT"
+          else
+            echo "verdict=fail" >> "$GITHUB_OUTPUT"
+            shopt -s nullglob
+            for log in "$HOME"/.openknowledge*/logs/background-host.log; do
+              echo "::group::${log} (last 200 lines)"
+              tail -n 200 "$log"
+              echo "::endgroup::"
+            done
+            exit 1
+          fi
+
       # Stage the smoked outputs for the fan-in publisher. The channel
       # manifest glob (`*-mac.yml`) matches exactly the file the channel flag
       # produced (latest-mac.yml or beta-mac.yml) — electron-builder writes no
@@ -1101,6 +1303,7 @@ jobs:
     permissions:
       # See build-macos — packaging jobs are read-only by design.
       contents: read
+      id-token: write
     defaults:
       run:
         shell: bash
@@ -1127,9 +1330,7 @@ jobs:
 
       - name: Install dependencies
         env:
-          # Rebuild native modules against Electron's Node ABI — mirrors the
-          # mac job.
-          ELECTRON_SKIP_REBUILD: "0"
+          ELECTRON_SKIP_REBUILD: "1"
         run: pnpm install --frozen-lockfile
 
       - name: Compile the i18n catalogs from the .po files this build ships
@@ -1190,17 +1391,68 @@ jobs:
 
       - name: Build desktop main/preload/renderer
         working-directory: packages/desktop
-        run: pnpm run build:desktop
+        env:
+          OK_CLOUD_ORIGIN: ${{ vars.OK_CLOUD_ORIGIN || 'https://app.openknowledge.com' }}
+          BUILD_VERSION: ${{ needs.prepare.outputs.version }}
+          OK_DESKTOP_BUILD_PURPOSE: distribution
+        run: |
+          if node -e 'process.exit(Object.hasOwn(require("./package.json").scripts,"build:desktop:official") ? 0 : 1)'; then
+            test -s scripts/compile-desktop.mjs
+            test -s scripts/run-electron-builder.mjs
+            pnpm run build:desktop:official
+          else
+            node -e 'if (require("node:fs").existsSync("scripts/compile-desktop.mjs") || !require("./package.json").scripts["build:desktop"]?.includes("electron-vite build")) throw Error("Incomplete desktop checkout")'
+            pnpm run build:desktop
+          fi
+
+      - name: Require the Azure Trusted Signing config
+        env:
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+          AZURE_SIGNING_PUBLISHER: ${{ vars.AZURE_SIGNING_PUBLISHER }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [[ -n "${AZURE_TENANT_ID:-}" ]] || missing+=(AZURE_TENANT_ID)
+          [[ -n "${AZURE_CLIENT_ID:-}" ]] || missing+=(AZURE_CLIENT_ID)
+          [[ -n "${AZURE_SIGNING_ENDPOINT:-}" ]] || missing+=(AZURE_SIGNING_ENDPOINT)
+          [[ -n "${AZURE_SIGNING_ACCOUNT:-}" ]] || missing+=(AZURE_SIGNING_ACCOUNT)
+          [[ -n "${AZURE_SIGNING_PROFILE:-}" ]] || missing+=(AZURE_SIGNING_PROFILE)
+          [[ -n "${AZURE_SIGNING_PUBLISHER:-}" ]] || missing+=(AZURE_SIGNING_PUBLISHER)
+          if [[ ${#missing[@]} -gt 0 ]]; then
+            echo "::error::Cannot publish unsigned Windows installers — missing Azure Trusted Signing config: ${missing[*]}. Set AZURE_TENANT_ID and AZURE_CLIENT_ID in the release-signing environment and the AZURE_SIGNING_* repo variables (RELEASES.md, Signing credentials), or use desktop-build-win-linux.yml for unsigned internal-QA builds."
+            exit 1
+          fi
+          echo "::notice::Azure Trusted Signing config present — building SIGNED installers."
+
+      - name: Sign in to Azure through the GitHub OIDC federated credential
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      - name: Fetch the Trusted Signing token while the OIDC assertion is fresh
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          az account get-access-token --resource https://codesigning.azure.net --output none
+          if ($LASTEXITCODE -ne 0) {
+            throw "Signed in to Azure, but the Azure CLI could not get a Trusted Signing token: the GitHub OIDC assertion may have expired since the sign-in, or the Azure CLI failed. Re-run the job (RELEASES.md, Signing credentials)."
+          }
 
       # Signing is REQUIRED here, unlike desktop-build-win-linux.yml's
       # optional-signing QA builds — see the workflow header for why unsigned
       # Windows installers are never published. Secrets: AZURE_TENANT_ID /
-      # AZURE_CLIENT_ID / AZURE_CLIENT_SECRET; repo variables:
+      # AZURE_CLIENT_ID; repo variables:
       # AZURE_SIGNING_ENDPOINT / AZURE_SIGNING_ACCOUNT / AZURE_SIGNING_PROFILE
       # / AZURE_SIGNING_PUBLISHER (Azure Trusted Signing endpoint URL,
       # code-signing account name, certificate profile name, certificate
-      # subject CN — procurement outputs). electron-builder's Azure path reads
-      # the three AZURE_* env vars via @azure/identity's EnvironmentCredential;
+      # subject CN — procurement outputs). electron-builder's Azure path signs
+      # through the Azure CLI session azure/login opened over GitHub OIDC;
       # the four azureSignOptions fields address the signing account. All FOUR
       # fields are schema-required (app-builder-lib scheme.json,
       # WindowsAzureSigningConfiguration.required) — omit one and
@@ -1215,9 +1467,6 @@ jobs:
       - name: Package NSIS installers (x64 + arm64, signed)
         working-directory: packages/desktop
         env:
-          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
-          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
-          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
           AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
           AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
           AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
@@ -1225,22 +1474,11 @@ jobs:
           BUILD_VERSION: ${{ needs.prepare.outputs.version }}
           BUILD_CHANNEL: ${{ env.UPDATER_CHANNEL }}
           GITHUB_WORKFLOW_SHA: ${{ github.workflow_sha }}
+          OK_CLOUD_ORIGIN: ${{ vars.OK_CLOUD_ORIGIN || 'https://app.openknowledge.com' }}
+          OK_DESKTOP_BUILD_PURPOSE: distribution
           PKG_CMD: 'rm -rf dist-desktop && pnpm exec node "$DESKTOP_PACKAGER" --win --publish never --config.extraMetadata.version="${BUILD_VERSION}" --config.win.azureSignOptions.endpoint="${AZURE_SIGNING_ENDPOINT}" --config.win.azureSignOptions.codeSigningAccountName="${AZURE_SIGNING_ACCOUNT}" --config.win.azureSignOptions.certificateProfileName="${AZURE_SIGNING_PROFILE}" --config.win.azureSignOptions.publisherName="${AZURE_SIGNING_PUBLISHER}"'
         run: |
           set -euo pipefail
-          missing=()
-          [[ -n "${AZURE_TENANT_ID:-}" ]] || missing+=(AZURE_TENANT_ID)
-          [[ -n "${AZURE_CLIENT_ID:-}" ]] || missing+=(AZURE_CLIENT_ID)
-          [[ -n "${AZURE_CLIENT_SECRET:-}" ]] || missing+=(AZURE_CLIENT_SECRET)
-          [[ -n "${AZURE_SIGNING_ENDPOINT:-}" ]] || missing+=(AZURE_SIGNING_ENDPOINT)
-          [[ -n "${AZURE_SIGNING_ACCOUNT:-}" ]] || missing+=(AZURE_SIGNING_ACCOUNT)
-          [[ -n "${AZURE_SIGNING_PROFILE:-}" ]] || missing+=(AZURE_SIGNING_PROFILE)
-          [[ -n "${AZURE_SIGNING_PUBLISHER:-}" ]] || missing+=(AZURE_SIGNING_PUBLISHER)
-          if [[ ${#missing[@]} -gt 0 ]]; then
-            echo "::error::Cannot publish unsigned Windows installers — missing Azure Trusted Signing config: ${missing[*]}. Set the AZURE_* secrets in the release-signing environment and the AZURE_SIGNING_* repo variables (see the workflow header), or use desktop-build-win-linux.yml for unsigned internal-QA builds."
-            exit 1
-          fi
-          echo "::notice::Azure Trusted Signing credentials present — building SIGNED installers."
           WRAPPER="${RUNNER_TEMP}/retry-transient.mjs"
           WRAPPER_TMP="${WRAPPER}.tmp.$$"
           export DESKTOP_PACKAGER="${RUNNER_TEMP}/package-desktop.mjs"
@@ -1540,7 +1778,19 @@ jobs:
 
       - name: Build desktop main/preload/renderer
         working-directory: packages/desktop
-        run: pnpm run build:desktop
+        env:
+          OK_CLOUD_ORIGIN: ${{ vars.OK_CLOUD_ORIGIN || 'https://app.openknowledge.com' }}
+          BUILD_VERSION: ${{ needs.prepare.outputs.version }}
+          OK_DESKTOP_BUILD_PURPOSE: distribution
+        run: |
+          if node -e 'process.exit(Object.hasOwn(require("./package.json").scripts,"build:desktop:official") ? 0 : 1)'; then
+            test -s scripts/compile-desktop.mjs
+            test -s scripts/run-electron-builder.mjs
+            pnpm run build:desktop:official
+          else
+            node -e 'if (require("node:fs").existsSync("scripts/compile-desktop.mjs") || !require("./package.json").scripts["build:desktop"]?.includes("electron-vite build")) throw Error("Incomplete desktop checkout")'
+            pnpm run build:desktop
+          fi
 
       # electron-builder downloads its own `fpm`, but fpm shells out to the
       # host's `rpmbuild` to assemble an `.rpm` — and an Ubuntu runner has no
@@ -1559,12 +1809,22 @@ jobs:
       # rpm targets need `fpm`; electron-builder 26 downloads a native
       # `linux-arm64v8` build of it (see app-builder-lib's `getFpmPath`), so no
       # emulation or system fpm is involved.
+      # The Electron SQLite binding must link against the packaged app's glibc
+      # floor (2.31), not this runner's, so it is compiled inside a bullseye
+      # container before electron-builder's beforePack hook looks for it.
+      - name: Build the Electron SQLite binding at the glibc floor
+        working-directory: packages/desktop
+        run: node scripts/build-sqlite-linux-floor.mjs
+
       - name: Package ${{ matrix.targets }}
         working-directory: packages/desktop
         env:
           LINUX_TARGETS: ${{ matrix.targets }}
           VERSION: ${{ needs.prepare.outputs.version }}
+          BUILD_VERSION: ${{ needs.prepare.outputs.version }}
           GITHUB_WORKFLOW_SHA: ${{ github.workflow_sha }}
+          OK_CLOUD_ORIGIN: ${{ vars.OK_CLOUD_ORIGIN || 'https://app.openknowledge.com' }}
+          OK_DESKTOP_BUILD_PURPOSE: distribution
           PKG_CMD: 'rm -rf dist-desktop && pnpm exec node "$DESKTOP_PACKAGER" --linux ${LINUX_TARGETS} --publish never --config.extraMetadata.version="${VERSION}"'
         run: |
           set -euo pipefail
@@ -1714,11 +1974,14 @@ jobs:
     runs-on: ubuntu-26.04
     cache-mode: none
     # Sized to the upload retry envelope: 3 bounded 300s attempts + backoffs
-    # (see the upload step) plus download/verify overhead.
-    timeout-minutes: 20
+    # (see the upload step), the attestation's one 60s-delayed retry, plus
+    # download/verify overhead.
+    timeout-minutes: 25
     permissions:
       # gh release upload needs write; the workflow default is read-only.
       contents: write
+      id-token: write
+      attestations: write
     defaults:
       run:
         shell: bash
@@ -1851,7 +2114,7 @@ jobs:
             # `timeout` bounds a hung upload (headers accepted, body stalled)
             # so it becomes a retryable failure instead of silently eating
             # the whole job budget: 3×300s attempts + 60s+120s backoffs fit
-            # the 20-minute job timeout with headroom.
+            # the 25-minute job timeout with headroom.
             if timeout 300 gh release upload "$RELEASE_TAG" release-assets/* --clobber; then
               echo "Uploaded all assets to ${RELEASE_TAG} on attempt ${attempt}."
               break
@@ -1885,6 +2148,23 @@ jobs:
             exit 1
           fi
           echo "Verified: all ${#expected[@]} assets attached to ${RELEASE_TAG}."
+
+      - name: Attest build provenance for every release asset
+        id: attest
+        continue-on-error: true
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release-assets/*
+
+      - name: Wait before attesting again
+        if: success() && steps.attest.outcome == 'failure'
+        run: sleep 60
+
+      - name: Attest build provenance again after a failed attempt
+        if: success() && steps.attest.outcome == 'failure'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release-assets/*
 
   # Everything after the assets are verified on the Release: the Downloads
   # table, the draft → published flip, the stable npm dispatch, and the
@@ -2379,6 +2659,7 @@ jobs:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
           SMOKE_VERDICT: ${{ needs.build-macos.outputs.smoke_verdict }}
           SMOKE_REASON: ${{ needs.build-macos.outputs.smoke_reason }}
+          POST_SIGN_VERDICT: ${{ needs.build-macos.outputs.post_sign_verdict }}
           RESULT_PREPARE: ${{ needs.prepare.result }}
           RESULT_MACOS: ${{ needs.build-macos.result }}
           RESULT_WINDOWS: ${{ needs.build-windows.result }}
@@ -2417,7 +2698,11 @@ jobs:
           blocked=()
           [[ "${RESULT_PREPARE}" == "failure" ]] && blocked+=("release preparation")
           if [[ "${RESULT_MACOS}" == "failure" || "${RESULT_MACOS}" == "cancelled" ]] && is_required mac; then
-            blocked+=("macOS packaging")
+            if [[ "${POST_SIGN_VERDICT:-}" == "fail" ]]; then
+              blocked+=("macOS post-sign smoke")
+            else
+              blocked+=("macOS packaging")
+            fi
           fi
           if [[ "${RESULT_WINDOWS}" == "failure" || "${RESULT_WINDOWS}" == "cancelled" ]] && is_required windows; then
             blocked+=("Windows packaging")

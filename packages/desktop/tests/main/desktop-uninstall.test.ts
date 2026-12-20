@@ -1,8 +1,11 @@
-import { join } from 'node:path';
-import { describe, expect, test } from 'vitest';
+import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { brainStateFoldersDir, brainStateRoot } from '@inkeep/openknowledge-core/brain-discovery';
+import { afterEach, describe, expect, test, vi } from 'vitest';
+import { createTempDirFactory } from '../../../../test-support/temp-dir.test-helper.ts';
 import {
   buildDesktopUninstallCleanupScript,
-  collectDesktopUninstallProjectCandidates,
+  collectDesktopUninstallBrainCandidates,
   defaultDesktopUninstallLogPath,
   desktopUninstallConfirmNotice,
   desktopUninstallFailureNotice,
@@ -10,8 +13,19 @@ import {
   readDesktopUninstallLogForDisplay,
   resolveAppBundleFromExecPath,
   resolveDesktopUninstallUiPreviewMode,
-  selectDesktopUninstallProjectsByIndex,
+  selectDesktopUninstallBrainsByIndex,
 } from '../../src/main/desktop-uninstall.ts';
+
+const tempDir = createTempDirFactory(afterEach);
+
+function isolatedHome(): string {
+  const home = tempDir('ok-uninstall-');
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('USERPROFILE', home);
+  return home;
+}
+
+afterEach(() => vi.unstubAllEnvs());
 
 describe('desktop self-uninstall helpers', () => {
   test('resolves only packaged macOS .app exec paths', () => {
@@ -45,20 +59,48 @@ describe('desktop self-uninstall helpers', () => {
     ).toBe(false);
   });
 
-  test('collects open, recent, and running project candidates with .ok markers only', () => {
-    const candidates = collectDesktopUninstallProjectCandidates({
-      openProjectPaths: ['/work/open', '/work/dupe'],
-      recentProjects: [{ path: '/work/recent' }, { path: '/work/dupe' }, { path: '/work/missing' }],
-      lockDirs: ['/work/running/.ok/local', '/work/dupe/.ok/local'],
-      exists: (path) => !path.includes('missing') && path.endsWith(join('.ok')),
+  test('collects open, recent, and running brain candidates with external folder state', () => {
+    const home = isolatedHome();
+    const open = join(home, 'open');
+    const dupe = join(home, 'dupe');
+    const recent = join(home, 'recent');
+    const running = join(home, 'running');
+    for (const dir of [open, dupe, recent, running]) {
+      mkdirSync(dir);
+      mkdirSync(join(brainStateRoot(dir), '.openknowledge'), { recursive: true });
+    }
+    const candidates = collectDesktopUninstallBrainCandidates({
+      openProjectPaths: [open, dupe],
+      recentProjects: [{ path: recent }, { path: dupe }, { path: join(home, 'missing') }],
+      lockDirs: [running, dupe].map((dir) => join(dir, '.openknowledge', 'local')),
     });
 
     expect(candidates).toEqual([
-      { path: '/work/open', open: true, recent: false, running: false },
-      { path: '/work/dupe', open: true, recent: true, running: true },
-      { path: '/work/recent', open: false, recent: true, running: false },
-      { path: '/work/running', open: false, recent: false, running: true },
+      { path: open, open: true, recent: false, running: false },
+      { path: dupe, open: true, recent: true, running: true },
+      { path: recent, open: false, recent: true, running: false },
+      { path: running, open: false, recent: false, running: true },
     ]);
+  });
+
+  test('only offers safe folders with a real state directory, including earlier layouts', () => {
+    const home = isolatedHome();
+    const earlier = join(home, 'earlier');
+    const unmapped = join(brainStateFoldersDir(), 'orphan');
+    for (const dir of [earlier, unmapped])
+      mkdirSync(join(dir, '.openknowledge'), { recursive: true });
+    const link = join(home, 'link');
+    mkdirSync(link);
+    symlinkSync(join(earlier, '.openknowledge'), join(link, '.openknowledge'), 'junction');
+    const file = join(home, 'file');
+    mkdirSync(file);
+    writeFileSync(join(file, '.openknowledge'), 'keep');
+    const candidates = collectDesktopUninstallBrainCandidates({
+      openProjectPaths: [],
+      recentProjects: [earlier, home, resolve('/'), link, file].map((path) => ({ path })),
+      lockDirs: [join(unmapped, '.openknowledge', 'local')],
+    });
+    expect(candidates).toEqual([{ path: earlier, open: false, recent: true, running: false }]);
   });
 
   test('resolves a picker intent to candidates the renderer could not have widened', () => {
@@ -68,11 +110,11 @@ describe('desktop self-uninstall helpers', () => {
       { path: '/work/c', open: false, recent: false, running: true },
     ];
 
-    expect(selectDesktopUninstallProjectsByIndex(candidates, [1])).toEqual([candidates[1]]);
-    expect(selectDesktopUninstallProjectsByIndex(candidates, [])).toEqual([]);
+    expect(selectDesktopUninstallBrainsByIndex(candidates, [1])).toEqual([candidates[1]]);
+    expect(selectDesktopUninstallBrainsByIndex(candidates, [])).toEqual([]);
 
     expect(
-      selectDesktopUninstallProjectsByIndex(candidates, [
+      selectDesktopUninstallBrainsByIndex(candidates, [
         3,
         99,
         -1,
@@ -84,25 +126,25 @@ describe('desktop self-uninstall helpers', () => {
         null,
       ]),
     ).toEqual([]);
-    expect(selectDesktopUninstallProjectsByIndex(candidates, '/etc/passwd')).toEqual([]);
-    expect(selectDesktopUninstallProjectsByIndex(candidates, undefined)).toEqual([]);
+    expect(selectDesktopUninstallBrainsByIndex(candidates, '/etc/passwd')).toEqual([]);
+    expect(selectDesktopUninstallBrainsByIndex(candidates, undefined)).toEqual([]);
 
-    expect(selectDesktopUninstallProjectsByIndex(candidates, [2, 0, 2])).toEqual([
+    expect(selectDesktopUninstallBrainsByIndex(candidates, [2, 0, 2])).toEqual([
       candidates[0],
       candidates[2],
     ]);
   });
 
-  test('builds a cleanup script that deinitializes selected projects before global uninstall', () => {
+  test('quotes each folder passed to uninstall', () => {
     const script = buildDesktopUninstallCleanupScript({
       cliPath: "/Applications/OpenKnowledge.app/Contents/Resources/cli/bin/ok's.sh",
       projectPaths: ['/work/a', "/work/quote's"],
       logPath: '/Users/alice/Library/Logs/OpenKnowledge/uninstall.log',
     });
 
-    expect(script).toContain("set -- '/work/a' '/work/quote'\\''s'");
-    expect(script).toContain('"$OK_CLI" deinit --yes "$project"');
-    expect(script).toContain('"$OK_CLI" uninstall --yes');
+    expect(script).toContain(
+      `"$OK_CLI" uninstall --yes --brain-path '/work/a' --brain-path '/work/quote'\\''s'`,
+    );
     expect(script).not.toContain('osascript');
     expect(script).not.toContain('Finder');
     expect(script).toContain(
@@ -110,22 +152,29 @@ describe('desktop self-uninstall helpers', () => {
     );
   });
 
-  test('a zero-project cleanup script skips deinit but still uninstalls globally', () => {
+  test('an empty selection only uninstalls globally', () => {
     const script = buildDesktopUninstallCleanupScript({
       cliPath: '/Applications/OpenKnowledge.app/Contents/Resources/cli/bin/ok.sh',
       projectPaths: [],
       logPath: '/Users/alice/Library/Logs/OpenKnowledge/uninstall.log',
     });
 
-    expect(script).toContain('No project deinit paths selected.');
-    expect(script).not.toContain('deinit --yes');
+    expect(script).not.toContain('--brain-path');
     expect(script).toContain('"$OK_CLI" uninstall --yes');
   });
 
   test('default log path lives outside app data and is timestamped safely', () => {
     expect(
       defaultDesktopUninstallLogPath('/Users/alice', new Date('2026-07-08T01:02:03.004Z')),
-    ).toBe('/Users/alice/Library/Logs/OpenKnowledge/uninstall-2026-07-08T01-02-03-004Z.log');
+    ).toBe(
+      join(
+        '/Users/alice',
+        'Library',
+        'Logs',
+        'OpenKnowledge',
+        'uninstall-2026-07-08T01-02-03-004Z.log',
+      ),
+    );
   });
 
   test('reads the cleanup log for display, tail-truncating oversized logs', () => {
@@ -167,6 +216,12 @@ describe('desktop self-uninstall helpers', () => {
     expect(noLog.log).toBeUndefined();
     expect(noLog.paragraphs).toContain('cleanup process exited with code 1');
     expect(noLog.footnote).toContain('/log');
+  });
+
+  test('the confirmation names everything a default uninstall keeps', () => {
+    expect(desktopUninstallConfirmNotice().paragraphs[0]).toContain(
+      'keeps your markdown content, SQLite brains and authored skills.',
+    );
   });
 
   test('notice copy stays terse and routes trash guidance post-cleanup', () => {

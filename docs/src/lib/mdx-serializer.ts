@@ -28,7 +28,10 @@ export interface SerializerApi {
 export interface SerializeMdxOptions {
   registry: SerializerRegistry;
   pageUrl: string;
+  sourcePath?: string;
 }
+
+type LinkBase = { page: URL; relative: URL };
 
 export interface SerializedMdx {
   frontmatter: Record<string, unknown>;
@@ -61,11 +64,19 @@ const FOLDER_INDEX = /(^|\/)index$/;
 
 const NON_PROSE_TYPES = new Set(['mdxjsEsm', 'mdxFlowExpression', 'mdxTextExpression']);
 
+const CUSTOM_HEADING_ID = /\s*\[#[^\]]+]\s*$/;
+
 export function serializeMdx(source: string, options: SerializeMdxOptions): SerializedMdx {
   const { frontmatter, body } = splitFrontmatter(source);
-  const base = new URL(options.pageUrl);
+  const page = new URL(options.pageUrl);
+  const isIndex = FOLDER_INDEX.test((options.sourcePath ?? '').replace(SOURCE_EXTENSION, ''));
+  const base = {
+    page,
+    relative: isIndex && !page.pathname.endsWith('/') ? new URL(`${page.pathname}/`, page) : page,
+  };
 
   const tree = processor.parse(body);
+  stripCustomHeadingIds(tree);
   absolutiseUrls(tree, base);
   try {
     tree.children = transformChildren(tree, options.registry, base);
@@ -192,23 +203,30 @@ function splitFrontmatter(source: string): { frontmatter: Record<string, unknown
   return { frontmatter: parsed as Record<string, unknown>, body: source.slice(match[0].length) };
 }
 
-function absolutiseUrls(tree: Root, base: URL): void {
+function stripCustomHeadingIds(tree: Root): void {
+  visit(tree, 'heading', (heading) => {
+    const last = heading.children.at(-1);
+    if (last?.type === 'text') last.value = last.value.replace(CUSTOM_HEADING_ID, '');
+  });
+}
+
+function absolutiseUrls(tree: Root, base: LinkBase): void {
   visit(tree, (node) => {
     if (node.type !== 'link' && node.type !== 'image' && node.type !== 'definition') return;
     node.url = absolutise(node.url, base);
   });
 }
 
-function absolutise(url: string, base: URL): string {
+function absolutise(url: string, base: LinkBase): string {
   if (url === '' || ABSOLUTE_URL.test(url)) return url;
   const suffixAt = url.search(/[#?]/);
   const path = suffixAt === -1 ? url : url.slice(0, suffixAt);
   const suffix = suffixAt === -1 ? '' : url.slice(suffixAt);
   const target = path.replace(SOURCE_EXTENSION, '');
   if (!SOURCE_EXTENSION.test(path) || !FOLDER_INDEX.test(target)) {
-    return new URL(target + suffix, base).href;
+    return new URL(target + suffix, path === '' ? base.page : base.relative).href;
   }
-  const folder = new URL(target.replace(FOLDER_INDEX, '$1./'), base);
+  const folder = new URL(target.replace(FOLDER_INDEX, '$1./'), base.relative);
   folder.pathname = folder.pathname.replace(/(.)\/$/, '$1');
   return folder.href + suffix;
 }
@@ -216,7 +234,7 @@ function absolutise(url: string, base: URL): string {
 function transformChildren(
   parent: { children?: unknown[] },
   registry: SerializerRegistry,
-  base: URL,
+  base: LinkBase,
 ) {
   const out: RootContent[] = [];
   for (const child of parent.children ?? [])
@@ -224,7 +242,11 @@ function transformChildren(
   return out;
 }
 
-function transformNode(node: RootContent, registry: SerializerRegistry, base: URL): RootContent[] {
+function transformNode(
+  node: RootContent,
+  registry: SerializerRegistry,
+  base: LinkBase,
+): RootContent[] {
   if (NON_PROSE_TYPES.has(node.type)) return [];
 
   if (node.type === 'mdxJsxFlowElement' || node.type === 'mdxJsxTextElement') {
@@ -241,7 +263,11 @@ function transformNode(node: RootContent, registry: SerializerRegistry, base: UR
   return [node];
 }
 
-function transformJsx(node: MdxJsxNode, registry: SerializerRegistry, base: URL): RootContent[] {
+function transformJsx(
+  node: MdxJsxNode,
+  registry: SerializerRegistry,
+  base: LinkBase,
+): RootContent[] {
   const name = node.name;
   if (name === null || name === undefined) return transformChildren(node, registry, base);
 
@@ -259,7 +285,7 @@ function transformJsx(node: MdxJsxNode, registry: SerializerRegistry, base: URL)
   return [{ type: 'html', value: rendered } satisfies Html];
 }
 
-function apiFor(registry: SerializerRegistry, base: URL): SerializerApi {
+function apiFor(registry: SerializerRegistry, base: LinkBase): SerializerApi {
   return {
     children(node) {
       const children = transformChildren(node, registry, base);

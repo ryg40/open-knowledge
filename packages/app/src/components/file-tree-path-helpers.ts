@@ -1,6 +1,6 @@
 import type { FileTree as PierreFileTreeModel } from '@pierre/trees';
 import {
-  docNameToTreePath,
+  fileEntryToTreePath,
   folderPathToTreeDirectoryPath,
   treeDirectoryPathToFolderPath,
   treeItemToTarget,
@@ -9,29 +9,33 @@ import type { FileTreeTarget } from '@/components/file-tree-operations';
 import {
   type DocumentEntry,
   type FileEntry,
+  type FileTreeLink,
   type FolderEntry,
-  hasOkPathSegment,
+  hasConfigPathSegment,
   isAssetEntry,
   isDocumentEntry,
   isFolderEntry,
 } from '@/components/file-tree-utils';
-
-const MARKDOWN_TREE_EXTENSION_PATTERN = /\.(md|mdx)$/i;
+import { pageExtensionOf } from '@/lib/listed-entry';
 
 export function parseAlreadyExistsRenamePath(message: string): string | null {
   const match = message.match(/^"(.+)" already exists\.$/);
   return match ? match[1] : null;
 }
 
-export function markdownTreeExtension(path: string): string | null {
-  const match = path.match(MARKDOWN_TREE_EXTENSION_PATTERN);
-  return match ? match[0] : null;
-}
-
-const AGENT_FILE_NAMES = new Set(['agents', 'agent', 'claude', 'skill']);
+const AGENT_FILE_NAMES = new Set([
+  'agents',
+  'agents.md',
+  'agent',
+  'agent.md',
+  'claude',
+  'claude.md',
+  'skill',
+  'skill.md',
+]);
 
 export function isAgentTreePath(treePath: string): boolean {
-  const name = treePath.split('/').pop()?.replace(/\.md$/i, '').toLowerCase();
+  const name = treePath.split('/').pop()?.toLowerCase();
   return !!name && AGENT_FILE_NAMES.has(name);
 }
 
@@ -47,11 +51,10 @@ function treePathToTarget(treePath: string, documents: readonly FileEntry[]): Fi
 }
 
 export function alternateMarkdownTreePath(treePath: string): string | null {
-  const match = treePath.match(/\.(md|mdx)$/i);
-  if (!match) return null;
-  const ext = match[0].toLowerCase();
-  const alternateExt = ext === '.md' ? '.mdx' : '.md';
-  return `${treePath.slice(0, -match[0].length)}${alternateExt}`;
+  const extension = pageExtensionOf(treePath);
+  if (extension === '') return null;
+  const alternateExt = extension.toLowerCase() === '.md' ? '.mdx' : '.md';
+  return `${treePath.slice(0, -extension.length)}${alternateExt}`;
 }
 
 export function hasSameStemMarkdownSiblingTreePath(
@@ -67,13 +70,18 @@ function isTreePathInsideFolder(treePath: string, folderTreePath: string): boole
   return treePath !== folderTreePath && treePath.startsWith(folderTreePath);
 }
 
+export function localOnlyTreePaths(entries: readonly FileEntry[]): Set<string> {
+  return new Set(entries.filter((entry) => entry.localOnly).map(fileEntryToTreePath));
+}
+
 export function selectedTreePathsToDeleteTargets(
   selectedTreePaths: readonly string[],
   documents: readonly FileEntry[],
 ): FileTreeTarget[] {
-  const uniqueDeletablePaths = [...new Set(selectedTreePaths)].filter(
-    (treePath) => !hasOkPathSegment(treePath),
-  );
+  const uniquePaths = [...new Set(selectedTreePaths)];
+  const localOnly = localOnlyTreePaths(documents);
+  if (uniquePaths.some((treePath) => localOnly.has(treePath))) return [];
+  const uniqueDeletablePaths = uniquePaths.filter((treePath) => !hasConfigPathSegment(treePath));
   const selectedFolderPaths = uniqueDeletablePaths.filter((treePath) => treePath.endsWith('/'));
   return uniqueDeletablePaths
     .filter(
@@ -102,8 +110,14 @@ export function resolveDuplicableKeyboardTarget(
   assetTreePaths: ReadonlySet<string>,
 ): FileTreeTarget | null {
   const selectedPath = focusedOrFirstSelectedTreePath(model);
-  if (!selectedPath || assetTreePaths.has(selectedPath) || hasOkPathSegment(selectedPath)) {
-    return null;
+  if (!selectedPath || hasConfigPathSegment(selectedPath)) return null;
+  if (localOnlyTreePaths(documents).has(selectedPath)) return null;
+  if (assetTreePaths.has(selectedPath)) {
+    return {
+      kind: 'asset',
+      path: selectedPath,
+      name: selectedPath.split('/').pop() ?? selectedPath,
+    };
   }
   return treePathToTarget(selectedPath, documents);
 }
@@ -111,16 +125,18 @@ export function resolveDuplicableKeyboardTarget(
 export function resolveKeyboardDeleteTargets(
   model: PierreFileTreeModel,
   documents: readonly FileEntry[],
+  mirroredSelectionPath: string | null,
 ): FileTreeTarget[] {
   const selectedPaths = model.getSelectedPaths();
-  const focusedPath = focusedOrFirstSelectedTreePath(model);
-  const paths =
-    selectedPaths.length > 0
-      ? selectedPaths.map((treePath) => normalizeTreePathFromModel(model, treePath))
-      : focusedPath
-        ? [focusedPath]
-        : [];
-  return selectedTreePathsToDeleteTargets(paths, documents);
+  const useFocus =
+    selectedPaths.length === 0 ||
+    (selectedPaths.length === 1 && selectedPaths[0] === mirroredSelectionPath);
+  const focusedPath = useFocus ? model.getFocusedPath() : null;
+  const paths = focusedPath ? [focusedPath] : selectedPaths;
+  return selectedTreePathsToDeleteTargets(
+    paths.map((path) => normalizeTreePathFromModel(model, path)),
+    documents,
+  );
 }
 
 function isPathAtOrInsideFolder(path: string, folderPath: string): boolean {
@@ -143,14 +159,14 @@ export function collectTabsToCloseForDelete(
   targets: readonly FileTreeTarget[],
   documents: readonly FileEntry[],
   folderTreePaths: readonly string[],
-): { docNames: Set<string>; folderPaths: Set<string>; assetPaths: Set<string> } {
-  const docNames = new Set<string>();
+): { documentPaths: Set<string>; folderPaths: Set<string>; assetPaths: Set<string> } {
+  const documentPaths = new Set<string>();
   const folderPaths = new Set<string>();
   const assetPaths = new Set<string>();
 
   for (const target of targets) {
     if (target.kind === 'file') {
-      docNames.add(target.path);
+      documentPaths.add(target.path);
       continue;
     }
     if (target.kind === 'asset') {
@@ -160,8 +176,8 @@ export function collectTabsToCloseForDelete(
 
     folderPaths.add(target.path);
     for (const entry of documents) {
-      if (isDocumentEntry(entry) && entry.docName.startsWith(`${target.path}/`)) {
-        docNames.add(entry.docName);
+      if (isDocumentEntry(entry) && entry.documentPath.startsWith(`${target.path}/`)) {
+        documentPaths.add(entry.documentPath);
       } else if (isAssetEntry(entry) && entry.path.startsWith(`${target.path}/`)) {
         assetPaths.add(entry.path);
       }
@@ -174,7 +190,7 @@ export function collectTabsToCloseForDelete(
     }
   }
 
-  return { docNames, folderPaths, assetPaths };
+  return { documentPaths, folderPaths, assetPaths };
 }
 
 export interface PendingCreateTarget {
@@ -196,14 +212,17 @@ export function deleteTargetCoversPendingCreate(
 export interface RowDecorationIndex {
   docsByTreePath: ReadonlyMap<string, DocumentEntry>;
   foldersByTreeDirectoryPath: ReadonlyMap<string, FolderEntry>;
+  linksByTreePath: ReadonlyMap<string, FileTreeLink>;
 }
 
 export function buildRowDecorationIndex(entries: readonly FileEntry[]): RowDecorationIndex {
   const docsByTreePath = new Map<string, DocumentEntry>();
   const foldersByTreeDirectoryPath = new Map<string, FolderEntry>();
+  const linksByTreePath = new Map<string, FileTreeLink>();
   for (const entry of entries) {
+    if (entry.link) linksByTreePath.set(fileEntryToTreePath(entry), entry.link);
     if (isDocumentEntry(entry)) {
-      const treePath = docNameToTreePath(entry.docName, entry.docExt);
+      const treePath = entry.documentPath;
       if (!docsByTreePath.has(treePath)) docsByTreePath.set(treePath, entry);
     } else if (isFolderEntry(entry)) {
       const directoryPath = folderPathToTreeDirectoryPath(entry.path);
@@ -212,5 +231,5 @@ export function buildRowDecorationIndex(entries: readonly FileEntry[]): RowDecor
       }
     }
   }
-  return { docsByTreePath, foldersByTreeDirectoryPath };
+  return { docsByTreePath, foldersByTreeDirectoryPath, linksByTreePath };
 }

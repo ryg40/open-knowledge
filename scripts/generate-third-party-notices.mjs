@@ -8,15 +8,12 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = dirname(SCRIPT_DIR);
 
-const SHIPPING_WORKSPACES = [
-  'packages/cli',
-  'packages/server',
-  'packages/core',
-  'packages/app',
-  'packages/desktop',
-];
+const SHIPPING_ENTRY_POINTS = ['packages/cli', 'packages/desktop'];
 
-const WORKSPACE_NAME_PREFIX = '@inkeep/open-knowledge';
+const SLIDEV_ONLY_NOTE =
+  'This version is reached only through `packages/slidev-toolchain`; see the note at the end of this document.';
+
+const WORKSPACE_PACKAGE = /^@inkeep\/open-?knowledge(-.+)?$/;
 
 const LICENSE_FILENAMES = [
   'LICENSE',
@@ -84,6 +81,25 @@ function loadPatchedDeps() {
       if (entry) patches[entry[2]] = entry[3];
     }
   }
+  const series = join(REPO_ROOT, 'patches/just-bash/series.json');
+  const queued = existsSync(series)
+    ? readJson(series).patches.map(({ file }) => ({
+        name: 'just-bash',
+        version: `${
+          readJson(
+            join(
+              resolvePackageDir('just-bash', join(REPO_ROOT, 'packages/server')),
+              'package.json',
+            ),
+          ).version
+        }+${
+          /-([0-9a-f]{12})\.tgz$/.exec(
+            readJson(join(REPO_ROOT, 'packages/server/package.json')).dependencies['just-bash'],
+          )[1]
+        }`,
+        patchFile: `patches/just-bash/${file}`,
+      }))
+    : [];
   return Object.entries(patches)
     .map(([nameVersion, patchFile]) => {
       const at = nameVersion.lastIndexOf('@');
@@ -93,6 +109,7 @@ function loadPatchedDeps() {
         patchFile,
       };
     })
+    .concat(queued)
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
@@ -109,7 +126,7 @@ function resolvePackageDir(name, fromDir) {
 }
 
 function isWorkspacePkg(pkg) {
-  return pkg.name && pkg.name.startsWith(WORKSPACE_NAME_PREFIX);
+  return WORKSPACE_PACKAGE.test(pkg.name ?? '');
 }
 
 function isPlatformRestricted(pkg) {
@@ -127,11 +144,11 @@ function requiredPeerDependencies(pkg) {
   );
 }
 
-function collectClosure() {
+function collectClosure(workspaces) {
   const visitedDirs = new Set();
   const queue = [];
 
-  for (const ws of SHIPPING_WORKSPACES) {
+  for (const ws of workspaces) {
     queue.push(join(REPO_ROOT, ws));
   }
 
@@ -153,6 +170,25 @@ function collectClosure() {
       collected.push({ dir: pkgDir, pkg });
     }
 
+    if (pkgDir === join(REPO_ROOT, 'packages/cli')) {
+      const devDependencies = pkg.devDependencies ?? {};
+      const bundledWorkspaces = Object.keys(devDependencies).filter(
+        (name) => WORKSPACE_PACKAGE.test(name) && devDependencies[name].startsWith('workspace:'),
+      );
+      for (const name of [...(pkg.bundledBuildInputs ?? []), ...bundledWorkspaces]) {
+        if (!Object.hasOwn(devDependencies, name)) {
+          throw new Error(
+            `Bundled build input ${name} is missing from packages/cli devDependencies`,
+          );
+        }
+        const dir = resolvePackageDir(name, pkgDir);
+        if (!dir || readJson(join(dir, 'package.json')).name !== name) {
+          throw new Error(`Cannot resolve bundled build input ${name} from packages/cli`);
+        }
+        queue.push(dir);
+      }
+    }
+
     const deps = {
       ...pkg.dependencies,
       ...pkg.optionalDependencies,
@@ -160,7 +196,6 @@ function collectClosure() {
     };
 
     for (const depName of Object.keys(deps)) {
-      if (depName.startsWith(WORKSPACE_NAME_PREFIX)) continue;
       const depDir = resolvePackageDir(depName, pkgDir);
       if (!depDir) continue;
       if (visitedDirs.has(depDir)) continue;
@@ -204,10 +239,9 @@ function readNoticeText(pkgDir) {
   return readTextOrNull(findFileCaseInsensitive(pkgDir, NOTICE_FILENAMES));
 }
 
-const FIRST_PARTY_GPL_PACKAGES = new Set(['@visimer/core', '@visimer/dom']);
-
 const SPDX_OVERRIDES = {
   khroma: 'MIT',
+  zigpty: 'MIT',
 };
 
 function normalizeSpdx(licenseField, pkgName) {
@@ -236,6 +270,36 @@ const COPYRIGHT_LINE = new RegExp(
 
 const COPYRIGHT_MARKS = new RegExp(`[Cc]opyright|${COPYRIGHT_SIGN}`, 'g');
 
+const COPYRIGHT_MARK = String.raw`(?:\([cC]\)|©|&copy;)`;
+
+const COPYRIGHT_WORD_LINE = new RegExp(
+  String.raw`^(?:${COPYRIGHT_MARK}[\s,:]*)?[Cc]opyright(?:\s+|(?=${COPYRIGHT_MARK}))(.*)$`,
+  'u',
+);
+
+const AFTER_COPYRIGHT_MARK = new RegExp(String.raw`^${COPYRIGHT_MARK}[\s,:]*(.*)$`, 'u');
+
+const COPYRIGHT_MARK_AND_YEAR = new RegExp(String.raw`^${COPYRIGHT_MARK}\s*\d{4}`, 'u');
+
+function isCopyrightLine(line) {
+  if (COPYRIGHT_LINE.test(line)) return true;
+  const word = line.match(COPYRIGHT_WORD_LINE);
+  if (!word) return COPYRIGHT_MARK_AND_YEAR.test(line);
+  const holder = word[1];
+  const marked = holder.match(AFTER_COPYRIGHT_MARK);
+  if (marked) return /^(?:\d{4}|\p{L})/u.test(marked[1]);
+  return /^(?:\d{4}|\S*\p{Lu})/u.test(holder);
+}
+
+const LEADING_LICENSE_TITLE = new RegExp(
+  String.raw`^(?:[\w.-]+\s+){1,3}License\s+(?=(?:${COPYRIGHT_MARK}\s*)?[Cc]opyright\s)`,
+  'u',
+);
+
+function copyrightCandidate(line) {
+  return line.replace(/^#+\s*/u, '').replace(LEADING_LICENSE_TITLE, '');
+}
+
 const TEMPLATE_TOKENS =
   /[[{<]\s*(?:yyyy|year|fullname|name of copyright owner|name of author)\s*[\]}>]/i;
 
@@ -245,8 +309,8 @@ function extractCopyrights(licenseText) {
   const blocks = [];
   let i = 0;
   while (i < lines.length && blocks.length < MAX_COPYRIGHT_BLOCKS) {
-    const line = lines[i].trim();
-    if (COPYRIGHT_LINE.test(line)) {
+    const line = copyrightCandidate(lines[i].trim());
+    if (isCopyrightLine(line)) {
       const block = [line];
       let j = i + 1;
       while (j < lines.length && lines[j].trim() !== '') {
@@ -328,6 +392,8 @@ function categorize(spdx) {
       ? [...orParts].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join(' OR ')
       : stripped;
 
+  if (orParts.includes('MIT')) return 'MIT';
+
   if (/^MIT AND Zlib$/i.test(s)) return 'MIT';
 
   if (/\bMIT\b/i.test(s) && /\bCC0-1\.0\b/i.test(s)) return 'MIT';
@@ -335,6 +401,7 @@ function categorize(spdx) {
   if (/\bMPL-2\.0\b/i.test(s) && /\bApache-2\.0\b/i.test(s)) return 'Apache-2.0';
   if (/\bWTFPL\b/i.test(s) && /\bISC\b/i.test(s)) return 'ISC';
   if (/\bBSD-2-Clause\b/i.test(s) && /\bMIT\b/i.test(s)) return 'BSD-2-Clause';
+  if (/^Apache-2\.0 AND MIT$/i.test(s)) return 'Apache-2.0';
   if (/^Apache-2\.0 OR MIT$/i.test(s)) return 'MIT';
   if (/^MIT$/i.test(s)) return 'MIT';
   if (/^Apache-2\.0$/i.test(s)) return 'Apache-2.0';
@@ -347,7 +414,8 @@ function categorize(spdx) {
   if (/^0BSD$/i.test(s)) return '0BSD';
   if (/^WTFPL$/i.test(s)) return 'WTFPL';
   if (/^Unlicense$/i.test(s)) return 'Unlicense';
-  if (/^Python-2\.0$/i.test(s)) return 'Python-2.0';
+  if (/^(?:Python-2\.0|PSF-2\.0)$/i.test(s)) return 'Python-2.0';
+  if (/^EPL-2\.0$/i.test(s)) return 'EPL-2.0';
   if (/^CC-BY-4\.0$/i.test(s)) return 'CC-BY-4.0';
   if (/^CC0-1\.0$/i.test(s)) return 'CC0-1.0';
   if (/^LGPL/i.test(s)) return 'LGPL';
@@ -359,6 +427,18 @@ function packageHeader(pkg) {
   return `### \`${pkg.name}@${pkg.version}\``;
 }
 
+function withEmbeddedNotices(text, entry) {
+  if (!entry.embeddedNotices) return text;
+  const fences = entry.embeddedNotices.match(/`+/g) || [];
+  const fence = '`'.repeat(Math.max(3, ...fences.map((value) => value.length + 1)));
+  return [text, '', 'Embedded third-party notices:', '', fence, entry.embeddedNotices, fence].join(
+    '\n',
+  );
+}
+
+const MISSING_LICENSE_NOTE =
+  '_(No LICENSE file in package; SPDX identifier in `package.json` is the sole declared grant.)_';
+
 function shortEntry(e) {
   const lines = [packageHeader(e.pkg)];
   const home = homepageOf(e.pkg);
@@ -368,28 +448,34 @@ function shortEntry(e) {
   if (cps.length > 0) {
     for (const cp of cps) lines.push(cp);
   } else if (!e.licenseText) {
-    lines.push(
-      '_(No LICENSE file in package; SPDX identifier in `package.json` is the sole declared grant.)_',
-    );
+    lines.push(MISSING_LICENSE_NOTE);
   } else {
     lines.push(
       '_(LICENSE file present but no auto-extractable copyright line; refer to the package source for canonical attribution.)_',
     );
   }
-  return lines.join('\n');
+  return withEmbeddedNotices(lines.join('\n'), e);
 }
 
 function fullLicenseEntry(e) {
   const lines = [packageHeader(e.pkg)];
   const home = homepageOf(e.pkg);
   if (home) lines.push(`Homepage: ${home}`);
+  if (e.pkg.name === 'elkjs' && e.pkg.version === '0.9.3')
+    lines.push(
+      'Source code for elkjs 0.9.3 is available under EPL-2.0 at https://github.com/kieler/elkjs/tree/0.9.3.',
+    );
+  if (e.pkg.name === 'lightningcss')
+    lines.push(
+      `Source code for lightningcss ${e.pkg.version} is available under MPL-2.0 at https://github.com/parcel-bundler/lightningcss/tree/v${e.pkg.version}.`,
+    );
   lines.push('');
   if (e.licenseText) {
     lines.push(fenced(e.licenseText));
   } else {
     lines.push('_(LICENSE file not present in package; see homepage.)_');
   }
-  return lines.join('\n');
+  return withEmbeddedNotices(lines.join('\n'), e);
 }
 
 function apacheEntry(e) {
@@ -400,6 +486,8 @@ function apacheEntry(e) {
   lines.push('');
   if (cps.length > 0) {
     for (const cp of cps) lines.push(cp);
+  } else if (!e.licenseText) {
+    lines.push(MISSING_LICENSE_NOTE);
   } else {
     lines.push(
       '_(LICENSE template present but no copyright line filled in; refer to the package source for canonical attribution.)_',
@@ -411,7 +499,7 @@ function apacheEntry(e) {
     lines.push('');
     lines.push(fenced(e.noticeText));
   }
-  return lines.join('\n');
+  return withEmbeddedNotices(lines.join('\n'), e);
 }
 
 function vendoredCodexEntry() {
@@ -434,12 +522,72 @@ function vendoredCodexEntry() {
   ].join('\n');
 }
 
+function vendoredNodeDiff3Entry() {
+  return [
+    '### node-diff3 (vendored into `packages/core`)',
+    'Homepage: https://github.com/bhousel/node-diff3',
+    '',
+    'Copyright (c) 2006, 2008 Tony Garnock-Jones <tonyg@lshift.net>',
+    'Copyright (c) 2006, 2008 LShift Ltd. <query@lshift.net>',
+    'Copyright (c) 2019-2026 Bryan Housel <bhousel@gmail.com>',
+    '',
+    '`packages/core/src/bridge/diff3-merge.ts` adapts the region grouping and equal-side handling of node-diff3 3.2.1 to TypeScript with a separate bounded line alignment algorithm. The MIT License reproduced above applies.',
+  ].join('\n');
+}
+
+function vendoredPhosphorIconsEntry() {
+  return [
+    '### Phosphor Icons (vendored into `packages/app/src/components/icons`)',
+    'Homepage: https://phosphoricons.com',
+    '',
+    'Copyright (c) 2023 Phosphor Icons',
+    '',
+    '`markdown.svg`, `markdown-filled.svg` and `textbox.svg` are Phosphor icons. The MIT License reproduced above applies.',
+  ].join('\n');
+}
+
+function vendoredDmSansEntry(oflText) {
+  return [
+    '### DM Sans (vendored into `packages/core/src/publish-card/fonts`)',
+    'Homepage: https://github.com/googlefonts/dm-fonts',
+    '',
+    'The React app frontend inlines `dm-sans-300.woff` and `dm-sans-500.woff` into its JavaScript, and the Server Worker embeds both in its bundle, to draw the link preview card of a published page.',
+    '',
+    '```',
+    'Copyright 2014 The DM Sans Project Authors (https://github.com/googlefonts/dm-fonts)',
+    '',
+    'This Font Software is licensed under the SIL Open Font License, Version 1.1.',
+    'This license is copied below, and is also available with a FAQ at:',
+    'https://scripts.sil.org/OFL',
+    '',
+    oflText,
+    '```',
+  ].join('\n');
+}
+
+function vendoredBrainIconEntry() {
+  return [
+    '### Brain icon based on "Brain" by Edy Susanto from Noun Project (adapted in `packages/app/src/components/icons/BrainIcon.ts`)',
+    'Source: https://thenounproject.com/icon/brain-8234764/',
+    '',
+    '"Brain" by Edy Susanto from Noun Project, licensed under CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/). Modified: redrawn from the published icon as a simplified stroke icon in the Lucide style.',
+  ].join('\n');
+}
+
 const NATIVE_CONFIG_CRATE = 'open-knowledge-native-config';
 const NATIVE_CONFIG_CARGO_LOCK = join(REPO_ROOT, 'packages', 'native-config', 'Cargo.lock');
 
 const RUST_RUNTIME_CRATES = {
   bitflags: { license: 'MIT OR Apache-2.0', repository: 'https://github.com/bitflags/bitflags' },
   'cfg-if': { license: 'MIT OR Apache-2.0', repository: 'https://github.com/rust-lang/cfg-if' },
+  'core-foundation': {
+    license: 'MIT OR Apache-2.0',
+    repository: 'https://github.com/servo/core-foundation-rs',
+  },
+  'core-foundation-sys': {
+    license: 'MIT OR Apache-2.0',
+    repository: 'https://github.com/servo/core-foundation-rs',
+  },
   ctor: { license: 'Apache-2.0 OR MIT', repository: 'https://github.com/mmastrac/linktime' },
   equivalent: {
     license: 'Apache-2.0 OR MIT',
@@ -509,6 +657,14 @@ const RUST_RUNTIME_CRATES = {
     license: 'Apache-2.0 OR MIT',
     repository: 'https://github.com/rust-lang/rustc-hash',
   },
+  'security-framework': {
+    license: 'MIT OR Apache-2.0',
+    repository: 'https://github.com/kornelski/rust-security-framework',
+  },
+  'security-framework-sys': {
+    license: 'MIT OR Apache-2.0',
+    repository: 'https://github.com/kornelski/rust-security-framework',
+  },
   serde: { license: 'MIT OR Apache-2.0', repository: 'https://github.com/serde-rs/serde' },
   serde_core: { license: 'MIT OR Apache-2.0', repository: 'https://github.com/serde-rs/serde' },
   serde_json: { license: 'MIT OR Apache-2.0', repository: 'https://github.com/serde-rs/json' },
@@ -531,6 +687,7 @@ const RUST_RUNTIME_CRATES = {
 
 const RUST_COMPILE_TIME_CRATES = new Set([
   'convert_case',
+  'foldhash',
   'futures-macro',
   'napi-build',
   'napi-derive',
@@ -638,16 +795,14 @@ function holderSuffix(crate) {
   return crate.copyright ? ` — ${crate.copyright}` : '';
 }
 
-function bundledRustCratesSection() {
-  if (!existsSync(NATIVE_CONFIG_CARGO_LOCK)) {
+export function nativeRuntimeCrates(lockPath) {
+  if (!existsSync(lockPath)) {
     throw new Error(
-      `Cargo.lock not found at ${NATIVE_CONFIG_CARGO_LOCK} — cannot attribute the ` +
+      `Cargo.lock not found at ${lockPath}: cannot attribute the ` +
         'native-config addon Rust crates.',
     );
   }
-  const pkgs = parseCargoLockPackages(NATIVE_CONFIG_CARGO_LOCK).filter(
-    (p) => p.name !== NATIVE_CONFIG_CRATE,
-  );
+  const pkgs = parseCargoLockPackages(lockPath).filter((p) => p.name !== NATIVE_CONFIG_CRATE);
 
   const unclassified = [];
   for (const { name } of pkgs) {
@@ -663,20 +818,25 @@ function bundledRustCratesSection() {
         'scripts/generate-third-party-notices.mjs (RUST_RUNTIME_CRATES / ' +
         `RUST_COMPILE_TIME_CRATES / RUST_DEV_CRATES):\n  ${unclassified.join('\n  ')}\n` +
         'Classify each: runtime-linked → attribute in RUST_RUNTIME_CRATES; ' +
-        'proc-macro/build → RUST_COMPILE_TIME_CRATES; test-only → RUST_DEV_CRATES.',
+        "proc-macro/build, or built but not linked under the addon's enabled features → " +
+        'RUST_COMPILE_TIME_CRATES; test-only → RUST_DEV_CRATES.',
     );
   }
 
-  const runtime = pkgs
+  return pkgs
     .filter((p) => p.name in RUST_RUNTIME_CRATES)
     .sort((a, b) => byteCompare(a.name, b.name) || byteCompare(a.version, b.version));
+}
+
+function bundledRustCratesSection() {
+  const runtime = nativeRuntimeCrates(NATIVE_CONFIG_CARGO_LOCK);
   assertCratesAttributable(
     runtime.map((p) => ({ ...p, ...RUST_RUNTIME_CRATES[p.name] })),
     'RUST_RUNTIME_CRATES in scripts/generate-third-party-notices.mjs',
   );
 
   const lines = [
-    `The native harness-config addon's \`.node\` binaries statically link the Rust crates below. Each is redistributed under the license shown; every license here is ${REPRODUCED_CRATE_LICENSE_LIST}, whose full texts are reproduced elsewhere in this document (for dual- or multi-licensed crates OpenKnowledge elects a reproduced license). A crate with no Apache-2.0 option shows the copyright line from its license file. Compile-time-only crates (proc-macros, build scripts) and test-only dev-dependencies are not listed — their code is not present in the distributed binary. Versions track \`packages/native-config/Cargo.lock\`.`,
+    `The native harness-config addon's \`.node\` binaries statically link the Rust crates below. Each is redistributed under the license shown; every license here is ${REPRODUCED_CRATE_LICENSE_LIST}, whose full texts are reproduced elsewhere in this document (for dual- or multi-licensed crates OpenKnowledge elects a reproduced license). A crate with no Apache-2.0 option shows the copyright line from its license file. Compile-time-only crates (proc-macros, build scripts), crates the build compiles but does not link under the addon's enabled features, and test-only dev-dependencies are not listed — their code is not present in the distributed binary. Versions track \`packages/native-config/Cargo.lock\`.`,
     '',
   ];
   for (const { name, version } of runtime) {
@@ -789,11 +949,24 @@ const FONTS_IN_PACKAGES = {
       ],
     },
   ],
+  'monaco-editor': [
+    {
+      family: 'Codicons',
+      files: /(?:^|\/)codicons\/codicon\/codicon\.ttf$/,
+      license: 'CC-BY-4.0',
+      notice: [
+        'Copyright (c) Microsoft Corporation.',
+        'Codicons: https://github.com/microsoft/vscode-codicons',
+      ],
+    },
+  ],
 };
 
 const FONT_PACKAGES_NOT_SHIPPED = new Set(['pdfjs-dist']);
 
 const FONT_LICENSE_TERMS = {
+  'CC-BY-4.0':
+    'Creative Commons Attribution 4.0 International (https://creativecommons.org/licenses/by/4.0/legalcode). CC-BY-4.0 §5 disclaims warranties; the licensor offers the work as-is.',
   'OFL-1.1':
     'SIL Open Font License, Version 1.1; the license text is reproduced at the end of this section.',
   MIT: 'MIT License; the permission notice is reproduced in the MIT License section of this document.',
@@ -841,15 +1014,17 @@ function classifyEmbeddedFonts(entries) {
   return credited;
 }
 
-function embeddedFontsSection(credited, texts) {
+function embeddedFontsSection(credited, texts, isSlidevOnly) {
   const lines = [
     '## Fonts shipped inside other packages',
     '',
-    "The packages below are listed elsewhere in this document under their package license, but the fonts they ship carry their own copyright notices and licenses, reproduced here. The React app frontend serves these fonts from `packages/cli/dist/public/`, and the desktop app also carries KaTeX's package in `app.asar`.",
+    "The packages below are listed elsewhere in this document under their package license, but the fonts they ship carry their own copyright notices and licenses, reproduced here. The React app frontend serves these fonts from `packages/cli/dist/public/`, and the desktop app also carries KaTeX's package in `app.asar`, except fonts in a package version marked as reached only through `packages/slidev-toolchain`.",
     '',
   ];
-  for (const { pkg, families } of credited) {
+  for (const credit of credited) {
+    const { pkg, families } = credit;
     lines.push(`### Fonts in \`${pkg.name}\` ${pkg.version}`, '');
+    if (isSlidevOnly(credit)) lines.push(SLIDEV_ONLY_NOTE, '');
     for (const f of families) {
       lines.push(`**${f.family}** — ${FONT_LICENSE_TERMS[f.license]}`, '');
       lines.push(fenced(f.notice.join('\n')), '');
@@ -981,7 +1156,27 @@ function parseGrammarNotice(text) {
 
 const SHIKI_TM_GRAMMARS = {
   '3.23.0': '1.31.0',
+  '4.5.0': '1.32.22',
 };
+
+const TS_TAGS_SOURCES = {
+  '1.31.0':
+    'https://github.com/shikijs/textmate-grammars-themes/blob/e0e4f4a2c2a3d77d65e81048b2aff33f7e9eb12d/sources-grammars.ts#L1295-L1305',
+  '1.32.22':
+    'https://github.com/shikijs/textmate-grammars-themes/blob/3d55b46a065be774617e70c4c621a468c6824631/sources-grammars.ts#L1371-L1381',
+};
+
+const TM_GRAMMARS_ALIAS_PREFIX = 'tm-grammars-';
+
+function installedTmGrammars() {
+  const nodeModules = join(REPO_ROOT, 'node_modules');
+  if (!existsSync(nodeModules)) return [];
+  return readdirSync(nodeModules)
+    .filter((name) => name === 'tm-grammars' || name.startsWith(TM_GRAMMARS_ALIAS_PREFIX))
+    .map((name) => realpathSync(join(nodeModules, name)))
+    .map((dir) => ({ dir, pkg: readJson(join(dir, 'package.json')) }))
+    .filter(({ pkg }) => pkg.name === 'tm-grammars');
+}
 
 const NODE_LIBLZMA_COPYRIGHT = {
   '2.2.0': 'Copyright (C) 2014-2015 Olivier Orabona <olivier.orabona@gmail.com>',
@@ -1099,36 +1294,38 @@ function upstreamGrammarNotices(shipped, records, recorded, relPath) {
   return new Map(Object.entries(recorded));
 }
 
-async function shikiGrammarsSection(entries, texts) {
-  const langsEntries = shippedVersionsOf(entries, '@shikijs/langs');
-  if (langsEntries.length === 0) return null;
-  if (langsEntries.length > 1) {
-    throw new Error(
-      `Several versions of @shikijs/langs ship (${langsEntries.map((e) => e.pkg.version).join(', ')}), ` +
-        'but shikiGrammarsSection in scripts/generate-third-party-notices.mjs credits grammars from a single ' +
-        'tm-grammars release. Resolve one version, or credit each version from its own tm-grammars release.',
-    );
+async function shikiGrammarsSections(entries, texts, isSlidevOnly) {
+  const releases = shippedVersionsOf(entries, '@shikijs/langs');
+  if (releases.length === 0) return [];
+  const installed = installedTmGrammars();
+  const sections = [];
+  for (const langs of releases) {
+    sections.push(await shikiGrammarsSection(langs, installed, texts, isSlidevOnly(langs)));
   }
-  const [langs] = langsEntries;
-  const tmDir = resolvePackageDir('tm-grammars', REPO_ROOT);
-  if (!tmDir) {
+  return sections;
+}
+
+async function shikiGrammarsSection(langs, installed, texts, slidevOnly) {
+  if (installed.length === 0) {
     throw new Error(
       `${langs.pkg.name}@${langs.pkg.version} ships TextMate grammars, but tm-grammars is not installed. ` +
         'It is a root devDependency pinned to the version that Shiki release builds its grammars from; run `pnpm install`.',
     );
   }
-  const tmPkg = readJson(join(tmDir, 'package.json'));
   const builtFrom = SHIKI_TM_GRAMMARS[langs.pkg.version];
-  if (builtFrom !== tmPkg.version) {
+  const tm = installed.find(({ pkg }) => pkg.version === builtFrom);
+  if (!tm) {
     throw new Error(
       `${langs.pkg.name}@${langs.pkg.version} builds its grammars from ` +
         `${builtFrom ? `tm-grammars@${builtFrom}` : 'a tm-grammars release SHIKI_TM_GRAMMARS does not record'}, ` +
-        `but tm-grammars@${tmPkg.version} is installed. Record the tm-grammars version this Shiki release lists in ` +
-        'its pnpm-lock.yaml in SHIKI_TM_GRAMMARS in scripts/generate-third-party-notices.mjs, pin the root ' +
-        'tm-grammars devDependency to it, then regenerate.',
+        `but no installed tm-grammars matches (installed: ${installed.map(({ pkg }) => `tm-grammars@${pkg.version}`).join(', ')}). Record the ` +
+        'tm-grammars version this Shiki release lists in its pnpm-lock.yaml in SHIKI_TM_GRAMMARS in ' +
+        'scripts/generate-third-party-notices.mjs and install it as a root devDependency: `tm-grammars` itself, or ' +
+        `the npm alias \`${TM_GRAMMARS_ALIAS_PREFIX}<version>\` when another Shiki release uses \`tm-grammars\`. Then regenerate.`,
     );
   }
-  const { grammars, injections } = await import('tm-grammars');
+  const { dir: tmDir, pkg: tmPkg } = tm;
+  const { grammars, injections } = await import(pathToFileURL(join(tmDir, tmPkg.main)).href);
   const records = new Map([...grammars, ...injections].map((g) => [g.name, g]));
   const distDir = join(langs.dir, 'dist');
   const shipped = readdirSync(distDir)
@@ -1176,6 +1373,20 @@ async function shikiGrammarsSection(entries, texts) {
     "It records the licenses tm-grammars does not collect and the NOTICE files of the Apache-2.0 grammars' upstream repositories. " +
       "Read each grammar's source repository at the commit tm-grammars records, following the `derivation` fields of the previous snapshot, to write a new one.",
   );
+  const tsTags = records.get('ts-tags');
+  if (undeclared.includes('ts-tags') && !tsTags.source) {
+    const source = TS_TAGS_SOURCES[tmPkg.version];
+    if (source) {
+      records.set('ts-tags', { ...tsTags, source });
+    } else {
+      throw new Error(
+        `tm-grammars@${tmPkg.version} records no source for ts-tags, and no NOTICE block names its file. ` +
+          `Add the ts-tags source for tm-grammars@${tmPkg.version} to TS_TAGS_SOURCES in ` +
+          'scripts/generate-third-party-notices.mjs: the lines of sources-grammars.ts that define it, at the ' +
+          `repository commit in the npm provenance of tm-grammars@${tmPkg.version}. Then regenerate.`,
+      );
+    }
+  }
   const upstream = upstreamGrammarLicenses(
     tmPkg.version,
     undeclared.filter((name) => records.get(name).source),
@@ -1195,11 +1406,11 @@ async function shikiGrammarsSection(entries, texts) {
     }
     groups.get(quoted.get(key)).push(name);
   }
-  const sources = `Copyright notices and license texts are taken from \`tm-grammars\` ${tmPkg.version}, which collects them, except for a grammar whose entry links where its license is stated. tm-grammars collects none for those, so each license statement is quoted from its upstream repository at the commit tm-grammars records: from the file linked, or from the files the quote names when the link is to the repository. A grammar its upstream repository calls a port of another project, and that states no license of its own, is credited under that project's license, with a link to the statement naming the port. An Apache-2.0 grammar whose upstream repository has a NOTICE file at the commit tm-grammars records also shows that file's text, quoted from the file linked.`;
+  const sources = `Copyright notices and license texts are taken from \`tm-grammars\` ${tmPkg.version}, which collects them, except for a grammar whose entry links where its license is stated. For those grammars, the license statement comes from the linked file at the same commit as the grammar source. When the link points to a repository, the quote names the files it draws from. A grammar its upstream repository calls a port of another project, and that states no license of its own, is credited under that project's license, with a link to the statement naming the port. An Apache-2.0 grammar whose upstream repository has a NOTICE file at the commit tm-grammars records also shows that file's text, quoted from the file linked.`;
   const lines = [
     '## TextMate grammars bundled by Shiki',
     '',
-    `\`${langs.pkg.name}\` ${langs.pkg.version} ships the TextMate grammars below for syntax highlighting. Each grammar listed under a \`License:\` line comes from its own upstream project under that license. ${sources} The MIT, ISC and Apache-2.0 texts are reproduced in their sections of this document, and the GPL-3.0 text, under which the GPL-3.0 grammars' upstream authors license them, is the shipped LICENSE file. Every other license text is reproduced with its grammars, as is any MIT license text or statement that names no copyright holder and any Apache-2.0 or GPL-3.0 text that differs from the standard one.`,
+    `\`${langs.pkg.name}\` ${langs.pkg.version} ships the TextMate grammars below for syntax highlighting.${slidevOnly ? ` ${SLIDEV_ONLY_NOTE}` : ''} Each grammar listed under a \`License:\` line comes from its own upstream project under that license. ${sources} The MIT, ISC and Apache-2.0 texts are reproduced in their sections of this document, and the GPL-3.0 text, under which the GPL-3.0 grammars' upstream authors license them, is the shipped LICENSE file. Every other license text is reproduced with its grammars, as is any MIT license text or statement that names no copyright holder and any Apache-2.0 or GPL-3.0 text that differs from the standard one.`,
     '',
   ];
   const sortedGroups = [...groups.entries()].sort(([, a], [, b]) => byteCompare(a[0], b[0]));
@@ -1264,7 +1475,11 @@ async function shikiGrammarsSection(entries, texts) {
 
 async function build() {
   const LICENSE_TEXTS = loadLicenseTexts();
-  const collected = collectClosure();
+  const collected = collectClosure([...SHIPPING_ENTRY_POINTS, 'packages/slidev-toolchain']);
+  const bundledKeys = new Set(
+    collectClosure(SHIPPING_ENTRY_POINTS).map(({ pkg }) => `${pkg.name}@${pkg.version}`),
+  );
+  const isSlidevOnly = ({ pkg }) => !bundledKeys.has(`${pkg.name}@${pkg.version}`);
 
   const seenKeys = new Set();
   const grouped = new Map();
@@ -1274,7 +1489,7 @@ async function build() {
     if (seenKeys.has(key)) continue;
     seenKeys.add(key);
     const spdx = normalizeSpdx(pkg.license || pkg.licenses, pkg.name);
-    const category = FIRST_PARTY_GPL_PACKAGES.has(pkg.name) ? 'FIRST_PARTY_GPL' : categorize(spdx);
+    const category = categorize(spdx);
     const entry = {
       pkg,
       dir,
@@ -1282,12 +1497,15 @@ async function build() {
       category,
       licenseText: readLicenseText(dir),
       noticeText: readNoticeText(dir),
+      embeddedNotices: readTextOrNull(findFileCaseInsensitive(dir, ['THIRD_PARTY_NOTICES.md'])),
     };
     if (!grouped.has(category)) grouped.set(category, []);
     grouped.get(category).push(entry);
   }
   for (const arr of grouped.values()) {
-    arr.sort((a, b) => byteCompare(a.pkg.name, b.pkg.name));
+    arr.sort(
+      (a, b) => byteCompare(a.pkg.name, b.pkg.name) || byteCompare(a.pkg.version, b.pkg.version),
+    );
   }
 
   const lines = [];
@@ -1296,7 +1514,7 @@ async function build() {
 
   push('# Third-Party Notices', '');
   push(
-    '`@inkeep/open-knowledge` (npm CLI) and `@inkeep/open-knowledge-desktop` (Electron app) bundle source code from the third-party packages listed below, each redistributed under its own license. Some of these packages also carry material under separate terms, credited in its own section: fonts under "Fonts shipped inside other packages", libraries compiled into native addons under "Libraries compiled into bundled native addons", and syntax grammars under "TextMate grammars bundled by Shiki", which also lists the grammars that have no license upstream. Where a license requires its copyright notice and license text to accompany the software, they are reproduced here.',
+    '`@inkeep/openknowledge` (npm CLI) and `@inkeep/open-knowledge-desktop` (Electron app) bundle source code from the third-party packages listed below, each redistributed under its own license. Some of these packages also carry material under separate terms, credited in its own section: fonts under "Fonts shipped inside other packages", libraries compiled into native addons under "Libraries compiled into bundled native addons", and syntax grammars under "TextMate grammars bundled by Shiki", which also lists the grammars that have no license upstream. Where a license requires its copyright notice and license text to accompany the software, they are reproduced here.',
     '',
   );
   push(
@@ -1305,17 +1523,16 @@ async function build() {
   );
   hr();
 
-  if (grouped.has('OFL-1.1')) {
-    push('## SIL Open Font License (OFL-1.1) — bundled fonts', '');
-    push(
-      'The font packages below are bundled into the React app frontend (`packages/cli/dist/public/assets/*.woff2`) and require the full OFL-1.1 license text to ship with any distribution that contains them. The Reserved Font Names cannot be used in derivative font names.',
-      '',
-    );
-    for (const e of grouped.get('OFL-1.1')) {
-      push(fullLicenseEntry(e), '');
-    }
-    hr();
+  push('## SIL Open Font License (OFL-1.1) — bundled fonts', '');
+  push(
+    'The fonts below are bundled into the React app frontend, the font packages as `packages/cli/dist/public/assets/*.woff2` files and the vendored fonts inlined into its JavaScript, and require the full OFL-1.1 license text to ship with any distribution that contains them. The Reserved Font Names cannot be used in derivative font names.',
+    '',
+  );
+  for (const e of grouped.get('OFL-1.1') || []) {
+    push(fullLicenseEntry(e), '');
   }
+  push(vendoredDmSansEntry(LICENSE_TEXTS.ofl), '');
+  hr();
 
   push('## LGPL-3.0 — transitive optional dependency', '');
   const liblzmaEntries = [...grouped.values()].flat().filter((e) => e.pkg.name === 'node-liblzma');
@@ -1335,7 +1552,7 @@ async function build() {
     );
   }
   push(
-    `\`node-liblzma\`@${lgplResolved.pkg.version} is an **optional** transitive dependency of \`just-bash\`, used by \`@inkeep/open-knowledge\` for sandboxed shell execution. The package is licensed under LGPL-3.0. Its JavaScript is bundled into the CLI's \`dist/\` (the \`lzma-*.mjs\` modules), so it ships in the npm CLI tarball and in every desktop package, which copies that \`dist/\`. The desktop packages also carry the \`node-liblzma\` package itself: the Windows and Linux packages inside \`app.asar\`, and the macOS app unpacked, with its separately loaded native addon, in \`Contents/Resources/app.asar.unpacked/node_modules/node-liblzma/\`. The addon contains no liblzma code of its own: it resolves liblzma at run time (the arm64 build links Homebrew's \`xz\`), so it loads only where that library is installed. The npm CLI tarball and the Windows and Linux desktop packages do not include the addon. Corresponding source for the bundled JavaScript and the addon: ${homepageOf(lgplResolved.pkg)}/tree/v${lgplResolved.pkg.version}.`,
+    `\`node-liblzma\`@${lgplResolved.pkg.version} is an **optional** transitive dependency of \`just-bash\`, used by \`@inkeep/openknowledge\` for sandboxed shell execution. The package is licensed under LGPL-3.0. Its JavaScript is bundled into the CLI's \`dist/\` (the \`lzma-*.mjs\` modules), so it ships in the npm CLI tarball and in every desktop package, which copies that \`dist/\`. The desktop packages also carry the \`node-liblzma\` package itself: the Windows and Linux packages inside \`app.asar\`, and the macOS app unpacked, with its separately loaded native addon, in \`Contents/Resources/app.asar.unpacked/node_modules/node-liblzma/\`. The addon contains no liblzma code of its own: it resolves liblzma at run time (the arm64 build links Homebrew's \`xz\`), so it loads only where that library is installed. The npm CLI tarball and the Windows and Linux desktop packages do not include the addon. Corresponding source for the bundled JavaScript and the addon: ${homepageOf(lgplResolved.pkg)}/tree/v${lgplResolved.pkg.version}.`,
     '',
   );
   push(nodeLiblzmaCopyright(lgplResolved.pkg), '');
@@ -1345,15 +1562,32 @@ async function build() {
 
   push('## Apache License, Version 2.0', '');
   push(
-    'The packages and vendored source in this section are licensed under the Apache License, Version 2.0. The full text of the license is reproduced once below and applies to every entry; per-package `NOTICE` file content is reproduced inline with each entry.',
+    'These packages and vendored sources include code under the Apache License, Version 2.0. Each package’s `NOTICE` file, if present, appears with its entry.',
     '',
   );
   push(fenced(LICENSE_TEXTS.apache), '');
+  const mcpPackages = [];
   for (const e of grouped.get('Apache-2.0') || []) {
     push(apacheEntry(e), '');
+    if (e.pkg.name.startsWith('@modelcontextprotocol/') && e.licenseText) {
+      mcpPackages.push(e);
+      push(
+        'See the [full Model Context Protocol license terms](#model-context-protocol-license-terms).',
+        '',
+      );
+    }
   }
   push(vendoredCodexEntry(), '');
   hr();
+
+  if (mcpPackages.length > 0) {
+    push('## Model Context Protocol license terms', '');
+    for (const [license, packages] of Map.groupBy(mcpPackages, (entry) => entry.licenseText)) {
+      for (const { pkg } of packages) push(`- \`${pkg.name}@${pkg.version}\``);
+      push('', fenced(license), '');
+    }
+    hr();
+  }
 
   push('## Bundled Rust crates (native-config addon)', '');
   push(bundledRustCratesSection(), '');
@@ -1368,7 +1602,8 @@ async function build() {
   const credited = classifyEmbeddedFonts(shippedEntries).sort((a, b) =>
     byteCompare(a.pkg.name, b.pkg.name),
   );
-  const fonts = credited.length > 0 ? embeddedFontsSection(credited, LICENSE_TEXTS) : null;
+  const fonts =
+    credited.length > 0 ? embeddedFontsSection(credited, LICENSE_TEXTS, isSlidevOnly) : null;
   if (fonts) {
     push(fonts.text);
     hr();
@@ -1382,8 +1617,7 @@ async function build() {
     push(fenced(LICENSE_TEXTS.gpl2), '');
     hr();
   }
-  const grammars = await shikiGrammarsSection(shippedEntries, LICENSE_TEXTS);
-  if (grammars) {
+  for (const grammars of await shikiGrammarsSections(shippedEntries, LICENSE_TEXTS, isSlidevOnly)) {
     push(grammars);
     hr();
   }
@@ -1398,6 +1632,8 @@ async function build() {
     for (const e of grouped.get('MIT')) {
       push(shortEntry(e), '');
     }
+    push(vendoredNodeDiff3Entry(), '');
+    push(vendoredPhosphorIconsEntry(), '');
     hr();
   }
 
@@ -1443,11 +1679,11 @@ async function build() {
   if (grouped.has('MPL-2.0')) {
     push('## Mozilla Public License 2.0', '');
     push(
-      'Used at build time only — not bundled into shipped artifacts. Listed for traceability.',
+      'These packages are distributed under MPL-2.0. The license text and upstream source location for shipped packages are reproduced below.',
       '',
     );
     for (const e of grouped.get('MPL-2.0')) {
-      push(shortEntry(e), '');
+      push(fullLicenseEntry(e), '');
     }
     hr();
   }
@@ -1483,6 +1719,14 @@ async function build() {
     hr();
   }
 
+  push('## Creative Commons Attribution 3.0 Unported (CC BY 3.0) — bundled icons', '');
+  push(
+    'The icons below are drawn into the React app frontend. Each is licensed under CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/legalcode), which requires this credit to its author with each copy distributed.',
+    '',
+  );
+  push(vendoredBrainIconEntry(), '');
+  hr();
+
   if (grouped.has('Python-2.0')) {
     push('## Python Software Foundation License (Python-2.0)', '');
     push(
@@ -1495,21 +1739,17 @@ async function build() {
     hr();
   }
 
-  if (grouped.has('FIRST_PARTY_GPL')) {
-    push('## Inkeep first-party packages (GPL-3.0-or-later)', '');
-    push(
-      'The packages below are authored and published by Inkeep and are licensed under GPL-3.0-or-later, the same license as OpenKnowledge itself (see the repository LICENSE for the full text). They are listed for completeness; they are not third-party material.',
-      '',
-    );
-    for (const e of grouped.get('FIRST_PARTY_GPL')) {
-      push(shortEntry(e), '');
+  if (grouped.has('EPL-2.0')) {
+    push('## Eclipse Public License 2.0', '');
+    for (const e of grouped.get('EPL-2.0')) {
+      push(fullLicenseEntry(e), '');
     }
     hr();
   }
 
   push('## Patched dependencies', '');
   push(
-    "The following packages are patched in this repository via pnpm's `patchedDependencies` mechanism. Modifications are released under each upstream package's license. Patch files live under `patches/` in the source repo; the bundled output of every shipped artifact incorporates the patched code.",
+    "The following packages are patched in this repository, through pnpm's `patchedDependencies` mechanism or, for `just-bash`, by building upstream source with the patch queue in `patches/just-bash/`. Modifications are released under each upstream package's license. Patch files live under `patches/` in the source repo; a shipped artifact carries a patch's changes only where it bundles the files that patch modifies.",
     '',
   );
   push('| Package | Patch file |');
@@ -1541,7 +1781,7 @@ async function build() {
   build.lastAuditCount = filteredCallouts.length;
 
   push(
-    '_Regenerate with `pnpm run notices`. The generator at `scripts/generate-third-party-notices.mjs` walks the production-dep closure of `packages/{cli,server,core,app,desktop}` and emits attribution for every package that ends up bundled into a shipped artifact._',
+    '_Regenerate with `pnpm run notices`. The generator at `scripts/generate-third-party-notices.mjs` follows runtime dependencies from the CLI and desktop app, including the workspaces and build inputs bundled by the CLI. It also covers `packages/slidev-toolchain` because the desktop bundle inlines its `@slidev/parser`, and the desktop Slidev plugin installs its pinned packages from the npm registry when a user turns the plugin on._',
     '',
   );
 

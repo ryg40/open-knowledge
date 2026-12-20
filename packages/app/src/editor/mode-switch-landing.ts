@@ -1,10 +1,8 @@
-import { EditorSelection } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
+import type { EditorView } from '@codemirror/view';
 import type { Editor } from '@tiptap/core';
 import type { Node as PmNode } from '@tiptap/pm/model';
 import type { EditorView as ProseMirrorView } from '@tiptap/pm/view';
 import type * as Y from 'yjs';
-import { editorToolbarOverlapPx } from '@/lib/editor-toolbar-overlap';
 import { getEditorForDoc } from './active-editor';
 import { visibleEditorScrollContainer } from './editor-cache';
 import { getMarkdownSourceViewForDoc } from './full-page-cm-views';
@@ -14,10 +12,7 @@ import {
   type ModeSwitchPositionResolver,
   type ResolvedPosition,
 } from './mode-switch-position-resolver';
-import { flashSourceLanding } from './plugins/landing-flash-source';
-import { registerLandingScrollOwner } from './scroll-restore-coordination';
 import {
-  clearPendingSourceNavigation,
   clearPendingWysiwygNavigation,
   createNavigationPin,
   peekPendingSourceNavigation,
@@ -32,7 +27,7 @@ import { getSharedMarkdownManager } from './utils/md-singleton';
 import { VIEW_IN_SOURCE_EVENT, type ViewInSourceDetail } from './view-in-source-event';
 
 let sharedResolver: ModeSwitchPositionResolver | null = null;
-function getSharedResolver(): ModeSwitchPositionResolver {
+export function getSharedResolver(): ModeSwitchPositionResolver {
   sharedResolver ??= createApproxResolver(getSharedMarkdownManager());
   return sharedResolver;
 }
@@ -55,18 +50,17 @@ export function buildSourceLandingNav(
 
 export function requestViewInSource(params: {
   editor: Editor;
-  docName: string;
+  documentPath: string;
   ytext: Y.Text;
-  pmPosition?: number;
 }): void {
-  const { editor, docName, ytext } = params;
+  const { editor, documentPath, ytext } = params;
   const view = getEditorView(editor);
   if (!view) return;
-  const pos = params.pmPosition ?? view.state.selection.from;
+  const pos = view.state.selection.from;
   const nav = buildSourceLandingNav(view.state.doc, pos, ytext, getSharedResolver(), 'jump');
-  if (nav) rememberPendingSourceNavigation(docName, nav);
+  if (nav) rememberPendingSourceNavigation(documentPath, nav);
   window.dispatchEvent(
-    new CustomEvent<ViewInSourceDetail>(VIEW_IN_SOURCE_EVENT, { detail: { docName } }),
+    new CustomEvent<ViewInSourceDetail>(VIEW_IN_SOURCE_EVENT, { detail: { documentPath } }),
   );
 }
 
@@ -120,7 +114,10 @@ export function resolveSourceLandingTarget(
   return resolver.resolveInSource(navigation.anchor, { source, doc: pmDoc });
 }
 
-function safeCoordsAtPos(view: EditorView, pos: number): ReturnType<EditorView['coordsAtPos']> {
+export function safeCoordsAtPos(
+  view: EditorView,
+  pos: number,
+): ReturnType<EditorView['coordsAtPos']> {
   try {
     return view.coordsAtPos(pos);
   } catch {
@@ -178,16 +175,15 @@ export function wysiwygTargetMetrics(
   return { top: rect.top - containerTop + container.scrollTop, height: rect.height };
 }
 
-function findScrollContainer(): HTMLElement | null {
+export function findScrollContainer(): HTMLElement | null {
   if (typeof document === 'undefined') return null;
   return visibleEditorScrollContainer();
 }
 
-function topmostVisiblePos(view: ProseMirrorView, container: HTMLElement): number | null {
+export function topmostVisiblePos(view: ProseMirrorView, container: HTMLElement): number | null {
   const rect = container.getBoundingClientRect();
   const x = rect.left + rect.width / 2;
-  const toolbarOverlap = editorToolbarOverlapPx();
-  for (const dy of [toolbarOverlap + 1, toolbarOverlap + 12, toolbarOverlap + 40]) {
+  for (const dy of [1, 12, 40]) {
     const found = view.posAtCoords({ left: x, top: rect.top + dy });
     if (found) return found.pos;
   }
@@ -197,8 +193,7 @@ function topmostVisiblePos(view: ProseMirrorView, container: HTMLElement): numbe
 function topmostVisibleSourceOffset(view: EditorView, container: HTMLElement): number | null {
   const rect = container.getBoundingClientRect();
   const x = rect.left + rect.width / 2;
-  const toolbarOverlap = editorToolbarOverlapPx();
-  for (const dy of [toolbarOverlap + 1, toolbarOverlap + 12, toolbarOverlap + 40]) {
+  for (const dy of [1, 12, 40]) {
     const pos = view.posAtCoords({ x, y: rect.top + dy });
     if (pos !== null) return pos;
   }
@@ -208,18 +203,18 @@ function topmostVisibleSourceOffset(view: EditorView, container: HTMLElement): n
 export function captureModeSwitchAnchor(params: {
   from: EditorModeValue;
   to: EditorModeValue;
-  docName: string;
+  documentPath: string;
   ytext: Y.Text;
 }): void {
-  const { from, to, docName, ytext } = params;
-  if (from === 'wysiwyg' && to === 'source') captureWysiwygToSource(docName, ytext);
-  else if (from === 'source' && to === 'wysiwyg') captureSourceToWysiwyg(docName, ytext);
+  const { from, to, documentPath, ytext } = params;
+  if (from === 'wysiwyg' && to === 'source') captureWysiwygToSource(documentPath, ytext);
+  else if (from === 'source' && to === 'wysiwyg') captureSourceToWysiwyg(documentPath, ytext);
 }
 
-function captureWysiwygToSource(docName: string, ytext: Y.Text): void {
-  const existing = peekPendingSourceNavigation(docName);
+function captureWysiwygToSource(documentPath: string, ytext: Y.Text): void {
+  const existing = peekPendingSourceNavigation(documentPath);
   if (existing && existing.kind !== 'selection-offset') return;
-  const editor = getEditorForDoc(docName);
+  const editor = getEditorForDoc(documentPath);
   if (!editor) return;
   const view = getEditorView(editor);
   if (!view) return;
@@ -228,110 +223,30 @@ function captureWysiwygToSource(docName: string, ytext: Y.Text): void {
   const pos = topmostVisiblePos(view, container);
   if (pos === null) return;
   const nav = buildSourceLandingNav(view.state.doc, pos, ytext, getSharedResolver());
-  if (nav) rememberPendingSourceNavigation(docName, nav);
+  if (nav) rememberPendingSourceNavigation(documentPath, nav);
 }
 
-function captureSourceToWysiwyg(docName: string, ytext: Y.Text): void {
-  const view = getMarkdownSourceViewForDoc(docName);
+function captureSourceToWysiwyg(documentPath: string, ytext: Y.Text): void {
+  const view = getMarkdownSourceViewForDoc(documentPath);
   if (!view) return;
   const container = findScrollContainer();
   if (!container) return;
   const offset = topmostVisibleSourceOffset(view, container);
   if (offset === null) return;
-  const wysiwygEditor = getEditorForDoc(docName);
+  const wysiwygEditor = getEditorForDoc(documentPath);
   const pmDoc = wysiwygEditor ? getEditorView(wysiwygEditor)?.state.doc : undefined;
   const nav = buildWysiwygLandingNav(ytext.toString(), offset, ytext, getSharedResolver(), pmDoc);
-  if (nav) rememberPendingWysiwygNavigation(docName, nav);
-}
-
-export function startSourceLanding(params: {
-  view: EditorView;
-  docName: string;
-  navigation: SelectionOffsetNavigation;
-  ydoc: Y.Doc;
-  transition?: { from: EditorModeValue; to: EditorModeValue };
-}): LandingHandle | null {
-  const { view, docName, navigation, ydoc, transition } = params;
-  const wysiwygEditor = getEditorForDoc(docName);
-  const pmDoc = wysiwygEditor ? getEditorView(wysiwygEditor)?.state.doc : undefined;
-  if (!pmDoc) return null;
-  const resolved = resolveSourceLandingTarget(navigation, {
-    source: view.state.doc.toString(),
-    pmDoc,
-    ydoc,
-    resolver: getSharedResolver(),
-  });
-  if (!resolved) return null;
-  const container = findScrollContainer();
-  if (!container) return null;
-  const target = resolved;
-  const isJump = navigation.intent === 'jump';
-  const landingOffset = isJump ? target.point : target.blockStart;
-  view.dispatch({ effects: EditorView.scrollIntoView(landingOffset, { y: 'start' }) });
-
-  let cancelled = false;
-  let handle: LandingHandle | null = null;
-  const pendingOwner = registerLandingScrollOwner(docName, {
-    yieldsToNavigation: !isJump,
-    supersede: () => {
-      cancelled = true;
-      pendingOwner.release();
-    },
-  });
-  const MAX_RENDER_FRAMES = 8;
-  const beginWhenRendered = (attempt: number): void => {
-    if (cancelled) return;
-    if (safeCoordsAtPos(view, landingOffset) === null && attempt < MAX_RENDER_FRAMES) {
-      requestAnimationFrame(() => beginWhenRendered(attempt + 1));
-      return;
-    }
-    try {
-      if (isJump) {
-        view.dispatch({ selection: EditorSelection.cursor(landingOffset) });
-        view.focus();
-      }
-    } finally {
-      pendingOwner.release();
-    }
-    handle = startLanding({
-      docName,
-      container,
-      contentColumn: view.contentDOM,
-      measureTarget: () => sourceTargetMetrics(view, container, landingOffset),
-      placement: isJump ? 'center' : 'top',
-      intent: isJump ? 'jump' : 'toggle',
-      grade: target.confidence,
-      landedMode: 'source',
-      transition,
-      toolbarOffset: editorToolbarOverlapPx(),
-      onOutcome: isJump
-        ? (outcome) => {
-            if (outcome.status === 'landed') {
-              flashSourceLanding(view, target.blockStart, target.blockEnd, target.confidence);
-            }
-          }
-        : undefined,
-      onDiscardQueuedTarget: () => clearPendingSourceNavigation(docName),
-    });
-  };
-  beginWhenRendered(0);
-  return {
-    cancel: (reason) => {
-      cancelled = true;
-      pendingOwner.release();
-      handle?.cancel(reason);
-    },
-  };
+  if (nav) rememberPendingWysiwygNavigation(documentPath, nav);
 }
 
 export function startWysiwygLanding(params: {
   editor: Editor;
-  docName: string;
+  documentPath: string;
   navigation: SelectionOffsetNavigation;
   ydoc: Y.Doc;
   transition?: { from: EditorModeValue; to: EditorModeValue };
 }): LandingHandle | null {
-  const { editor, docName, navigation, ydoc, transition } = params;
+  const { editor, documentPath, navigation, ydoc, transition } = params;
   const view = getEditorView(editor);
   if (!view) return null;
   const resolved = resolveWysiwygLandingTarget(navigation, {
@@ -345,7 +260,7 @@ export function startWysiwygLanding(params: {
   if (!container) return null;
   const target = resolved;
   return startLanding({
-    docName,
+    documentPath,
     container,
     contentColumn: view.dom,
     measureTarget: () => wysiwygTargetMetrics(view, container, target.point),
@@ -354,7 +269,6 @@ export function startWysiwygLanding(params: {
     grade: target.confidence,
     landedMode: 'wysiwyg',
     transition,
-    toolbarOffset: editorToolbarOverlapPx(),
-    onDiscardQueuedTarget: () => clearPendingWysiwygNavigation(docName),
+    onDiscardQueuedTarget: () => clearPendingWysiwygNavigation(documentPath),
   });
 }

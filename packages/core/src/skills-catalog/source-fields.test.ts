@@ -5,6 +5,7 @@ import {
   ownerOf,
   parseSkillsShCatalogSource,
   skillsShSkillLinks,
+  sourceWithoutCredentials,
 } from './source-fields.ts';
 
 describe('parseSkillsShCatalogSource', () => {
@@ -32,7 +33,7 @@ describe('skillsShSkillLinks', () => {
   test('preserves the actual repository in GitHub-backed skill routes', () => {
     expect(skillsShSkillLinks('larksuite/cli', 'lark-attendance')).toEqual({
       sourceKind: 'github',
-      skillsUrl: 'https://www.skills.sh/larksuite/cli/lark-attendance',
+      listingUrl: 'https://www.skills.sh/larksuite/cli/lark-attendance',
       sourceUrl: 'https://github.com/larksuite/cli',
     });
   });
@@ -40,7 +41,7 @@ describe('skillsShSkillLinks', () => {
   test('uses the site route and publisher URL for website-backed skills', () => {
     expect(skillsShSkillLinks('open.feishu.cn', 'lark-attendance')).toEqual({
       sourceKind: 'site',
-      skillsUrl: 'https://www.skills.sh/site/open.feishu.cn/lark-attendance',
+      listingUrl: 'https://www.skills.sh/site/open.feishu.cn/lark-attendance',
       sourceUrl: 'https://open.feishu.cn',
     });
   });
@@ -64,16 +65,16 @@ describe('the skills.sh URL we render is one we can parse back', () => {
     ['larksuite/cli', 'lark-attendance'],
     ['anthropics/skills', 'design'],
   ])('round-trips %s', (source, skill) => {
-    const { skillsUrl } = skillsShSkillLinks(source, skill);
-    expect(parseSkillsShSource(skillsUrl)).toEqual({
+    const { listingUrl } = skillsShSkillLinks(source, skill);
+    expect(parseSkillsShSource(listingUrl)).toEqual({
       owner: source.split('/')[0],
       skill,
     });
   });
 
   test('site routes still resolve owner from the hostname segment', () => {
-    const { skillsUrl } = skillsShSkillLinks('open.feishu.cn', 'lark-attendance');
-    expect(parseSkillsShSource(skillsUrl)).toEqual({
+    const { listingUrl } = skillsShSkillLinks('open.feishu.cn', 'lark-attendance');
+    expect(parseSkillsShSource(listingUrl)).toEqual({
       owner: 'open.feishu.cn',
       skill: 'lark-attendance',
     });
@@ -107,4 +108,21 @@ describe('isLocalSkillSource', () => {
   ])('%s is not local', (source) => {
     expect(isLocalSkillSource(source)).toBe(false);
   });
+});
+
+describe('sourceWithoutCredentials', () => {
+  test.each([
+    ['https://fixture-token@github.com/acme/skills.git', 'https://github.com/acme/skills.git'],
+    ['ssh://git@github.com/acme/skills.git', 'ssh://git@github.com/acme/skills.git'],
+    ['ssh://git:fixture-secret@github.com/acme/skills.git', 'ssh://git@github.com/acme/skills.git'],
+  ])('%s is recorded as %s', (source, recorded) => {
+    expect(sourceWithoutCredentials(source)).toBe(recorded);
+  });
+
+  test.each(['git@github.com:acme/skills.git', 'https://GitHub.com/Acme/Skills'])(
+    '%s comes back unchanged',
+    (source) => {
+      expect(sourceWithoutCredentials(source)).toBe(source);
+    },
+  );
 });

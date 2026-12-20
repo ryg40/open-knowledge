@@ -68,6 +68,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  OK_CLOUD_ORIGIN: ${{ vars.OK_CLOUD_ORIGIN || 'https://app.openknowledge.com' }}
+  OK_DESKTOP_BUILD_PURPOSE: distribution
   TURBO_TELEMETRY_DISABLED: 1
   OK_DESKTOP_VARIANT: ${{ inputs.variant }}
 
@@ -145,7 +147,7 @@ jobs:
 
       - name: Build workspace (produces packages/cli/dist/public for extraResources)
         run: |
-          pnpm exec turbo run build --filter=@inkeep/open-knowledge --cache=local:,remote:
+          pnpm exec turbo run build --filter=@inkeep/openknowledge --cache=local:,remote:
 
       - name: Assert the native-config binary set
         run: |
@@ -177,7 +179,9 @@ jobs:
       # for signed and unsigned modes.
       - name: Build electron-vite bundles
         working-directory: packages/desktop
-        run: pnpm run build:desktop
+        env:
+          OK_CLOUD_ORIGIN: ${{ vars.OK_CLOUD_ORIGIN || 'https://app.openknowledge.com' }}
+        run: pnpm run build:desktop:official
 
       # Force-install both darwin-arm64 and darwin-x64 prebuilt binaries for
       # @napi-rs/keyring before electron-builder's universal merge runs. pnpm
@@ -439,7 +443,7 @@ jobs:
           # on another Mac) can filter by prefix without inspecting the
           # DMG signature. Unsigned DMGs can run locally after `xattr -cr`
           # but must never be shipped as if they were a release build.
-          name: open-knowledge-${{ env.OK_DESKTOP_VARIANT }}-macos-${{ steps.signmode.outputs.mode }}-${{ github.sha }}
+          name: openknowledge-${{ env.OK_DESKTOP_VARIANT }}-macos-${{ steps.signmode.outputs.mode }}-${{ github.sha }}
           path: |
             packages/desktop/dist-desktop/*.dmg
             packages/desktop/dist-desktop/*.dmg.blockmap

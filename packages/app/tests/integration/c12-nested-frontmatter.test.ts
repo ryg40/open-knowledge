@@ -1,23 +1,22 @@
 /**
  * C12: two clients editing nested frontmatter converge under the server-authoritative observer
- * bridge, with precedent #38's invariant holding at arbitrary nesting depth. Panel edits write a
+ * bridge, with precedent #ytext-is-truth's invariant holding at arbitrary nesting depth. Panel edits write a
  * byte-range replace of the fenced FM region under FORM_WRITE_ORIGIN, leaving the body untouched.
  */
 
-import { setTimeout as wait } from 'node:timers/promises';
 import {
   bindFrontmatterDoc,
   type FrontmatterBinding,
   type FrontmatterDocProvider,
   normalizeBridge,
-  prependFrontmatter,
   readFmMap,
-  stripFrontmatter,
-} from '@inkeep/open-knowledge-core';
+} from '@inkeep/openknowledge-core';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import * as Y from 'yjs';
 import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
 import {
+  awaitConvergedServerText,
+  bridgeFragmentMarkdown,
   createTestClients,
   createTestServer,
   pollUntil,
@@ -72,9 +71,7 @@ function attachBinding(client: TestClient): { binding: FrontmatterBinding; dispo
 
 function assertNestedBridgeInvariant(client: TestClient): void {
   const ytextStr = client.ytext.toString();
-  const fm = stripFrontmatter(ytextStr).frontmatter;
-  const fragBody = serializeFragment(client.fragment);
-  const reconstituted = prependFrontmatter(fm, fragBody);
+  const reconstituted = bridgeFragmentMarkdown(ytextStr, client.fragment);
   const ytextNorm = normalizeBridge(ytextStr);
   const fragNorm = normalizeBridge(reconstituted);
   if (ytextNorm !== fragNorm) {
@@ -93,7 +90,7 @@ async function assertConvergedAtDepth(
       await pollUntil(() => clients[i].ytext.toString().includes(marker), 5000);
     }
   }
-  await wait(500);
+  for (const c of clients) await awaitConvergedServerText(server, c);
 
   const ytexts = clients.map((c) => c.ytext.toString());
   for (let i = 1; i < ytexts.length; i++) {
@@ -145,7 +142,7 @@ describe('C12: multi-client nested frontmatter convergence', () => {
     try {
       seedSource(clients[0], SKILL_SHAPED_FM);
       await pollUntil(() => clients[1].ytext.toString().includes('version: 1.0.0'), 5000);
-      await wait(200);
+      for (const c of clients) await awaitConvergedServerText(server, c);
 
       const a = attachBinding(clients[0]);
       try {
@@ -179,7 +176,7 @@ describe('C12: multi-client nested frontmatter convergence', () => {
     try {
       seedSource(clients[0], SKILL_SHAPED_FM);
       await pollUntil(() => clients[1].ytext.toString().includes('version: 1.0.0'), 5000);
-      await wait(200);
+      for (const c of clients) await awaitConvergedServerText(server, c);
 
       const a = attachBinding(clients[0]);
       const b = attachBinding(clients[1]);
@@ -188,7 +185,7 @@ describe('C12: multi-client nested frontmatter convergence', () => {
         expect(aRes.ok).toBe(true);
 
         await pollUntil(() => clients[1].ytext.toString().includes('version: 2.0.0'), 5000);
-        await wait(200);
+        for (const c of clients) await awaitConvergedServerText(server, c);
 
         const bRes = b.binding.patchPath(['metadata', 'author'], 'Bob');
         expect(bRes.ok).toBe(true);
@@ -218,7 +215,7 @@ describe('C12: multi-client nested frontmatter convergence', () => {
     try {
       seedSource(clients[0], SKILL_SHAPED_FM);
       await pollUntil(() => clients[1].ytext.toString().includes('version: 1.0.0'), 5000);
-      await wait(200);
+      for (const c of clients) await awaitConvergedServerText(server, c);
 
       appendParagraph(clients[0], 'C12-WYSIWYG-FROM-A');
 
@@ -252,7 +249,7 @@ describe('C12: multi-client nested frontmatter convergence', () => {
     try {
       seedSource(clients[0], ARRAY_OF_OBJECTS_FM);
       await pollUntil(() => clients[1].ytext.toString().includes('name: beta'), 5000);
-      await wait(200);
+      for (const c of clients) await awaitConvergedServerText(server, c);
 
       const a = attachBinding(clients[0]);
       try {

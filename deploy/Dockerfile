@@ -1,13 +1,13 @@
 # syntax=docker/dockerfile:1.7@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
 
-ARG NODE_IMAGE=node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
-ARG OK_VERSION=0.89.21
+ARG NODE_IMAGE=node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202
+ARG OK_VERSION=1.1.0
 
 FROM ${NODE_IMAGE} AS native
 ARG OK_VERSION
 ARG TARGETARCH
-ARG OK_NPM_INTEGRITY=sha512-JxxFMn1Kl6Vqk9bHFRIqgfo4Oe/pCIyuqpCvaL34a1ZW0lQRHjTnNVT9iCJQSZyRNoWARBxxpLvP1wvJLt9v3g==
-ENV OK_NPM_TARBALL=https://registry.npmjs.org/@inkeep/open-knowledge/-/open-knowledge-${OK_VERSION}.tgz \
+ARG OK_NPM_INTEGRITY=sha512-ivvwz9KkxrKjBQl1/U5syP0ni8L42JqocM5D6DyoCxRErTIBRIupx40qpUoKVVliG6nXLXj1OdUvCDqOo52OQw==
+ENV OK_NPM_TARBALL=https://registry.npmjs.org/@inkeep/openknowledge/-/openknowledge-${OK_VERSION}.tgz \
     OK_NPM_INTEGRITY=${OK_NPM_INTEGRITY}
 WORKDIR /native
 RUN <<EOF

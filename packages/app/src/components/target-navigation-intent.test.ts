@@ -13,10 +13,10 @@ describe('resolveTargetNavigationIntent', () => {
         kind: 'folder-index',
         target: 'reports',
         folderPath: 'reports',
-        docName: 'reports/index',
+        documentPath: 'reports/index',
         noteKind: 'canonical-index',
       },
-      hashDocName: 'reports',
+      hashPath: 'reports',
       hash: null,
       displayState: 'folder',
     });
@@ -32,9 +32,9 @@ describe('resolveTargetNavigationIntent', () => {
       resolvedTarget: {
         kind: 'doc',
         target: 'reports/index',
-        docName: 'reports/index',
+        documentPath: 'reports/index',
       },
-      hashDocName: 'reports/index',
+      hashPath: 'reports/index',
       hash: null,
       displayState: 'doc',
     });
@@ -50,10 +50,10 @@ describe('resolveTargetNavigationIntent', () => {
         kind: 'folder-index',
         target: 'reports',
         folderPath: 'reports',
-        docName: 'reports/reports',
+        documentPath: 'reports/reports',
         noteKind: 'legacy-folder-note',
       },
-      hashDocName: 'reports',
+      hashPath: 'reports',
       hash: null,
       displayState: 'folder',
     });
@@ -71,7 +71,7 @@ describe('resolveTargetNavigationIntent', () => {
         target: 'reports',
         folderPath: 'reports',
       },
-      hashDocName: 'reports',
+      hashPath: 'reports',
       hash: null,
       displayState: 'folder',
     });
@@ -87,7 +87,7 @@ describe('resolveTargetNavigationIntent', () => {
         kind: 'missing',
         target: 'reports',
       },
-      hashDocName: 'reports',
+      hashPath: 'reports',
       hash: null,
       displayState: 'missing',
     });
@@ -96,16 +96,16 @@ describe('resolveTargetNavigationIntent', () => {
   test('routes a bare-name target through the basename index when present (URL-hash parity with chip click)', () => {
     expect(
       resolveTargetNavigationIntent('analysis', {
-        pages: new Set(['andrew-data/project-x/analysis']),
-        pagesByBasename: new Map([['analysis', 'andrew-data/project-x/analysis']]),
+        pages: new Set(['team-data/project-x/analysis']),
+        pagesByBasename: new Map([['analysis', 'team-data/project-x/analysis']]),
       }),
     ).toEqual({
       resolvedTarget: {
         kind: 'doc',
-        target: 'andrew-data/project-x/analysis',
-        docName: 'andrew-data/project-x/analysis',
+        target: 'team-data/project-x/analysis',
+        documentPath: 'team-data/project-x/analysis',
       },
-      hashDocName: 'andrew-data/project-x/analysis',
+      hashPath: 'team-data/project-x/analysis',
       hash: null,
       displayState: 'doc',
     });
@@ -119,10 +119,10 @@ describe('resolveTargetNavigationIntent', () => {
     ).toEqual({
       resolvedTarget: {
         kind: 'doc',
-        docName: '__skill__/global/demo/references/notes',
+        documentPath: '__skill__/global/demo/references/notes',
         target: '__skill__/global/demo/references/notes',
       },
-      hashDocName: '__skill__/global/demo/references/notes',
+      hashPath: '__skill__/global/demo/references/notes',
       hash: null,
       displayState: 'doc',
     });

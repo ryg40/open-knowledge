@@ -3,11 +3,9 @@ import type { ResolvedNavigationTarget } from '@/components/navigation-targets';
 import {
   emitFileTreeMenuActionDelete,
   emitFileTreeMenuActionDuplicate,
-  emitFileTreeMenuActionImportTemplate,
   emitFileTreeMenuActionRename,
   subscribeToFileTreeMenuActionDelete,
   subscribeToFileTreeMenuActionDuplicate,
-  subscribeToFileTreeMenuActionImportTemplate,
   subscribeToFileTreeMenuActionRename,
 } from './file-tree-menu-action-events';
 
@@ -56,7 +54,7 @@ const FOLDER_TARGET: ResolvedNavigationTarget = {
 const DOC_TARGET: ResolvedNavigationTarget = {
   kind: 'doc',
   target: 'specs/foo',
-  docName: 'specs/foo',
+  documentPath: 'specs/foo',
 };
 
 describe('file-tree-menu-action-events bus', () => {
@@ -170,16 +168,5 @@ describe('file-tree-menu-action-events bus', () => {
     unsubDuplicate();
     unsubRename();
     unsubDelete();
-  });
-
-  test('import-template delivers the target and conversion choice', () => {
-    installFakeWindow();
-    const received: Array<[ResolvedNavigationTarget, boolean]> = [];
-    const unsubscribe = subscribeToFileTreeMenuActionImportTemplate((target, deleteSource) =>
-      received.push([target, deleteSource]),
-    );
-    emitFileTreeMenuActionImportTemplate(DOC_TARGET, true);
-    expect(received).toEqual([[DOC_TARGET, true]]);
-    unsubscribe();
   });
 });

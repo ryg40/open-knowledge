@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { classifyWikiLinkTarget } from './link-targets.ts';
+import { createBasenameIndex } from './path-resolve.ts';
 import { toWikiLinkSlug } from './slug.ts';
 import { createTargetNamespace } from './target-namespace.ts';
 import {
@@ -7,11 +8,13 @@ import {
   buildPagesBySlugIndex,
   buildWikiLinkAssetTargetKeys,
   createWikiAssetResolver,
+  createWikiEmbedResolver,
   isResolvedWikiLinkTarget,
   resolveWikiLinkAssetTarget,
   resolveWikiLinkTarget,
-  resolveWikiLinkTargetDocName,
+  resolveWikiLinkTargetPath,
   type WikiLinkLookupIndex,
+  wikiLinkTargetForPage,
 } from './wiki-link-resolve.ts';
 
 const PAGES = [
@@ -21,7 +24,7 @@ const PAGES = [
   'BA_for_Depression_Research',
   'docs/getting-started',
   'packages/server/README',
-  'andrew-data/project-x/analysis',
+  'team-data/project-x/analysis',
   'z/foo',
   'a/foo',
   'm/foo',
@@ -36,6 +39,11 @@ const PAGES = [
   'apple',
   'Notes/Summary',
   'archive/summary',
+  'deep/nested/index',
+  'Release Index',
+  'Atlas Index',
+  'Atlas/index',
+  'docs/guide-index',
 ];
 
 const ASSETS = ['docs/public/Wide.png', 'images/photo.JPG', 'meeting.pdf', 'shared.png'];
@@ -90,8 +98,8 @@ const CORPUS: readonly CorpusRow[] = [
   ],
   [
     'analysis',
-    'andrew-data/project-x/analysis',
-    'andrew-data/project-x/analysis',
+    'team-data/project-x/analysis',
+    'team-data/project-x/analysis',
     null,
     null,
     true,
@@ -102,7 +110,14 @@ const CORPUS: readonly CorpusRow[] = [
   ['Project X', 'subfolder/Project X', 'subfolder/Project X', null, null, true, true],
   ['sub/foo', null, null, null, null, false, false],
   ['reports', 'reports/index', 'reports/index', null, null, true, true],
+  ['Reports', 'reports/index', 'reports/index', null, null, true, true],
   ['docs/api', 'docs/api/api', 'docs/api/api', null, null, true, true],
+  ['Docs/API', 'docs/api/api', 'docs/api/api', null, null, true, true],
+  ['deep/nested', 'deep/nested/index', 'deep/nested/index', null, null, true, true],
+  ['Deep/Nested', 'deep/nested/index', 'deep/nested/index', null, null, true, true],
+  ['release', null, null, null, null, false, false],
+  ['atlas', 'Atlas/index', 'Atlas/index', null, null, true, true],
+  ['Docs/Guide', null, null, null, null, false, false],
   ['acp.daemon', 'notes/acp.daemon', 'notes/acp.daemon', null, null, true, true],
   ['ACP.Daemon', 'notes/acp.daemon', 'notes/acp.daemon', null, null, true, true],
   ['notes/acp.daemon', 'notes/acp.daemon', 'notes/acp.daemon', null, null, true, true],
@@ -153,14 +168,14 @@ function makeFixtures() {
 }
 
 describe('wiki-link resolution equivalence corpus', () => {
-  test('every target resolves to the docName it resolved to before the chain moved', () => {
+  test('every target resolves to the documentPath it resolved to before the chain moved', () => {
     const { pages, assetPaths, filePaths, index } = makeFixtures();
 
     const actual = CORPUS.map(([target]): CorpusRow => {
       return [
         target,
-        resolveWikiLinkTargetDocName(target, pages) ?? null,
-        resolveWikiLinkTargetDocName(target, index) ?? null,
+        resolveWikiLinkTargetPath(target, pages) ?? null,
+        resolveWikiLinkTargetPath(target, index) ?? null,
         resolveWikiLinkAssetTarget(target, assetPaths, filePaths),
         resolveWikiLinkAssetTarget(target, assetPaths),
         isResolvedWikiLinkTarget(target, pages, assetPaths, filePaths),
@@ -174,8 +189,8 @@ describe('wiki-link resolution equivalence corpus', () => {
   test('the bare-set scan and the precomputed index name the same document', () => {
     const { pages, index } = makeFixtures();
     for (const [target] of CORPUS) {
-      expect(resolveWikiLinkTargetDocName(target, index)).toBe(
-        resolveWikiLinkTargetDocName(target, pages),
+      expect(resolveWikiLinkTargetPath(target, index)).toBe(
+        resolveWikiLinkTargetPath(target, pages),
       );
     }
   });
@@ -218,8 +233,8 @@ describe('indexed asset target keys', () => {
 describe('derived index construction', () => {
   test('slug collisions choose the code-unit minimum regardless of inventory order', () => {
     for (const order of [
-      ['a/b', 'a-b'],
-      ['a-b', 'a/b'],
+      ['a/b.md', 'a-b.md'],
+      ['a-b.md', 'a/b.md'],
     ]) {
       const pages = new Set(order);
       const index: WikiLinkLookupIndex = {
@@ -227,22 +242,23 @@ describe('derived index construction', () => {
         pagesBySlug: buildPagesBySlugIndex(pages, toWikiLinkSlug),
         pagesByBasename: buildPagesByBasenameIndex(pages, toWikiLinkSlug),
       };
-      expect(index.pagesBySlug.get('a-b')).toBe('a-b');
+      expect(index.pagesBySlug.get('a-b')).toBe('a-b.md');
       for (const input of [pages, index]) {
-        for (const spelling of ['A B', 'A B.md', 'A B.mdx']) {
-          expect(resolveWikiLinkTargetDocName(spelling, input)).toBe('a-b');
+        for (const spelling of ['A B', 'A B.md']) {
+          expect(resolveWikiLinkTargetPath(spelling, input)).toBe('a-b.md');
         }
-        expect(resolveWikiLinkTargetDocName('a/b', input)).toBe('a/b');
+        expect(resolveWikiLinkTargetPath('A B.mdx', input)).toBeUndefined();
+        expect(resolveWikiLinkTargetPath('a/b', input)).toBe('a/b.md');
       }
     }
   });
 
   test('basename index keys the leaf segment so a bare name finds a subfolder doc', () => {
     const index = buildPagesByBasenameIndex(
-      new Set(['andrew-data/project-x/analysis', 'notes/acp.daemon']),
+      new Set(['team-data/project-x/analysis', 'notes/acp.daemon']),
       toWikiLinkSlug,
     );
-    expect(index.get('analysis')).toBe('andrew-data/project-x/analysis');
+    expect(index.get('analysis')).toBe('team-data/project-x/analysis');
     expect(index.get('acp-daemon')).toBe('notes/acp.daemon');
   });
 });
@@ -286,8 +302,8 @@ describe('ambiguous-basename tie-break', () => {
       pagesBySlug: buildPagesBySlugIndex(pages, toWikiLinkSlug),
       pagesByBasename: buildPagesByBasenameIndex(pages, toWikiLinkSlug),
     };
-    expect(resolveWikiLinkTargetDocName('summary', pages)).toBe('Notes/Summary');
-    expect(resolveWikiLinkTargetDocName('summary', index)).toBe('Notes/Summary');
+    expect(resolveWikiLinkTargetPath('summary', pages)).toBe('Notes/Summary');
+    expect(resolveWikiLinkTargetPath('summary', index)).toBe('Notes/Summary');
   });
 
   test('an ambiguous asset basename resolves to one winner too', () => {
@@ -299,13 +315,13 @@ describe('ambiguous-basename tie-break', () => {
 describe('resolution chain boundaries', () => {
   test('a document whose filename contains a dot resolves by bare name', () => {
     const { pages, index } = makeFixtures();
-    expect(resolveWikiLinkTargetDocName('acp.daemon', pages)).toBe('notes/acp.daemon');
-    expect(resolveWikiLinkTargetDocName('acp.daemon', index)).toBe('notes/acp.daemon');
+    expect(resolveWikiLinkTargetPath('acp.daemon', pages)).toBe('notes/acp.daemon');
+    expect(resolveWikiLinkTargetPath('acp.daemon', index)).toBe('notes/acp.daemon');
   });
 
   test('a path-shaped target does not fall back to a same-basename document', () => {
     const pages = new Set(['a/foo']);
-    expect(resolveWikiLinkTargetDocName('sub/foo', pages)).toBeUndefined();
+    expect(resolveWikiLinkTargetPath('sub/foo', pages)).toBeUndefined();
   });
 
   test('a voiced kana target does not fall back to the unvoiced page', () => {
@@ -316,17 +332,17 @@ describe('resolution chain boundaries', () => {
       pagesByBasename: buildPagesByBasenameIndex(pages, toWikiLinkSlug),
     };
     for (const input of [pages, index]) {
-      expect(resolveWikiLinkTargetDocName('ガラス', input)).toBeUndefined();
-      expect(resolveWikiLinkTargetDocName('パン', input)).toBeUndefined();
-      expect(resolveWikiLinkTargetDocName('カラス', input)).toBe('カラス');
-      expect(resolveWikiLinkTargetDocName('ハン', input)).toBe('notes/ハン');
+      expect(resolveWikiLinkTargetPath('ガラス', input)).toBeUndefined();
+      expect(resolveWikiLinkTargetPath('パン', input)).toBeUndefined();
+      expect(resolveWikiLinkTargetPath('カラス', input)).toBe('カラス');
+      expect(resolveWikiLinkTargetPath('ハン', input)).toBe('notes/ハン');
     }
   });
 
   test('a Devanagari target does not fall back to a page missing its vowel signs', () => {
     const pages = new Set(['कतब', 'किताब']);
-    expect(resolveWikiLinkTargetDocName('किताब', new Set(['कतब']))).toBeUndefined();
-    expect(resolveWikiLinkTargetDocName('किताब', pages)).toBe('किताब');
+    expect(resolveWikiLinkTargetPath('किताब', new Set(['कतब']))).toBeUndefined();
+    expect(resolveWikiLinkTargetPath('किताब', pages)).toBe('किताब');
   });
 
   test('an asset that shares a name with a document resolves as the asset', () => {
@@ -338,7 +354,7 @@ describe('resolution chain boundaries', () => {
 });
 
 describe('composed wiki-link resolution', () => {
-  const PROJECT = (() => {
+  const BRAIN = (() => {
     const pages = new Set(['notes/acp.daemon', 'v1.2 release', 'guides/install']);
     return {
       pages,
@@ -359,31 +375,31 @@ describe('composed wiki-link resolution', () => {
   });
 
   test('a dotted target naming an existing document resolves as a document', () => {
-    expect(resolveWikiLinkTarget('acp.daemon', null, PROJECT)).toEqual({
+    expect(resolveWikiLinkTarget('acp.daemon', null, BRAIN)).toEqual({
       kind: 'doc',
-      docName: 'acp.daemon',
+      documentPath: 'acp.daemon',
       anchor: null,
     });
   });
 
   test('promotion carries the anchor through', () => {
-    expect(resolveWikiLinkTarget('acp.daemon', ' setup ', PROJECT)).toEqual({
+    expect(resolveWikiLinkTarget('acp.daemon', ' setup ', BRAIN)).toEqual({
       kind: 'doc',
-      docName: 'acp.daemon',
+      documentPath: 'acp.daemon',
       anchor: 'setup',
     });
   });
 
   test('a dotted target naming a document with a space and a version resolves too', () => {
-    expect(resolveWikiLinkTarget('v1.2 release', null, PROJECT)).toEqual({
+    expect(resolveWikiLinkTarget('v1.2 release', null, BRAIN)).toEqual({
       kind: 'doc',
-      docName: 'v1.2 release',
+      documentPath: 'v1.2 release',
       anchor: null,
     });
   });
 
   test('a target naming a real asset stays an asset', () => {
-    expect(resolveWikiLinkTarget('Wide.png', null, PROJECT)).toEqual({
+    expect(resolveWikiLinkTarget('Wide.png', null, BRAIN)).toEqual({
       kind: 'asset',
       url: 'Wide.png',
       ext: 'png',
@@ -392,7 +408,7 @@ describe('composed wiki-link resolution', () => {
   });
 
   test('a target naming a tracked non-markdown file stays an asset', () => {
-    expect(resolveWikiLinkTarget('data/example.csv', null, PROJECT)).toEqual({
+    expect(resolveWikiLinkTarget('data/example.csv', null, BRAIN)).toEqual({
       kind: 'asset',
       url: 'data/example.csv',
       ext: 'csv',
@@ -401,7 +417,7 @@ describe('composed wiki-link resolution', () => {
   });
 
   test('a target naming neither stays an asset, exactly as before', () => {
-    expect(resolveWikiLinkTarget('missing.pdf', null, PROJECT)).toEqual({
+    expect(resolveWikiLinkTarget('missing.pdf', null, BRAIN)).toEqual({
       kind: 'asset',
       url: 'missing.pdf',
       ext: 'pdf',
@@ -442,25 +458,25 @@ describe('composed wiki-link resolution', () => {
   });
 
   test('a document-classified target passes through untouched', () => {
-    expect(resolveWikiLinkTarget('guides/install', 'intro', PROJECT)).toEqual({
+    expect(resolveWikiLinkTarget('guides/install', 'intro', BRAIN)).toEqual({
       kind: 'doc',
-      docName: 'guides/install',
+      documentPath: 'guides/install',
       anchor: 'intro',
     });
-    expect(resolveWikiLinkTarget('does-not-exist', null, PROJECT)).toEqual({
+    expect(resolveWikiLinkTarget('does-not-exist', null, BRAIN)).toEqual({
       kind: 'doc',
-      docName: 'does-not-exist',
+      documentPath: 'does-not-exist',
       anchor: null,
     });
   });
 
   test('external and empty targets pass through untouched', () => {
-    expect(resolveWikiLinkTarget('https://example.com/a.pdf', 'x', PROJECT)).toEqual({
+    expect(resolveWikiLinkTarget('https://example.com/a.pdf', 'x', BRAIN)).toEqual({
       kind: 'external',
       url: 'https://example.com/a.pdf#x',
     });
-    expect(resolveWikiLinkTarget('', null, PROJECT)).toBeNull();
-    expect(resolveWikiLinkTarget('   ', null, PROJECT)).toBeNull();
+    expect(resolveWikiLinkTarget('', null, BRAIN)).toBeNull();
+    expect(resolveWikiLinkTarget('   ', null, BRAIN)).toBeNull();
   });
 
   test('every target the classifier already resolves is returned unchanged', () => {
@@ -473,7 +489,7 @@ describe('composed wiki-link resolution', () => {
       'https://example.com/x',
       '',
     ]) {
-      expect(resolveWikiLinkTarget(target, null, PROJECT)).toEqual(
+      expect(resolveWikiLinkTarget(target, null, BRAIN)).toEqual(
         classifyWikiLinkTarget(target, null),
       );
     }
@@ -482,7 +498,7 @@ describe('composed wiki-link resolution', () => {
   test('resolution works from a bare Set with no precomputed index', () => {
     expect(resolveWikiLinkTarget('acp.daemon', null, new Set(['notes/acp.daemon']))).toEqual({
       kind: 'doc',
-      docName: 'acp.daemon',
+      documentPath: 'acp.daemon',
       anchor: null,
     });
   });
@@ -490,35 +506,75 @@ describe('composed wiki-link resolution', () => {
 
 describe('explicit Markdown suffix precedence', () => {
   test.each([
-    ['x.md', ['x', 'x.md'], 'x.md'],
-    ['x.md.md', ['x', 'x.md', 'x.md.md'], 'x.md.md'],
-    ['x.md.md', ['x', 'x.md'], 'x.md'],
-    ['x.md.md', ['x'], undefined],
-    ['notes/beta.md', ['notes/beta', 'notes/beta-md'], 'notes/beta'],
-    ['notes/beta.md', ['Notes/Beta', 'notes/beta-md'], 'Notes/Beta'],
-    ['Beta Guide.MDX', ['notes/Beta Guide', 'beta-guide-mdx'], 'notes/Beta Guide'],
-    ['reports.md', ['reports/index', 'reports-md'], 'reports/index'],
-    ['reports.mdx', ['reports/reports', 'reports-mdx'], 'reports/reports'],
-    ['beta.md', ['notes/beta', 'beta-md'], 'notes/beta'],
-    ['notes/beta.md', ['notes/beta-md'], 'notes/beta-md'],
-    ['beta.md', ['notes/beta-md'], 'notes/beta-md'],
-    ['reports.md', ['reports.md/index'], 'reports.md/index'],
-    ['missing.md', ['notes/exists'], undefined],
+    ['x.md', ['x.md', 'x.md.md'], 'x.md'],
+    ['x.md.md', ['x.md', 'x.md.md', 'x.md.md.md'], 'x.md.md'],
+    ['x.md.md', ['x.md', 'x.md.md'], 'x.md.md'],
+    ['x.md.md', ['x.md'], undefined],
+    ['notes/beta.md', ['notes/beta.md', 'notes/beta-md.md'], 'notes/beta.md'],
+    ['notes/beta.md', ['Notes/Beta.md', 'notes/beta-md.md'], 'Notes/Beta.md'],
+    ['Beta Guide.MDX', ['notes/Beta Guide.md', 'beta-guide-mdx.md'], 'beta-guide-mdx.md'],
+    ['Beta Guide.MDX', ['notes/Beta Guide.md', 'notes/Beta Guide.mdx'], 'notes/Beta Guide.mdx'],
+    ['guides/setup.md', ['guides/setup.mdx'], undefined],
+    ['plan', ['plan.md', 'plan.mdx'], 'plan.md'],
+    ['plan.md', ['plan.md', 'plan.mdx'], 'plan.md'],
+    ['plan.mdx', ['plan.md', 'plan.mdx'], 'plan.mdx'],
+    ['README', ['README', 'README.md'], 'README'],
+    ['README.md', ['README', 'README.md'], 'README.md'],
+    ['README.md', ['README'], undefined],
+    ['reports.md', ['reports/index.md', 'reports-md.md'], 'reports/index.md'],
+    ['reports.mdx', ['reports/reports.md', 'reports-mdx.md'], 'reports-mdx.md'],
+    ['beta.md', ['notes/beta.md', 'beta-md.md'], 'notes/beta.md'],
+    ['notes/beta.md', ['notes/beta-md.md'], 'notes/beta-md.md'],
+    ['beta.md', ['notes/beta-md.md'], 'notes/beta-md.md'],
+    ['reports.md', ['reports.md/index.md'], 'reports.md/index.md'],
+    ['missing.md', ['notes/exists.md'], undefined],
   ] satisfies Array<[string, string[], string | undefined]>)(
     '%s in %j resolves to %s',
-    (target, docNames, expected) => {
-      const pages = new Set(docNames);
+    (target, documentPaths, expected) => {
+      const pages = new Set(documentPaths);
       const index: WikiLinkLookupIndex = {
         pages,
         pagesBySlug: buildPagesBySlugIndex(pages, toWikiLinkSlug),
         pagesByBasename: buildPagesByBasenameIndex(pages, toWikiLinkSlug),
       };
       for (const input of [pages, index]) {
-        expect(resolveWikiLinkTargetDocName(target, input)).toBe(expected);
+        expect(resolveWikiLinkTargetPath(target, input)).toBe(expected);
         expect(isResolvedWikiLinkTarget(target, input)).toBe(expected !== undefined);
       }
     },
   );
+  test.each(['missing', 'missing.md'])(
+    '%s finds no page in another folder when the index carries no name-only lookups',
+    (target) => {
+      const pages = new Set(['elsewhere/missing.md']);
+      const index: WikiLinkLookupIndex = { pages, pagesBySlug: new Map() };
+      expect(resolveWikiLinkTargetPath(target, index)).toBeUndefined();
+    },
+  );
+  test.each(['team alpha/reports', 'team alpha/reports.md'])(
+    '%s finds no folder note the index leaves out of its slug lookups',
+    (target) => {
+      const pages = new Set(['team-alpha/reports/index.md']);
+      const index: WikiLinkLookupIndex = { pages, pagesBySlug: new Map() };
+      expect(resolveWikiLinkTargetPath(target, index)).toBeUndefined();
+    },
+  );
+  test('wikiLinkTargetForPage keeps the extension only when a same-stem sibling exists', () => {
+    expect(wikiLinkTargetForPage('guides/plan.md', ['guides/plan.md'])).toBe('guides/plan');
+    expect(wikiLinkTargetForPage('guides/plan.md', ['guides/plan.md', 'guides/plan.mdx'])).toBe(
+      'guides/plan.md',
+    );
+    expect(wikiLinkTargetForPage('guides/plan.mdx', ['guides/plan.md', 'guides/plan.mdx'])).toBe(
+      'guides/plan.mdx',
+    );
+    expect(wikiLinkTargetForPage('README.md', ['README', 'README.md'])).toBe('README.md');
+    expect(wikiLinkTargetForPage('README', ['README', 'README.md'])).toBe('README');
+  });
+  test('wikiLinkTargetForPage keeps the extension when the shortened target is another page', () => {
+    expect(wikiLinkTargetForPage('plan.md.mdx', ['plan.md', 'plan.md.mdx'])).toBe('plan.md.mdx');
+    expect(wikiLinkTargetForPage('x.md.md', ['x.md', 'x.md.md'])).toBe('x.md.md');
+    expect(wikiLinkTargetForPage('plan.md.mdx', ['plan.md.mdx'])).toBe('plan.md');
+  });
 });
 
 describe('canonically equivalent spellings', () => {
@@ -537,17 +593,27 @@ describe('canonically equivalent spellings', () => {
   }
 
   test('identity beats the slug bucket: an NFC target lands on the NFD page, not its accent-stripped sibling', () => {
-    const lookup = indexOver([RENE_NFD, 'People/Rene']);
-    expect(lookup.pagesBySlug.get(toWikiLinkSlug(RENE_NFC))).toBe('People/Rene');
-    expect(resolveWikiLinkTargetDocName(RENE_NFC, lookup)).toBe(RENE_NFD);
-    expect(resolveWikiLinkTargetDocName(`${RENE_NFC}.md`, lookup)).toBe(RENE_NFD);
-    expect(resolveWikiLinkTargetDocName(RENE_NFD, lookup)).toBe(RENE_NFD);
-    expect(resolveWikiLinkTargetDocName('People/Rene', lookup)).toBe('People/Rene');
+    const lookup = indexOver([`${RENE_NFD}.md`, 'People/Rene.md']);
+    expect(lookup.pagesBySlug.get(toWikiLinkSlug(RENE_NFC))).toBe('People/Rene.md');
+    expect(resolveWikiLinkTargetPath(RENE_NFC, lookup)).toBe(`${RENE_NFD}.md`);
+    expect(resolveWikiLinkTargetPath(`${RENE_NFC}.md`, lookup)).toBe(`${RENE_NFD}.md`);
+    expect(resolveWikiLinkTargetPath(`${RENE_NFC}.mdx`, lookup)).toBeUndefined();
+    expect(resolveWikiLinkTargetPath(RENE_NFD, lookup)).toBe(`${RENE_NFD}.md`);
+    expect(resolveWikiLinkTargetPath('People/Rene', lookup)).toBe('People/Rene.md');
+  });
+
+  test('keeps spaces before a Markdown suffix distinct from outer padding and plain siblings', () => {
+    const lookup = indexOver(['planning.md', 'planning .md']);
+    for (const input of [lookup.pages, lookup]) {
+      expect(resolveWikiLinkTargetPath(' planning ', input)).toBe('planning.md');
+      expect(resolveWikiLinkTargetPath(' planning .md ', input)).toBe('planning .md');
+      expect(resolveWikiLinkTargetPath('planning .mdx', input)).toBeUndefined();
+    }
   });
 
   test('an NFD target lands on the NFC page and folder notes resolve through identity too', () => {
-    expect(resolveWikiLinkTargetDocName(RENE_NFD, indexOver([RENE_NFC]))).toBe(RENE_NFC);
-    expect(resolveWikiLinkTargetDocName(RENE_NFC, indexOver([`${RENE_NFD}/index`]))).toBe(
+    expect(resolveWikiLinkTargetPath(RENE_NFD, indexOver([RENE_NFC]))).toBe(RENE_NFC);
+    expect(resolveWikiLinkTargetPath(RENE_NFC, indexOver([`${RENE_NFD}/index`]))).toBe(
       `${RENE_NFD}/index`,
     );
   });
@@ -604,6 +670,69 @@ describe('canonically equivalent spellings', () => {
       expect(resolveWikiLinkAssetTarget('assets/A.png', assets)).toBe('assets/a.png');
       expect(resolveWikiLinkAssetTarget('Assets/A.png', assets)).toBe('Assets/a.png');
       expect(resolveWikiLinkAssetTarget('ASSETS/a.png', assets)).toBe('Assets/a.png');
+    }
+  });
+});
+
+describe('wiki embed targets with a folder', () => {
+  const CAFE_NFD = 'media/Cafe\u0301.png';
+  const CAFE_NFC = 'media/Caf\u00e9.png';
+  const files = ['media/photo.png', 'Assets/Mixed/pic.png', CAFE_NFD, 'docs/archive.zip'];
+
+  test('resolve from the project root by identity, then by NFC and case across the whole path', () => {
+    const resolve = createWikiEmbedResolver(files);
+    expect(resolve('media/photo.png', 'R2Wiki')).toBe('media/photo.png');
+    expect(resolve('media/photo.png', 'sub/deep/Rel')).toBe('media/photo.png');
+    expect(resolve('/media/photo.png', 'R2Wiki')).toBe('media/photo.png');
+    expect(resolve('assets/mixed/pic.png', 'R2Wiki')).toBe('Assets/Mixed/pic.png');
+    expect(resolve(CAFE_NFC, 'R2Wiki')).toBe(CAFE_NFD);
+    expect(resolve('docs/archive.zip', 'R2Wiki')).toBe('docs/archive.zip');
+    expect(resolve('media/nothere.png', 'R2Wiki')).toBeNull();
+    expect(resolve('sub/media/photo.png', 'sub/Doc')).toBeNull();
+  });
+
+  test('an identity match beats a folder-case match, and folder-case twins pick one winner', () => {
+    const twins = ['assets/a.png', 'Assets/a.png'];
+    for (const order of [twins, [...twins].reverse()]) {
+      const resolve = createWikiAssetResolver(order);
+      expect(resolve('assets/A.png')).toBe('assets/a.png');
+      expect(resolve('Assets/A.png')).toBe('Assets/a.png');
+      expect(resolve('ASSETS/a.png')).toBe('Assets/a.png');
+      expect(resolve('other/a.png')).toBeUndefined();
+    }
+  });
+});
+
+describe('wiki embed targets that are a bare file name', () => {
+  const files = ['media/photo.png', 'sub/deep/nested.png', 'a/b/twin.png', 'zz/twin.png'];
+
+  test('resolve to the unique file of that name, or the nearest one to the source document', () => {
+    const resolve = createWikiEmbedResolver(files);
+    expect(resolve('photo.png', 'R2Wiki')).toBe('media/photo.png');
+    expect(resolve('PHOTO.png', 'R2Wiki')).toBe('media/photo.png');
+    expect(resolve('nested.png', 'R2Wiki')).toBe('sub/deep/nested.png');
+    expect(resolve('twin.png', 'R2Wiki')).toBe('zz/twin.png');
+    expect(resolve('twin.png', 'a/Near')).toBe('a/b/twin.png');
+    expect(resolve('twin.png', 'sub/deep/Rel')).toBe('zz/twin.png');
+    expect(resolve('nothere.png', 'R2Wiki')).toBeNull();
+  });
+
+  test('match the file name across NFC and NFD, as wiki links do', () => {
+    const resolve = createWikiEmbedResolver(['media/Cafe\u0301.png', 'zz/Zo\u00eb.png']);
+    expect(resolve('Caf\u00e9.png', 'R2Wiki')).toBe('media/Cafe\u0301.png');
+    expect(resolve('Zoe\u0308.png', 'R2Wiki')).toBe('zz/Zo\u00eb.png');
+  });
+
+  test('answer exactly as the server basename index does', () => {
+    const index = createBasenameIndex();
+    for (const path of files) index.add(path);
+    const resolve = createWikiEmbedResolver(files);
+    for (const target of ['photo.png', 'nested.png', 'twin.png', 'TWIN.PNG', 'nothere.png']) {
+      for (const source of ['R2Wiki', 'a/Near', 'a/b/Deep', 'sub/deep/Rel', 'zz/Doc']) {
+        expect(resolve(target, source), `${target} from ${source}`).toBe(
+          index.resolveEmbed(target, source),
+        );
+      }
     }
   });
 });

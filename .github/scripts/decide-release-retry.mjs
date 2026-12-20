@@ -1,4 +1,3 @@
-/* biome-ignore-all lint/suspicious/noUndeclaredEnvVars: GitHub Actions invokes this entrypoint directly, outside Turbo. */
 import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -26,6 +25,7 @@ const PLATFORM_JOBS = Object.freeze([
   ['linux', /^build-linux\b/],
 ]);
 const FAILED_CONCLUSIONS = new Set(['failure', 'cancelled', 'timed_out']);
+const NOTIFICATION_JOBS = new Set(['signing-approval-ping', 'supersede-waiting-betas']);
 const TIMEOUT_CANCELLATION = 'The operation was canceled.';
 const GENERIC_EXIT = /^Process completed with exit code \d+\.$/;
 const STOP_LINE = /\bdecision=stop reason=(\S+) outcome=(\S+)/;
@@ -89,7 +89,10 @@ export function decideRetry({
   }
   if (runAttempt > 1) return page(`attempt ${runAttempt} is already a re-run`);
   const failed = (jobs ?? []).filter(
-    (job) => FAILED_CONCLUSIONS.has(job.conclusion) && isRequired(job.name, requiredPlatforms),
+    (job) =>
+      FAILED_CONCLUSIONS.has(job.conclusion) &&
+      !NOTIFICATION_JOBS.has(job.name) &&
+      isRequired(job.name, requiredPlatforms),
   );
   if (failed.length === 0) return page('no failed job to re-run');
   const judged = failed.map((job) => ({ name: job.name, ...classifyFailedJob(job.annotations) }));
@@ -129,15 +132,20 @@ async function readJobs({ repo, runId, runAttempt, token }) {
     if (jobs.length >= body.total_count || body.jobs.length === 0) break;
   }
   return Promise.all(
-    jobs.map(async (job) => ({
-      name: job.name,
-      conclusion: job.conclusion,
-      annotations: FAILED_CONCLUSIONS.has(job.conclusion)
-        ? (await github(`/repos/${repo}/check-runs/${job.id}/annotations?per_page=100`, token)).map(
-            (annotation) => ({ level: annotation.annotation_level, message: annotation.message }),
-          )
-        : [],
-    })),
+    jobs
+      .filter((job) => !NOTIFICATION_JOBS.has(job.name))
+      .map(async (job) => ({
+        name: job.name,
+        conclusion: job.conclusion,
+        annotations: FAILED_CONCLUSIONS.has(job.conclusion)
+          ? (
+              await github(`/repos/${repo}/check-runs/${job.id}/annotations?per_page=100`, token)
+            ).map((annotation) => ({
+              level: annotation.annotation_level,
+              message: annotation.message,
+            }))
+          : [],
+      })),
   );
 }
 

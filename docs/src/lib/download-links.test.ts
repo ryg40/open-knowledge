@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import type { CloudDownloadTargetId, PrereleaseRedirect } from './download-links.ts';
 import {
   BETA_DMG_ASSET_NAME,
   betaChannel,
@@ -9,6 +10,8 @@ import {
   CLOUD_LINUX_RPM_ARM64_ASSET_NAME,
   CLOUD_LINUX_RPM_X64_ASSET_NAME,
   CLOUD_RELEASES_PAGE_URL,
+  CLOUD_WINDOWS_SETUP_ARM64_ASSET_NAME,
+  CLOUD_WINDOWS_SETUP_X64_ASSET_NAME,
   cloudTargetById,
   createBetaResolver,
   createCloudAssetsResolver,
@@ -59,12 +62,48 @@ function jsonResponse(payload: unknown, status = 200) {
   return new Response(JSON.stringify(payload), { status });
 }
 
-function cloudRelease(counter: number) {
-  return release(`v0.89.13-cloud.${counter}`, { assetNames: [CLOUD_DMG_ASSET_NAME] });
+function cloudRelease(counter: number, assetNames: string[] = [CLOUD_DMG_ASSET_NAME]) {
+  return release(`v0.89.13-cloud.${counter}`, { assetNames });
 }
 
-function fullPageOfCloudReleases(page: number) {
-  return Array.from({ length: 100 }, (_, i) => cloudRelease(20_000 - page * 100 - i));
+function fullPageOfCloudReleases(page: number, assetNames?: string[]) {
+  return Array.from({ length: 100 }, (_, i) => cloudRelease(20_000 - page * 100 - i, assetNames));
+}
+
+const MAC_AND_LINUX_CLOUD_TARGETS = [
+  ['macos-arm64', CLOUD_DMG_ASSET_NAME],
+  ['linux-deb-x64', CLOUD_LINUX_DEB_X64_ASSET_NAME],
+  ['linux-deb-arm64', CLOUD_LINUX_DEB_ARM64_ASSET_NAME],
+  ['linux-rpm-x64', CLOUD_LINUX_RPM_X64_ASSET_NAME],
+  ['linux-rpm-arm64', CLOUD_LINUX_RPM_ARM64_ASSET_NAME],
+] as const satisfies readonly (readonly [CloudDownloadTargetId, string])[];
+
+const WINDOWS_CLOUD_TARGETS = [
+  ['windows-x64', CLOUD_WINDOWS_SETUP_X64_ASSET_NAME],
+  ['windows-arm64', CLOUD_WINDOWS_SETUP_ARM64_ASSET_NAME],
+] as const satisfies readonly (readonly [CloudDownloadTargetId, string])[];
+
+const ALL_CLOUD_TARGETS = [...MAC_AND_LINUX_CLOUD_TARGETS, ...WINDOWS_CLOUD_TARGETS];
+
+const MAC_AND_LINUX_CLOUD_ASSET_NAMES = MAC_AND_LINUX_CLOUD_TARGETS.map(([, asset]) => asset);
+const ALL_CLOUD_ASSET_NAMES = ALL_CLOUD_TARGETS.map(([, asset]) => asset);
+
+function expectedCloudUrls(
+  targets: readonly (readonly [CloudDownloadTargetId, string])[],
+  tag: string,
+): Partial<Record<CloudDownloadTargetId, string>> {
+  return Object.fromEntries(targets.map(([id, asset]) => [id, dmgUrl(tag, asset)]));
+}
+
+async function resolvedCloudUrls(
+  resolve: (targetId: CloudDownloadTargetId) => Promise<PrereleaseRedirect>,
+  targets: readonly (readonly [CloudDownloadTargetId, string])[],
+): Promise<Partial<Record<CloudDownloadTargetId, string>>> {
+  const urls: Partial<Record<CloudDownloadTargetId, string>> = {};
+  for (const [id] of targets) {
+    urls[id] = (await resolve(id)).url;
+  }
+  return urls;
 }
 
 function pagedReleases(pages: Record<number, unknown>, requestedPages: number[] = []) {
@@ -349,6 +388,24 @@ describe('beta resolution behind a flood of Cloud prereleases', () => {
     expect(requestedPages).toEqual(Array.from({ length: MAX_RELEASE_PAGES }, (_, i) => i + 1));
   });
 
+  test('keeps the last Beta download when the page limit leaves older releases unchecked', async () => {
+    let clock = 0;
+    const resolve = createBetaResolver({
+      now: () => clock,
+      fetchImpl: async (input) => {
+        const page = Number(new URL(String(input)).searchParams.get('page'));
+        return jsonResponse(
+          clock === 0 ? [release('v1.0.0-beta.1')] : fullPageOfCloudReleases(page),
+        );
+      },
+    });
+
+    const url = dmgUrl('v1.0.0-beta.1');
+    expect(await resolve()).toEqual({ kind: 'fresh', url });
+    clock = 300_000;
+    expect(await resolve()).toMatchObject({ kind: 'stale-lkg', url });
+  });
+
   test('a failed later page falls back with its status rather than reporting no beta', async () => {
     const resolve = createBetaResolver({
       fetchImpl: pagedReleases({
@@ -442,27 +499,42 @@ describe('resolver upstream budget', () => {
 });
 
 describe('Cloud prerelease resolution', () => {
-  test('picks the newest Cloud prerelease carrying the Cloud DMG and ignores betas, stables and drafts', () => {
-    const url = pickLatestReleaseAssetUrl(
-      [
-        release('v0.89.14-beta.0', { assetNames: [BETA_DMG_ASSET_NAME, CLOUD_DMG_ASSET_NAME] }),
-        release('v0.89.14', { prerelease: false, assetNames: [CLOUD_DMG_ASSET_NAME] }),
-        release('v0.89.13-cloud.17252', { draft: true, assetNames: [CLOUD_DMG_ASSET_NAME] }),
-        release('v0.89.13-cloud.17251', { assetNames: ['cloud-mac.yml'] }),
-        cloudRelease(17243),
-        cloudRelease(17250),
-      ],
-      CLOUD_CHANNEL,
+  test('picks the newest Cloud prerelease carrying the Cloud DMG and ignores betas, stables and drafts', async () => {
+    const resolve = createCloudAssetsResolver({
+      fetchImpl: pagedReleases({
+        1: [
+          release('v0.89.14-beta.0', { assetNames: [BETA_DMG_ASSET_NAME, CLOUD_DMG_ASSET_NAME] }),
+          release('v0.89.14', { prerelease: false, assetNames: [CLOUD_DMG_ASSET_NAME] }),
+          release('v0.89.13-cloud.17253', {
+            prerelease: false,
+            assetNames: [CLOUD_DMG_ASSET_NAME],
+          }),
+          release('v0.89.13-cloud.17252', { draft: true, assetNames: [CLOUD_DMG_ASSET_NAME] }),
+          release('v0.89.13-cloud.17251', { assetNames: ['cloud-mac.yml'] }),
+          cloudRelease(17243),
+          cloudRelease(17250),
+        ],
+      }),
+      now: () => 0,
+    });
+    expect((await resolve('macos-arm64')).url).toBe(
+      dmgUrl('v0.89.13-cloud.17250', CLOUD_DMG_ASSET_NAME),
     );
-    expect(url).toBe(dmgUrl('v0.89.13-cloud.17250', CLOUD_DMG_ASSET_NAME));
   });
 
-  test('ranks Cloud prereleases by version, not by counter alone', () => {
-    const url = pickLatestReleaseAssetUrl(
-      [cloudRelease(17299), release('v0.90.0-cloud.17260', { assetNames: [CLOUD_DMG_ASSET_NAME] })],
-      CLOUD_CHANNEL,
+  test('ranks Cloud prereleases by version, not by counter alone', async () => {
+    const resolve = createCloudAssetsResolver({
+      fetchImpl: pagedReleases({
+        1: [
+          cloudRelease(17299),
+          release('v0.90.0-cloud.17260', { assetNames: [CLOUD_DMG_ASSET_NAME] }),
+        ],
+      }),
+      now: () => 0,
+    });
+    expect((await resolve('macos-arm64')).url).toBe(
+      dmgUrl('v0.90.0-cloud.17260', CLOUD_DMG_ASSET_NAME),
     );
-    expect(url).toBe(dmgUrl('v0.90.0-cloud.17260', CLOUD_DMG_ASSET_NAME));
   });
 
   test('the beta channel never serves a Cloud prerelease', () => {
@@ -509,7 +581,7 @@ describe('toRedirectResponse', () => {
 });
 
 describe('createCloudAssetsResolver', () => {
-  test('resolves all five Cloud desktop installers from a single GitHub releases fetch and caches them', async () => {
+  test('resolves all seven Cloud desktop installers from a single GitHub releases fetch and caches them', async () => {
     let clock = 0;
     const requestedPages: number[] = [];
     const resolve = createCloudAssetsResolver({
@@ -517,13 +589,7 @@ describe('createCloudAssetsResolver', () => {
         {
           1: [
             release('v0.89.16-cloud.19223', {
-              assetNames: [
-                CLOUD_DMG_ASSET_NAME,
-                CLOUD_LINUX_DEB_X64_ASSET_NAME,
-                CLOUD_LINUX_DEB_ARM64_ASSET_NAME,
-                CLOUD_LINUX_RPM_X64_ASSET_NAME,
-                CLOUD_LINUX_RPM_ARM64_ASSET_NAME,
-              ],
+              assetNames: ALL_CLOUD_ASSET_NAMES,
             }),
           ],
         },
@@ -537,6 +603,14 @@ describe('createCloudAssetsResolver', () => {
       url: dmgUrl('v0.89.16-cloud.19223', CLOUD_DMG_ASSET_NAME),
     });
     clock = 10_000;
+    expect(await resolve('windows-x64')).toEqual({
+      kind: 'cached',
+      url: dmgUrl('v0.89.16-cloud.19223', CLOUD_WINDOWS_SETUP_X64_ASSET_NAME),
+    });
+    expect(await resolve('windows-arm64')).toEqual({
+      kind: 'cached',
+      url: dmgUrl('v0.89.16-cloud.19223', CLOUD_WINDOWS_SETUP_ARM64_ASSET_NAME),
+    });
     expect(await resolve('linux-deb-x64')).toEqual({
       kind: 'cached',
       url: dmgUrl('v0.89.16-cloud.19223', CLOUD_LINUX_DEB_X64_ASSET_NAME),
@@ -580,6 +654,88 @@ describe('createCloudAssetsResolver', () => {
     const missing = await resolve('linux-rpm-arm64');
     expect(missing.kind).toBe('fallback');
     expect(missing.url).toBe(CLOUD_RELEASES_PAGE_URL);
+  });
+
+  test('serves every target from a complete newest release even when an older release lacks Windows installers', async () => {
+    const resolve = createCloudAssetsResolver({
+      fetchImpl: pagedReleases({
+        1: [
+          release('v0.89.20-cloud.21214', { assetNames: ALL_CLOUD_ASSET_NAMES }),
+          release('v0.89.20-cloud.21213', { assetNames: MAC_AND_LINUX_CLOUD_ASSET_NAMES }),
+        ],
+      }),
+      now: () => 0,
+    });
+
+    expect(await resolvedCloudUrls(resolve, ALL_CLOUD_TARGETS)).toEqual(
+      expectedCloudUrls(ALL_CLOUD_TARGETS, 'v0.89.20-cloud.21214'),
+    );
+  });
+
+  test('serves Windows installers from an older release when the newest release ships without them', async () => {
+    const resolve = createCloudAssetsResolver({
+      fetchImpl: pagedReleases({
+        1: [
+          release('v0.89.20-cloud.21214', { assetNames: MAC_AND_LINUX_CLOUD_ASSET_NAMES }),
+          release('v0.89.20-cloud.21213', { assetNames: ALL_CLOUD_ASSET_NAMES }),
+        ],
+      }),
+      now: () => 0,
+    });
+
+    expect(await resolvedCloudUrls(resolve, ALL_CLOUD_TARGETS)).toEqual({
+      ...expectedCloudUrls(MAC_AND_LINUX_CLOUD_TARGETS, 'v0.89.20-cloud.21214'),
+      ...expectedCloudUrls(WINDOWS_CLOUD_TARGETS, 'v0.89.20-cloud.21213'),
+    });
+  });
+
+  test('resolves a complete newest release on a full first page with one releases-page request', async () => {
+    const requestedPages: number[] = [];
+    const resolve = createCloudAssetsResolver({
+      fetchImpl: pagedReleases(
+        {
+          1: [
+            release('v0.89.20-cloud.21214', { assetNames: ALL_CLOUD_ASSET_NAMES }),
+            ...Array.from({ length: 99 }, (_, i) => cloudRelease(21_000 - i)),
+          ],
+          2: fullPageOfCloudReleases(2, ALL_CLOUD_ASSET_NAMES),
+        },
+        requestedPages,
+      ),
+      now: () => 0,
+    });
+
+    expect(await resolvedCloudUrls(resolve, ALL_CLOUD_TARGETS)).toEqual(
+      expectedCloudUrls(ALL_CLOUD_TARGETS, 'v0.89.20-cloud.21214'),
+    );
+    expect(requestedPages).toEqual([1]);
+  });
+
+  test('keeps macOS and Linux on their newest installers when no release within the page cap ships Windows', async () => {
+    const requestedPages: number[] = [];
+    const pages: Record<number, unknown> = {};
+    for (let page = 1; page <= MAX_RELEASE_PAGES; page++) {
+      pages[page] = fullPageOfCloudReleases(page, MAC_AND_LINUX_CLOUD_ASSET_NAMES);
+    }
+    pages[MAX_RELEASE_PAGES + 1] = fullPageOfCloudReleases(
+      MAX_RELEASE_PAGES + 1,
+      ALL_CLOUD_ASSET_NAMES,
+    );
+    const resolve = createCloudAssetsResolver({
+      fetchImpl: pagedReleases(pages, requestedPages),
+      now: () => 0,
+    });
+
+    expect(await resolvedCloudUrls(resolve, MAC_AND_LINUX_CLOUD_TARGETS)).toEqual(
+      expectedCloudUrls(MAC_AND_LINUX_CLOUD_TARGETS, 'v0.89.13-cloud.19900'),
+    );
+    expect(requestedPages).toEqual(Array.from({ length: MAX_RELEASE_PAGES }, (_, i) => i + 1));
+    for (const [id] of WINDOWS_CLOUD_TARGETS) {
+      expect(await resolve(id)).toMatchObject({
+        kind: 'fallback',
+        url: CLOUD_RELEASES_PAGE_URL,
+      });
+    }
   });
 
   test('serves stale-lkg when refresh fails after TTL expiry and remembers the miss inside the negative-cache window', async () => {
@@ -838,7 +994,16 @@ describe('resolveCloudTargetFromParams', () => {
       resolveCloudTargetFromParams(new URLSearchParams('os=linux&arch=arm64&format=rpm'))?.id,
     ).toBe('linux-rpm-arm64');
     expect(
-      resolveCloudTargetFromParams(new URLSearchParams('os=windows&arch=x64&format=exe')),
+      resolveCloudTargetFromParams(new URLSearchParams('os=windows&arch=x64&format=exe'))?.id,
+    ).toBe('windows-x64');
+    expect(
+      resolveCloudTargetFromParams(new URLSearchParams('os=windows&arch=arm64&format=exe'))?.id,
+    ).toBe('windows-arm64');
+    expect(
+      resolveCloudTargetFromParams(new URLSearchParams('os=macos&arch=x64&format=dmg')),
+    ).toBeNull();
+    expect(
+      resolveCloudTargetFromParams(new URLSearchParams('os=windows&arch=x64&format=msi')),
     ).toBeNull();
     expect(resolveCloudTargetFromParams(new URLSearchParams(''))).toBeNull();
   });
@@ -847,7 +1012,7 @@ describe('resolveCloudTargetFromParams', () => {
 describe('STABLE_DMG_URL', () => {
   test('targets the GitHub latest alias with the shared asset name', () => {
     expect(STABLE_DMG_URL).toBe(
-      `https://github.com/inkeep/open-knowledge/releases/latest/download/${DMG_ASSET_NAME}`,
+      `https://github.com/inkeep/openknowledge/releases/latest/download/${DMG_ASSET_NAME}`,
     );
   });
 });
@@ -981,6 +1146,109 @@ describe('major-scoped release resolution', () => {
       warn.mockRestore();
     }
   });
+});
+
+describe('warm v1 Stable releases', () => {
+  const assetName = 'latest-mac.yml';
+  const published = release('v1.0.0', { prerelease: false, assetNames: [assetName] });
+  const url = dmgUrl('v1.0.0', assetName);
+
+  test.each([
+    { failure: '503', response: () => jsonResponse({}, 503) },
+    { failure: '429', response: () => jsonResponse({}, 429) },
+    { failure: 'non-JSON body', response: () => new Response('unavailable') },
+    { failure: 'invalid schema', response: () => jsonResponse([{ ...published, assets: null }]) },
+    { failure: 'network error', response: () => Promise.reject(new TypeError('fetch failed')) },
+    {
+      failure: 'timeout',
+      response: () => Promise.reject(new DOMException('timeout', 'TimeoutError')),
+    },
+  ])('keeps the last Stable manifest on $failure', async ({ response }) => {
+    let clock = 0;
+    const resolve = createStableResolver({
+      assetName,
+      major: 1,
+      now: () => clock,
+      fetchImpl: async () => (clock === 0 ? jsonResponse([published]) : response()),
+    });
+
+    expect(await resolve()).toEqual({ kind: 'fresh', url });
+    clock = 300_000;
+    expect(await resolve()).toMatchObject({ kind: 'stale-lkg', url });
+    clock = 599_999;
+    expect(await resolve()).toMatchObject({ kind: 'stale-lkg', url });
+  });
+
+  test('a later outage cannot revive a withdrawn release', async () => {
+    let clock = 0;
+    const now = () => clock;
+    const pageCache = createReleasesPageCache({
+      now,
+      fetchImpl: async () => {
+        if (clock === 0) return jsonResponse([published]);
+        if (clock === 300_000) return jsonResponse([]);
+        return new Response(null, { status: 503 });
+      },
+    });
+    const resolve = createStableResolver({ assetName, major: 1, now, pageCache });
+    expect(await resolve()).toEqual({ kind: 'fresh', url });
+    clock = 300_000;
+    expect(await resolve()).toMatchObject({ kind: 'fallback', notPublished: true });
+    clock = 600_000;
+    expect(await resolve()).toEqual({
+      kind: 'fallback',
+      url: RELEASES_PAGE_URL,
+      cause: expect.stringContaining('503'),
+    });
+  });
+});
+
+describe('warm v1 Stable tag lookups after five full release pages', () => {
+  test.each([
+    { scenario: 'five missing releases', tags: 5, status: 404, checked: 5, dormant: true },
+    { scenario: 'a sixth unchecked tag', tags: 6, status: 404, checked: 5, dormant: false },
+    { scenario: 'a malformed release', tags: 2, status: 200, checked: 2, dormant: false },
+    { scenario: 'a failed tag request', tags: 2, status: 503, checked: 1, dormant: false },
+  ])(
+    'distinguishes withdrawal from an incomplete search with $scenario',
+    async ({ tags, status, checked, dormant }) => {
+      const assetName = 'latest-mac.yml';
+      const url = dmgUrl('v1.0.0', assetName);
+      const refs = Array.from({ length: tags }, (_, i) => ({ ref: `refs/tags/v1.0.${i}` }));
+      let tagRequests = 0;
+      let clock = 0;
+      const resolve = createStableResolver({
+        assetName,
+        major: 1,
+        now: () => clock,
+        fetchImpl: async (input) => {
+          const request = new URL(String(input));
+          if (clock === 0) {
+            return jsonResponse([
+              release('v1.0.0', { prerelease: false, assetNames: [assetName] }),
+            ]);
+          }
+          if (request.searchParams.has('page')) {
+            return jsonResponse(fullPageOfCloudReleases(Number(request.searchParams.get('page'))));
+          }
+          if (request.pathname.endsWith('/git/matching-refs/tags/v1.')) return jsonResponse(refs);
+          tagRequests++;
+          return jsonResponse({ tag_name: 42 }, tagRequests === 1 ? status : 404);
+        },
+      });
+
+      expect(await resolve()).toEqual({ kind: 'fresh', url });
+      clock = 300_000;
+      const result = await resolve();
+      expect(tagRequests).toBe(checked);
+      const expected = dormant
+        ? { kind: 'fallback', url: RELEASES_PAGE_URL, notPublished: true }
+        : { kind: 'stale-lkg', url };
+      expect(result).toMatchObject(expected);
+      clock = 599_999;
+      expect(await resolve()).toMatchObject(expected);
+    },
+  );
 });
 
 describe('GITHUB_TOKEN 401 anonymous retry and shared releases cache', () => {
@@ -1150,5 +1418,77 @@ describe('GITHUB_TOKEN 401 anonymous retry and shared releases cache', () => {
       expect(cachedMiss.notPublished).toBeUndefined();
     }
     expect(calls).toBe(1);
+  });
+});
+
+describe('release assets after the public repo is renamed to inkeep/openknowledge', () => {
+  const RENAMED_HOST = 'https://github.com/inkeep/openknowledge/releases/download';
+
+  test('every channel resolves assets GitHub reports under the new repository name', () => {
+    const releases = [
+      release('v1.0.0', {
+        prerelease: false,
+        assetNames: ['latest-mac.yml'],
+        assetHost: RENAMED_HOST,
+      }),
+      release('v0.89.23', {
+        prerelease: false,
+        assetNames: ['latest-mac.yml'],
+        assetHost: RENAMED_HOST,
+      }),
+      release('v0.89.23-beta.0', { assetNames: [BETA_DMG_ASSET_NAME], assetHost: RENAMED_HOST }),
+      release('v0.90.0-cloud.20001', {
+        assetNames: [CLOUD_DMG_ASSET_NAME],
+        assetHost: RENAMED_HOST,
+      }),
+    ];
+    expect(pickLatestReleaseAssetUrl(releases, stableChannel('latest-mac.yml', 0))).toBe(
+      `${RENAMED_HOST}/v0.89.23/latest-mac.yml`,
+    );
+    expect(pickLatestReleaseAssetUrl(releases, stableChannel('latest-mac.yml', 1))).toBe(
+      `${RENAMED_HOST}/v1.0.0/latest-mac.yml`,
+    );
+    expect(pickLatestBeta(releases)).toBe(`${RENAMED_HOST}/v0.89.23-beta.0/${BETA_DMG_ASSET_NAME}`);
+    expect(pickLatestReleaseAssetUrl(releases, CLOUD_CHANNEL)).toBe(
+      `${RENAMED_HOST}/v0.90.0-cloud.20001/${CLOUD_DMG_ASSET_NAME}`,
+    );
+  });
+
+  test('a newer release under the new name outranks an older one under the old name', () => {
+    expect(
+      pickLatestBeta([
+        release('v0.89.22-beta.0'),
+        release('v0.89.23-beta.0', { assetHost: RENAMED_HOST }),
+      ]),
+    ).toBe(`${RENAMED_HOST}/v0.89.23-beta.0/${BETA_DMG_ASSET_NAME}`);
+  });
+
+  test('a repository whose name only starts with openknowledge is still rejected', () => {
+    expect(
+      pickLatestBeta([
+        release('v0.89.23-beta.0', {
+          assetHost: 'https://github.com/inkeep/openknowledge-mirror/releases/download',
+        }),
+        release('v0.89.22-beta.0'),
+      ]),
+    ).toBe(dmgUrl('v0.89.22-beta.0'));
+  });
+
+  test('the Cloud installer resolver serves assets under the new name', async () => {
+    const resolve = createCloudAssetsResolver({
+      fetchImpl: pagedReleases({
+        1: [
+          release('v0.90.0-cloud.20001', {
+            assetNames: [CLOUD_DMG_ASSET_NAME],
+            assetHost: RENAMED_HOST,
+          }),
+        ],
+      }),
+      now: () => 0,
+    });
+    expect(await resolve('macos-arm64')).toEqual({
+      kind: 'fresh',
+      url: `${RENAMED_HOST}/v0.90.0-cloud.20001/${CLOUD_DMG_ASSET_NAME}`,
+    });
   });
 });

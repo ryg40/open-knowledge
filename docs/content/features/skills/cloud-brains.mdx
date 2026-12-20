@@ -1,0 +1,111 @@
+---
+title: Skills in cloud brains
+description: Manage shared skills in Skills Studio and check which ones an agent can use.
+---
+
+Open **Skills Studio** at the bottom of the file sidebar to manage a [cloud brain's](../cloud-brains.mdx) skills. You can do this in a browser or the desktop app. A skill you add to the brain is available to people and connected agents with access to it.
+
+## Skills Studio
+
+The dock groups skills by source or plugin. Each row shows which AI tools' folders contain the skill. Open a skill to edit its `SKILL.md`. The brain records your changes in version history.
+
+| To do this | Use |
+| --- | --- |
+| Install a skill from skills.sh | [**Explore skills**](./find-and-install.mdx), then **Add to brain** |
+| Make a skill available in `.agents/skills` | **Move to .agents**. A link stays at its old location. |
+| See why an agent can't load a skill | Hover over **Not on MCP**. |
+| Delete a brain skill | **Delete**. The folder in `.agents/skills` and links to it go to the trash. A separate copy in another tool's folder stays. |
+
+### Symlinks and copies
+
+A link lets multiple tools read the same skill. A copy is independent. If you edit one copy, the others can fall behind.
+
+**Move to .agents** replaces an identical copy with a link. If copies differ, Skills Studio lists each separately and tells you which copy to rename or delete first. Compare them before removing either one.
+
+[Link one skill or a whole skills folder](./symlink-skills.mdx) to share it across tools. A folder link also covers skills you add later.
+
+<Callout type="warn">
+Deleting a link removes only the link. Deleting a skill through a linked folder removes the real skill. For example, if `.claude/skills` links to `.agents/skills`, deleting `.claude/skills/pdf` deletes `.agents/skills/pdf`.
+</Callout>
+
+Folder sync skips links that loop, point outside the brain or use protected names. Check [folder sync exclusions](../cloud-brains.mdx#ignore-rules-for-folder-sync) if a link is missing. If a link would replace a folder containing unsynced files, review those files first.
+
+On computers that can't create symlinks, OpenKnowledge uses a junction for a folder or a synced copy for a file. Editing that copy changes the target.
+
+### Global skills on this computer
+
+The desktop app also lists **Global** skills. Click **Save** to keep edits on this computer. Global skills have no brain history.
+
+If the file changed elsewhere, copy your edits before choosing **Discard edits and reload**. If saving fails for another reason, your edits stay available while you fix it.
+
+Two actions permanently remove files.
+
+- **Delete** removes the global skill, its copies and links in your AI tools' folders.
+- **Resolve** keeps the copy you select and removes every other copy.
+
+## Agents connected over MCP
+
+[Connect your AI tool](../../ai-tools/connect-mcp.mdx) through hosted MCP or the desktop app. The same hosted address works for every cloud brain you can access. Select **?** in the Skills Studio header for connection help.
+
+When you ask an agent to use a skill, it can find the instructions in two steps.
+
+1. Call `skills` with `list`. Each entry includes the name, description and `SKILL.md` path. Pass `nextCursor` back as `cursor` until it returns `null`.
+2. Run `cat` on the path through `exec`. If the skill can't load, check `unservableReason`.
+
+Agents can create, edit and revert skills. A revert deletes files added since the last import or update. For imports and source updates, use Skills Studio or a local connection. See [Manage skills](../../reference/mcp.mdx#manage-skills) for the operations.
+
+### Skills that come with tool results
+
+A result can include `brainSkills`, a short list of available skills. It's a discovery aid. The agent should read a skill when you ask to use it.
+
+The list fits about 1 KB. If a skill is missing, ask the agent to check `skills` with `list`. The full listing also works when a response omits the hint, such as a tool error or a call within a pinned synced folder.
+
+### Hosts
+
+Hosted MCP offers skills through tools. Clients such as Claude Desktop use the same list and read steps above. Agents see changes on the next read, though companion files can take a few seconds to update.
+
+### Companion files
+
+A skill folder can include scripts, images and nested folders. Keep the entire skill within **512 files and 16 MiB**. Binary files count toward these limits. OpenKnowledge stores scripts without running them.
+
+| File | How OpenKnowledge handles it |
+| --- | --- |
+| Eligible code, configuration or text up to 512 KiB | Editable document with version history |
+| Script marked executable in a synced folder | Stored file that keeps its executable bit |
+| Larger text files and other assets | Stored files. Skills Studio can edit UTF-8 files up to 2 MiB if you have edit access. |
+
+Any folder containing an exact `SKILL.md` can hold companion files. Agents discover skills only in [supported locations](./reference.mdx#existing-skills). Folder sync still skips secrets, `.git` and `node_modules`. In custom locations, it can also skip build output such as `dist`.
+
+### Links from skills
+
+The graph, **Links** tab and [MCP link results](../../reference/mcp.mdx#link-reads) omit outgoing links in files such as `.claude/skills/pdf/SKILL.md` under a root dot folder. A page linked only there can appear as an orphan.
+
+Read the skill's files or use `grep` to check those links. Links to its `references/` pages still work.
+
+### Skills agents can't load
+
+Check the folder name, file limits and frontmatter when you see **Not on MCP**.
+
+| Field | Requirement |
+| --- | --- |
+| `name` | Matches the folder name. Use up to 64 lowercase letters, digits and single hyphens. |
+| `description` | Required. Use up to 1,024 characters. |
+| `license` and `allowed-tools` | Optional. Each must contain nonblank text if present. |
+| `compatibility` | Optional. Use nonblank text up to 500 characters. |
+| `metadata` | Optional. Both keys and values must be text. |
+
+A skill named `openknowledge` or `open-knowledge` needs an OpenKnowledge version in its `SKILL.md` to load.
+
+Imports reserve names starting with `openknowledge` or `open-knowledge`. For the official `openknowledge-write-skill`, use `inkeep/openknowledge-plugins` as the source. If the destination already exists, review its files first. Setting `replace: true` removes the old files.
+
+## OpenKnowledge's own skill
+
+Install the [built-in `openknowledge` skill](./built-in-skills.mdx#the-discovery-skill) in your AI tools through **Agent connections**. If a brain already contains a copy, Skills Studio opens it read-only. **Remove** deletes all copies in that brain in one history entry.
+
+Without a synced folder, desktop chats use a temporary copy of the brain's skills. The app refreshes it when a chat starts, so a change may appear one chat later. These chats use the current bundled `openknowledge` skill.
+
+Temporary copies omit `hooks` and `allowed-tools`. Chats in a synced folder read the files on disk, except Claude Code chats where you [declined to run the folder's configuration](../editor.mdx#config-in-a-team-brains-synced-folder).
+
+## Folder brains
+
+In a local folder brain, agents can also read skill files on disk. See [Where skills live](./index.mdx#where-skills-live).

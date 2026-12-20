@@ -2,7 +2,7 @@ import type { EditorView } from '@codemirror/view';
 import type { Editor } from '@tiptap/core';
 import { describe, expect, test } from 'vitest';
 import {
-  editingSurfaceFor,
+  fixedEditingSurfaceFor,
   getSelectionStats,
   publishSelectionStats,
   selectionStatsFromSource,
@@ -11,7 +11,7 @@ import {
 } from './selection-stats';
 
 describe('selection-stats store', () => {
-  test('get returns null for an unknown or null docName', () => {
+  test('get returns null for an unknown or null documentPath', () => {
     expect(getSelectionStats('store-missing', 'wysiwyg')).toBeNull();
     expect(getSelectionStats(null, 'wysiwyg')).toBeNull();
   });
@@ -25,7 +25,7 @@ describe('selection-stats store', () => {
     expect(getSelectionStats(doc, 'wysiwyg')).toBeNull();
   });
 
-  test('entries are isolated per docName', () => {
+  test('entries are isolated per documentPath', () => {
     publishSelectionStats('store-a', 'wysiwyg', { words: 1, chars: 1, tokens: 1 });
     publishSelectionStats('store-b', 'wysiwyg', { words: 9, chars: 9, tokens: 9 });
     expect(getSelectionStats('store-a', 'wysiwyg')).toEqual({ words: 1, chars: 1, tokens: 1 });
@@ -141,19 +141,15 @@ describe('selectionStatsFromSource', () => {
   });
 });
 
-describe('editingSurfaceFor derives the editing surface from the document', () => {
+describe('fixedEditingSurfaceFor fixes the editing surface only for documents with one editor', () => {
   test.each([
-    ['notes/example', 'wysiwyg', 'wysiwyg'],
-    ['notes/example', 'source', 'source'],
-    ['notes/example.md', 'wysiwyg', 'wysiwyg'],
-    ['notes/example.ts', 'wysiwyg', 'source'],
-    ['notes/example.ts', 'source', 'source'],
-    ['notes/data.json', 'wysiwyg', 'source'],
-    ['diagram.mmd', 'wysiwyg', 'wysiwyg'],
-    ['diagram.mmd', 'source', 'source'],
-    [null, 'wysiwyg', 'wysiwyg'],
-    [null, 'source', 'source'],
-  ] as const)('%s under the %s toggle edits on the %s surface', (docName, mode, expected) => {
-    expect(editingSurfaceFor(docName, mode)).toBe(expected);
+    ['notes/example', null],
+    ['notes/example.md', null],
+    ['notes/example.ts', 'source'],
+    ['notes/data.json', 'source'],
+    ['diagram.mmd', null],
+    [null, null],
+  ] as const)('%s edits on a fixed %s surface', (documentPath, expected) => {
+    expect(fixedEditingSurfaceFor(documentPath)).toBe(expected);
   });
 });

@@ -7,7 +7,12 @@ import {
   createClientPersistence,
   UNKNOWN_BRANCH_SENTINEL,
 } from '../../src/editor/client-persistence';
-import { ProviderPool } from '../../src/editor/provider-pool';
+import { ProviderPool } from '../../src/editor/provider-pool.test-helper';
+import {
+  installWebStorageInNode,
+  localBrainScope,
+  TEST_LOCAL_BRAIN_ID,
+} from '../../src/editor/stored-names.test-helper';
 import {
   awaitFileWatcherIndexed,
   createTestServer,
@@ -35,7 +40,7 @@ Stable paragraph: shared marker LINEAGE-ALPHA.
 Paragraph with marker LINEAGE-V2-ONLY introduced by the rewrite.
 `;
 
-const ENVELOPE_KEY = 'ok-doc-lineage-epochs';
+const ENVELOPE_KEY = `ok@local/${TEST_LOCAL_BRAIN_ID}:doc-lineage-epochs-v1`;
 
 const HYDRATION_WINDOW_MS = 5_000;
 
@@ -58,12 +63,13 @@ async function settleHydrationWindow(read: () => string, doneEarly?: () => boole
   }
 }
 
-async function readPersistedYtext(docName: string, serverInstanceId: string): Promise<string> {
+async function readPersistedYtext(documentPath: string, serverInstanceId: string): Promise<string> {
   const doc = new Y.Doc();
   const persistence = createClientPersistence({
+    storageScope: localBrainScope(),
     branch: UNKNOWN_BRANCH_SENTINEL,
     serverInstanceId,
-    docName,
+    documentPath,
     doc,
   });
   try {
@@ -73,23 +79,6 @@ async function readPersistedYtext(docName: string, serverInstanceId: string): Pr
     await persistence.destroy();
     doc.destroy();
   }
-}
-
-function makeStubStorage(): {
-  stub: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
-  store: Map<string, string>;
-} {
-  const store = new Map<string, string>();
-  const stub = {
-    getItem: (k: string) => store.get(k) ?? null,
-    setItem: (k: string, v: string) => {
-      store.set(k, v);
-    },
-    removeItem: (k: string) => {
-      store.delete(k);
-    },
-  };
-  return { stub, store };
 }
 
 function captureLineageMismatchWarns(): {
@@ -123,15 +112,14 @@ afterEach(async () => {
 
 async function stageStaleRowsAndReseed(opts: {
   server: Awaited<ReturnType<typeof createTestServer>>;
-  docName: string;
+  documentPath: string;
   filePath: string;
-  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 }): Promise<void> {
-  const { server, docName, filePath, storage } = opts;
-  const poolA = new ProviderPool(3, `ws://127.0.0.1:${server.port}/collab`, { storage });
+  const { server, documentPath, filePath } = opts;
+  const poolA = new ProviderPool(3, `ws://127.0.0.1:${server.port}/collab`);
   const serverInstanceId = await seedPoolServerInstanceId(server, poolA);
-  poolA.open(docName);
-  poolA.setActive(docName);
+  poolA.open(documentPath);
+  poolA.setActive(documentPath);
   await pollUntil(() => poolA.getActive()?.provider.isSynced === true, 15_000, 50);
   await pollUntil(() => poolA.getActive()?.provider.unsyncedChanges === 0, 15_000, 50);
   const session1Text = poolA.getActive()?.provider.document.getText('source').toString() ?? '';
@@ -140,7 +128,10 @@ async function stageStaleRowsAndReseed(opts: {
 
   await pollUntil(
     async () =>
-      countOccurrences(await readPersistedYtext(docName, serverInstanceId), 'LINEAGE-V1-ONLY') > 0,
+      countOccurrences(
+        await readPersistedYtext(documentPath, serverInstanceId),
+        'LINEAGE-V1-ONLY',
+      ) > 0,
     10_000,
     100,
   );
@@ -148,17 +139,24 @@ async function stageStaleRowsAndReseed(opts: {
   poolA.dispose();
 
   rmSync(filePath);
-  await pollUntil(() => getServerState(server, docName) === null, 20_000, 100);
+  await pollUntil(
+    () =>
+      getServerState(server, documentPath) === null &&
+      server.readLineage(documentPath) === undefined,
+    20_000,
+    100,
+  );
   writeFileSync(filePath, FIXTURE_V2, 'utf-8');
-  await awaitFileWatcherIndexed(server, docName);
+  await awaitFileWatcherIndexed(server, documentPath);
 }
 
 async function assertSingleLineageEverywhere(opts: {
+  server: Awaited<ReturnType<typeof createTestServer>>;
   clientYtext: () => string;
   serverYtext: () => string;
   filePath: string;
 }): Promise<void> {
-  const { clientYtext, serverYtext, filePath } = opts;
+  const { server, clientYtext, serverYtext, filePath } = opts;
 
   const clientText = clientYtext();
   expect(countOccurrences(clientText, 'LINEAGE-ALPHA')).toBe(1);
@@ -169,7 +167,7 @@ async function assertSingleLineageEverywhere(opts: {
   expect(clientYtext()).toBe(FIXTURE_V2);
   expect(countOccurrences(serverYtext(), 'LINEAGE-ALPHA')).toBe(1);
 
-  await wait(1500);
+  await server.settleLocalFiles();
   const diskContent = readFileSync(filePath, 'utf-8');
   expect(countOccurrences(diskContent, 'LINEAGE-ALPHA')).toBe(1);
   expect(countOccurrences(diskContent, 'LINEAGE-V1-ONLY')).toBe(0);
@@ -181,30 +179,28 @@ describe('client-persisted state meets a re-seeded doc lineage (boot-window fres
     const server = await createTestServer();
     cleanups.push(() => server.cleanup());
 
-    const docName = `lineage-bootwindow-${crypto.randomUUID()}`;
-    const filePath = join(server.contentDir, `${docName}.md`);
+    const documentPath = `lineage-bootwindow-${crypto.randomUUID()}.md`;
+    const filePath = join(server.contentDir, documentPath);
     writeFileSync(filePath, FIXTURE_V1, 'utf-8');
-    await awaitFileWatcherIndexed(server, docName);
+    await awaitFileWatcherIndexed(server, documentPath);
 
-    const { stub: sharedStorage, store } = makeStubStorage();
-    await stageStaleRowsAndReseed({ server, docName, filePath, storage: sharedStorage });
+    installWebStorageInNode();
+    await stageStaleRowsAndReseed({ server, documentPath, filePath });
 
-    const envelopeRaw = store.get(ENVELOPE_KEY) ?? null;
+    const envelopeRaw = globalThis.localStorage.getItem(ENVELOPE_KEY);
     expect(envelopeRaw).not.toBeNull();
-    expect(envelopeRaw as string).toContain(docName);
+    expect(envelopeRaw as string).toContain(documentPath);
 
-    const poolB = new ProviderPool(3, `ws://127.0.0.1:${server.port}/collab`, {
-      storage: sharedStorage,
-    });
+    const poolB = new ProviderPool(3, `ws://127.0.0.1:${server.port}/collab`);
     cleanups.push(() => poolB.dispose());
-    poolB.open(docName);
-    poolB.setActive(docName);
+    poolB.open(documentPath);
+    poolB.setActive(documentPath);
     await pollUntil(() => poolB.getActive()?.provider.isSynced === true, 15_000, 50);
     await pollUntil(() => poolB.getActive()?.provider.unsyncedChanges === 0, 15_000, 50);
 
     const clientYtext = (): string =>
       poolB.getActive()?.provider.document.getText('source').toString() ?? '';
-    const serverYtext = (): string => getServerState(server, docName)?.ytext.toString() ?? '';
+    const serverYtext = (): string => getServerState(server, documentPath)?.ytext.toString() ?? '';
 
     expect(poolB.getActive()?.persistence ?? null).toBeNull();
     const preAttachText = clientYtext();
@@ -215,7 +211,7 @@ describe('client-persisted state meets a re-seeded doc lineage (boot-window fres
     await seedPoolServerInstanceId(server, poolB);
     await settleHydrationWindow(clientYtext);
 
-    await assertSingleLineageEverywhere({ clientYtext, serverYtext, filePath });
+    await assertSingleLineageEverywhere({ server, clientYtext, serverYtext, filePath });
   }, 120_000);
 });
 
@@ -224,32 +220,29 @@ describe('client-persisted state meets a re-seeded doc lineage (record-absent pr
     const server = await createTestServer();
     cleanups.push(() => server.cleanup());
 
-    const docName = `lineage-noenvelope-${crypto.randomUUID()}`;
-    const filePath = join(server.contentDir, `${docName}.md`);
+    const documentPath = `lineage-noenvelope-${crypto.randomUUID()}.md`;
+    const filePath = join(server.contentDir, documentPath);
     writeFileSync(filePath, FIXTURE_V1, 'utf-8');
-    await awaitFileWatcherIndexed(server, docName);
+    await awaitFileWatcherIndexed(server, documentPath);
 
-    const { stub: storageA } = makeStubStorage();
-    await stageStaleRowsAndReseed({ server, docName, filePath, storage: storageA });
+    await stageStaleRowsAndReseed({ server, documentPath, filePath });
+    globalThis.localStorage.clear();
 
-    const { stub: emptyStorage } = makeStubStorage();
-    const poolB = new ProviderPool(3, `ws://127.0.0.1:${server.port}/collab`, {
-      storage: emptyStorage,
-    });
+    const poolB = new ProviderPool(3, `ws://127.0.0.1:${server.port}/collab`);
     cleanups.push(() => poolB.dispose());
     await seedPoolServerInstanceId(server, poolB);
-    poolB.open(docName);
-    poolB.setActive(docName);
+    poolB.open(documentPath);
+    poolB.setActive(documentPath);
     await pollUntil(() => poolB.getActive()?.provider.isSynced === true, 15_000, 50);
     await pollUntil(() => poolB.getActive()?.provider.unsyncedChanges === 0, 15_000, 50);
 
     const clientYtext = (): string =>
       poolB.getActive()?.provider.document.getText('source').toString() ?? '';
-    const serverYtext = (): string => getServerState(server, docName)?.ytext.toString() ?? '';
+    const serverYtext = (): string => getServerState(server, documentPath)?.ytext.toString() ?? '';
 
     await settleHydrationWindow(clientYtext);
 
-    await assertSingleLineageEverywhere({ clientYtext, serverYtext, filePath });
+    await assertSingleLineageEverywhere({ server, clientYtext, serverYtext, filePath });
   }, 120_000);
 });
 
@@ -258,23 +251,20 @@ describe('refusing dead-lineage state is observable (boot-window fresh-pool door
     const server = await createTestServer();
     cleanups.push(() => server.cleanup());
 
-    const docName = `lineage-bootwindow-telemetry-${crypto.randomUUID()}`;
-    const filePath = join(server.contentDir, `${docName}.md`);
+    const documentPath = `lineage-bootwindow-telemetry-${crypto.randomUUID()}.md`;
+    const filePath = join(server.contentDir, documentPath);
     writeFileSync(filePath, FIXTURE_V1, 'utf-8');
-    await awaitFileWatcherIndexed(server, docName);
+    await awaitFileWatcherIndexed(server, documentPath);
 
-    const { stub: sharedStorage } = makeStubStorage();
-    await stageStaleRowsAndReseed({ server, docName, filePath, storage: sharedStorage });
+    await stageStaleRowsAndReseed({ server, documentPath, filePath });
 
     const capture = captureLineageMismatchWarns();
     cleanups.push(capture.restore);
 
-    const poolB = new ProviderPool(3, `ws://127.0.0.1:${server.port}/collab`, {
-      storage: sharedStorage,
-    });
+    const poolB = new ProviderPool(3, `ws://127.0.0.1:${server.port}/collab`);
     cleanups.push(() => poolB.dispose());
-    poolB.open(docName);
-    poolB.setActive(docName);
+    poolB.open(documentPath);
+    poolB.setActive(documentPath);
     await pollUntil(() => poolB.getActive()?.provider.isSynced === true, 15_000, 50);
     await pollUntil(() => poolB.getActive()?.provider.unsyncedChanges === 0, 15_000, 50);
 
@@ -287,9 +277,9 @@ describe('refusing dead-lineage state is observable (boot-window fresh-pool door
 
     expect(capture.emitted.length).toBeGreaterThanOrEqual(1);
     const events = capture.emitted.map((line) => JSON.parse(line) as Record<string, unknown>);
-    expect(events.some((e) => e.docName === docName && e.via === 'stored-state-validation')).toBe(
-      true,
-    );
+    expect(
+      events.some((e) => e.documentPath === documentPath && e.via === 'stored-state-validation'),
+    ).toBe(true);
   }, 120_000);
 });
 
@@ -298,25 +288,22 @@ describe('refusing dead-lineage state is observable (record-absent profile door)
     const server = await createTestServer();
     cleanups.push(() => server.cleanup());
 
-    const docName = `lineage-noenvelope-telemetry-${crypto.randomUUID()}`;
-    const filePath = join(server.contentDir, `${docName}.md`);
+    const documentPath = `lineage-noenvelope-telemetry-${crypto.randomUUID()}.md`;
+    const filePath = join(server.contentDir, documentPath);
     writeFileSync(filePath, FIXTURE_V1, 'utf-8');
-    await awaitFileWatcherIndexed(server, docName);
+    await awaitFileWatcherIndexed(server, documentPath);
 
-    const { stub: storageA } = makeStubStorage();
-    await stageStaleRowsAndReseed({ server, docName, filePath, storage: storageA });
+    await stageStaleRowsAndReseed({ server, documentPath, filePath });
+    globalThis.localStorage.clear();
 
     const capture = captureLineageMismatchWarns();
     cleanups.push(capture.restore);
 
-    const { stub: emptyStorage } = makeStubStorage();
-    const poolB = new ProviderPool(3, `ws://127.0.0.1:${server.port}/collab`, {
-      storage: emptyStorage,
-    });
+    const poolB = new ProviderPool(3, `ws://127.0.0.1:${server.port}/collab`);
     cleanups.push(() => poolB.dispose());
     await seedPoolServerInstanceId(server, poolB);
-    poolB.open(docName);
-    poolB.setActive(docName);
+    poolB.open(documentPath);
+    poolB.setActive(documentPath);
     await pollUntil(() => poolB.getActive()?.provider.isSynced === true, 15_000, 50);
     await pollUntil(() => poolB.getActive()?.provider.unsyncedChanges === 0, 15_000, 50);
 
@@ -328,8 +315,8 @@ describe('refusing dead-lineage state is observable (record-absent profile door)
 
     expect(capture.emitted.length).toBeGreaterThanOrEqual(1);
     const events = capture.emitted.map((line) => JSON.parse(line) as Record<string, unknown>);
-    expect(events.some((e) => e.docName === docName && e.via === 'stored-state-validation')).toBe(
-      true,
-    );
+    expect(
+      events.some((e) => e.documentPath === documentPath && e.via === 'stored-state-validation'),
+    ).toBe(true);
   }, 120_000);
 });

@@ -1,13 +1,15 @@
 import { describe, expect, test } from 'vitest';
-import { skillFileLiveDocName } from '../constants/cc1.ts';
+import { skillFileLivePath } from '../constants/cc1.ts';
 import {
   buildAbsoluteMarkdownHref,
   buildRelativeMarkdownHref,
   classifyMarkdownHref,
   classifyWikiLinkTarget,
-  resolveAssetProjectPath,
+  extractAssetExtension,
+  htmlAttributeUrl,
+  resolveAssetBrainPath,
 } from './link-targets.ts';
-import { resolveInternalHref } from './resolve-internal-href.ts';
+import { resolveInternalHrefPath } from './resolve-internal-href.ts';
 
 describe('classifyMarkdownHref', () => {
   test('returns null for empty hrefs', () => {
@@ -15,9 +17,9 @@ describe('classifyMarkdownHref', () => {
   });
 
   test('classifies internal document hrefs', () => {
-    expect(classifyMarkdownHref('./guide.md#install', 'docs/index')).toEqual({
+    expect(classifyMarkdownHref('./guide.md#install', 'docs/index.md')).toEqual({
       kind: 'doc',
-      docName: 'docs/guide',
+      documentPath: 'docs/guide.md',
       anchor: 'install',
     });
   });
@@ -48,9 +50,9 @@ describe('classifyMarkdownHref', () => {
   });
 
   test('classifies root-absolute document hrefs as internal docs', () => {
-    expect(classifyMarkdownHref('/docs/guide.md#install', 'notes/readme')).toEqual({
+    expect(classifyMarkdownHref('/docs/guide.md#install', 'notes/readme.md')).toEqual({
       kind: 'doc',
-      docName: 'docs/guide',
+      documentPath: 'docs/guide.md',
       anchor: 'install',
     });
   });
@@ -71,15 +73,48 @@ describe('classifyMarkdownHref', () => {
       ext: 'pdf',
       literal: false,
     });
-    expect(resolveAssetProjectPath('./meeting%2Epdf', 'docs/notes', { literal: false })).toBe(
+    expect(resolveAssetBrainPath('./meeting%2Epdf', 'docs/notes', { literal: false })).toBe(
       'docs/meeting.pdf',
     );
   });
 
-  test('strips .mdx extension when resolving doc-link', () => {
-    expect(classifyMarkdownHref('./guide.mdx', 'docs/index')).toEqual({
+  test.each([
+    ['c%23-snippets.py', 'notes/c#-snippets.py'],
+    ['what%3F.py', 'notes/what?.py'],
+    ['./nested%23dir/what%3F%2Epy', 'notes/nested#dir/what?.py'],
+  ])('resolves encoded asset name %s', (href, brainPath) => {
+    expect(classifyMarkdownHref(href, 'notes/index')).toEqual({
+      kind: 'asset',
+      url: href,
+      ext: 'py',
+      literal: false,
+    });
+    expect(resolveAssetBrainPath(href, 'notes/index', { literal: false })).toBe(brainPath);
+  });
+
+  test.each(['#heading', '?download=1'])('ignores real asset URL suffix %s', (suffix) => {
+    const href = `./snippet.py${suffix}`;
+    expect(classifyMarkdownHref(href, 'notes/index')).toEqual({
+      kind: 'asset',
+      url: href,
+      ext: 'py',
+      literal: false,
+    });
+    expect(resolveAssetBrainPath(href, 'notes/index', { literal: false })).toBe('notes/snippet.py');
+  });
+
+  test('a doc link names the file with the extension the link wrote', () => {
+    expect(classifyMarkdownHref('./guide.mdx', 'docs/index.md')).toEqual({
       kind: 'doc',
-      docName: 'docs/guide',
+      documentPath: 'docs/guide.mdx',
+      anchor: null,
+    });
+  });
+
+  test('a doc link that writes no extension names the path as written', () => {
+    expect(classifyMarkdownHref('./guide', 'docs/index.md')).toEqual({
+      kind: 'doc',
+      documentPath: 'docs/guide',
       anchor: null,
     });
   });
@@ -101,42 +136,61 @@ describe('classifyMarkdownHref', () => {
   });
 
   test('skill bundle ref from a SKILL doc resolves into the skill dir (§8.2)', () => {
-    expect(classifyMarkdownHref('references/setup.md', '.ok/skills/demo/SKILL')).toEqual({
+    expect(
+      classifyMarkdownHref('references/setup.md', '.openknowledge/skills/demo/SKILL.md'),
+    ).toEqual({
       kind: 'doc',
-      docName: '.ok/skills/demo/references/setup',
+      documentPath: '.openknowledge/skills/demo/references/setup.md',
       anchor: null,
     });
-    expect(classifyMarkdownHref('references/setup#usage', '.ok/skills/demo/SKILL')).toEqual({
+    expect(
+      classifyMarkdownHref('references/setup#usage', '.openknowledge/skills/demo/SKILL.md'),
+    ).toEqual({
       kind: 'doc',
-      docName: '.ok/skills/demo/references/setup',
+      documentPath: '.openknowledge/skills/demo/references/setup',
       anchor: 'usage',
     });
-    expect(classifyMarkdownHref('scripts/run', '.ok/skills/demo/SKILL')).toEqual({
+    expect(classifyMarkdownHref('scripts/run', '.openknowledge/skills/demo/SKILL.md')).toEqual({
       kind: 'doc',
-      docName: '.ok/skills/demo/scripts/run',
+      documentPath: '.openknowledge/skills/demo/scripts/run',
+      anchor: null,
+    });
+  });
+
+  test('a link from a global skill file names the linked file with its extension', () => {
+    expect(
+      classifyMarkdownHref('./deck.mdx#intro', '__skill__/global/demo/references/notes.md'),
+    ).toEqual({
+      kind: 'doc',
+      documentPath: '__skill__/global/demo/references/deck.mdx',
+      anchor: 'intro',
+    });
+    expect(classifyMarkdownHref('references/deck.mdx', '__skill__/global/demo')).toEqual({
+      kind: 'doc',
+      documentPath: '__skill__/global/demo/references/deck.mdx',
       anchor: null,
     });
   });
 
   test('decodes percent-escapes in doc hrefs', () => {
-    expect(classifyMarkdownHref('./Agent%20Memory.md', 'blogs/drafts/index')).toEqual({
+    expect(classifyMarkdownHref('./Agent%20Memory.md', 'blogs/drafts/index.md')).toEqual({
       kind: 'doc',
-      docName: 'blogs/drafts/Agent Memory',
+      documentPath: 'blogs/drafts/Agent Memory.md',
       anchor: null,
     });
   });
 
   test('malformed escapes classify as a doc with the raw bytes, without throwing', () => {
-    expect(classifyMarkdownHref('./100%ZZ.md', 'docs/index')).toEqual({
+    expect(classifyMarkdownHref('./100%ZZ.md', 'docs/index.md')).toEqual({
       kind: 'doc',
-      docName: 'docs/100%ZZ',
+      documentPath: 'docs/100%ZZ.md',
       anchor: null,
     });
   });
 
   test('bundle overlay is narrow: non-skill source is unaffected', () => {
-    expect(classifyMarkdownHref('references/setup.md', 'docs/index')?.docName).not.toBe(
-      '.ok/skills/docs/references/setup',
+    expect(classifyMarkdownHref('references/setup.md', 'docs/index')?.documentPath).not.toBe(
+      '.openknowledge/skills/docs/references/setup',
     );
   });
 });
@@ -149,7 +203,7 @@ describe('classifyWikiLinkTarget', () => {
   test('classifies document wiki targets', () => {
     expect(classifyWikiLinkTarget('guides/install', 'intro')).toEqual({
       kind: 'doc',
-      docName: 'guides/install',
+      documentPath: 'guides/install',
       anchor: 'intro',
     });
   });
@@ -181,124 +235,122 @@ describe('classifyWikiLinkTarget', () => {
       literal: false,
     });
     if (wiki?.kind !== 'asset' || markdown?.kind !== 'asset') throw new Error('expected assets');
-    expect(resolveAssetProjectPath(wiki.url, 'notes/readme', { literal: wiki.literal })).toBe(
+    expect(resolveAssetBrainPath(wiki.url, 'notes/readme', { literal: wiki.literal })).toBe(
       'notes/100%20done.png',
     );
-    expect(
-      resolveAssetProjectPath(markdown.url, 'notes/readme', { literal: markdown.literal }),
-    ).toBe('notes/100 done.png');
+    expect(resolveAssetBrainPath(markdown.url, 'notes/readme', { literal: markdown.literal })).toBe(
+      'notes/100 done.png',
+    );
   });
 
   test('wiki targets are literal doc names — percent-escapes are never decoded', () => {
     expect(classifyWikiLinkTarget('Agent%20Memory', null)).toEqual({
       kind: 'doc',
-      docName: 'Agent%20Memory',
+      documentPath: 'Agent%20Memory',
       anchor: null,
     });
   });
 });
 
-describe('resolveAssetProjectPath', () => {
+describe('resolveAssetBrainPath', () => {
   test('same-dir asset resolves to sourceDoc-dir/basename', () => {
-    expect(resolveAssetProjectPath('./meeting.pdf', 'notes/readme', { literal: false })).toBe(
+    expect(resolveAssetBrainPath('./meeting.pdf', 'notes/readme', { literal: false })).toBe(
       'notes/meeting.pdf',
     );
   });
 
   test('parent-relative asset walks up one dir', () => {
-    expect(resolveAssetProjectPath('../shared.pdf', 'notes/sub/readme', { literal: false })).toBe(
+    expect(resolveAssetBrainPath('../shared.pdf', 'notes/sub/readme', { literal: false })).toBe(
       'notes/shared.pdf',
     );
   });
 
   test('subdir-relative asset descends into sub', () => {
-    expect(resolveAssetProjectPath('./assets/photo.png', 'docs/guide', { literal: false })).toBe(
+    expect(resolveAssetBrainPath('./assets/photo.png', 'docs/guide', { literal: false })).toBe(
       'docs/assets/photo.png',
     );
   });
 
   test('path escape above project root returns null', () => {
     expect(
-      resolveAssetProjectPath('../../etc/passwd', 'notes/readme', { literal: false }),
+      resolveAssetBrainPath('../../etc/passwd', 'notes/readme', { literal: false }),
     ).toBeNull();
   });
 
   test('strips anchor from returned path', () => {
-    expect(
-      resolveAssetProjectPath('./meeting.pdf#page=3', 'notes/readme', { literal: false }),
-    ).toBe('notes/meeting.pdf');
+    expect(resolveAssetBrainPath('./meeting.pdf#page=3', 'notes/readme', { literal: false })).toBe(
+      'notes/meeting.pdf',
+    );
   });
 
   test('server-absolute path is treated as project-root-relative (2026-04-24b)', () => {
-    expect(resolveAssetProjectPath('/docs/file.pdf', 'notes/readme', { literal: false })).toBe(
+    expect(resolveAssetBrainPath('/docs/file.pdf', 'notes/readme', { literal: false })).toBe(
       'docs/file.pdf',
     );
-    expect(resolveAssetProjectPath('/vale_15.m4v', 'notes/readme', { literal: false })).toBe(
+    expect(resolveAssetBrainPath('/vale_15.m4v', 'notes/readme', { literal: false })).toBe(
       'vale_15.m4v',
     );
-    expect(resolveAssetProjectPath('/sub/dir/photo.png', 'docs/guide', { literal: false })).toBe(
+    expect(resolveAssetBrainPath('/sub/dir/photo.png', 'docs/guide', { literal: false })).toBe(
       'sub/dir/photo.png',
     );
   });
 
   test('server-absolute path still refuses escape attempts', () => {
+    expect(resolveAssetBrainPath('/../etc/passwd', 'notes/readme', { literal: false })).toBeNull();
     expect(
-      resolveAssetProjectPath('/../etc/passwd', 'notes/readme', { literal: false }),
-    ).toBeNull();
-    expect(
-      resolveAssetProjectPath('/docs/../../../etc/passwd', 'notes/readme', { literal: false }),
+      resolveAssetBrainPath('/docs/../../../etc/passwd', 'notes/readme', { literal: false }),
     ).toBeNull();
   });
 
   test('HTTPS URL returns null', () => {
     expect(
-      resolveAssetProjectPath('https://example.com/doc.pdf', 'notes/readme', { literal: false }),
+      resolveAssetBrainPath('https://example.com/doc.pdf', 'notes/readme', { literal: false }),
     ).toBeNull();
   });
 
   test('source doc at root — `..` pop fails', () => {
-    expect(resolveAssetProjectPath('../escape.pdf', 'readme', { literal: false })).toBeNull();
+    expect(resolveAssetBrainPath('../escape.pdf', 'readme', { literal: false })).toBeNull();
   });
 
   test('empty href returns null', () => {
-    expect(resolveAssetProjectPath('', 'notes/readme', { literal: false })).toBeNull();
+    expect(resolveAssetBrainPath('', 'notes/readme', { literal: false })).toBeNull();
   });
 
   test('decodes percent-escapes in asset hrefs', () => {
     expect(
-      resolveAssetProjectPath('./design%20spec.pdf', 'blogs/drafts/index', { literal: false }),
+      resolveAssetBrainPath('./design%20spec.pdf', 'blogs/drafts/index', { literal: false }),
     ).toBe('blogs/drafts/design spec.pdf');
   });
 
   test('%2F in an asset href stays literal data under the source dir', () => {
     expect(
-      resolveAssetProjectPath('..%2F..%2Fetc%2Fpasswd.pdf', 'notes/readme', { literal: false }),
+      resolveAssetBrainPath('..%2F..%2Fetc%2Fpasswd.pdf', 'notes/readme', { literal: false }),
     ).toBe('notes/..%2F..%2Fetc%2Fpasswd.pdf');
   });
 
   test('%5C in an asset href stays literal data under the source dir', () => {
-    expect(
-      resolveAssetProjectPath('..%5C..%5Cwindows.pdf', 'notes/readme', { literal: false }),
-    ).toBe('notes/..%5C..%5Cwindows.pdf');
+    expect(resolveAssetBrainPath('..%5C..%5Cwindows.pdf', 'notes/readme', { literal: false })).toBe(
+      'notes/..%5C..%5Cwindows.pdf',
+    );
   });
 
   test('a literal asset target keeps its percent sequences undecoded', () => {
-    expect(resolveAssetProjectPath('100%20done.png', 'notes/readme', { literal: true })).toBe(
+    expect(resolveAssetBrainPath('100%20done.png', 'notes/readme', { literal: true })).toBe(
       'notes/100%20done.png',
     );
   });
 
   test('a literal asset target never resolves to its decoded neighbour', () => {
-    expect(resolveAssetProjectPath('100%20done.png', 'notes/readme', { literal: true })).not.toBe(
+    expect(resolveAssetBrainPath('100%20done.png', 'notes/readme', { literal: true })).not.toBe(
       'notes/100 done.png',
     );
-    expect(resolveAssetProjectPath('100%20done.png', 'notes/readme', { literal: false })).toBe(
+    expect(resolveAssetBrainPath('100%20done.png', 'notes/readme', { literal: false })).toBe(
       'notes/100 done.png',
     );
   });
 
   test('malformed escapes fall back to the raw asset path without throwing', () => {
-    expect(resolveAssetProjectPath('./100%ZZ.pdf', 'notes/readme', { literal: false })).toBe(
+    expect(resolveAssetBrainPath('./100%ZZ.pdf', 'notes/readme', { literal: false })).toBe(
       'notes/100%ZZ.pdf',
     );
   });
@@ -306,35 +358,36 @@ describe('resolveAssetProjectPath', () => {
 
 describe('buildRelativeMarkdownHref', () => {
   test('builds same-directory hrefs with dot prefix', () => {
-    expect(buildRelativeMarkdownHref('notes/index', 'notes/guide', 'intro')).toBe(
+    expect(buildRelativeMarkdownHref('notes/index.md', 'notes/guide.md', 'intro')).toBe(
       './guide.md#intro',
     );
   });
 
   test('builds parent-relative hrefs across directories', () => {
-    expect(buildRelativeMarkdownHref('guides/nested/page', 'guides/install', null)).toBe(
+    expect(buildRelativeMarkdownHref('guides/nested/page.md', 'guides/install.md', null)).toBe(
       '../install.md',
     );
   });
 
-  test('honors a non-default extension for the target', () => {
-    expect(buildRelativeMarkdownHref('docs/index', 'docs/guide', null, '.mdx')).toBe('./guide.mdx');
+  test('writes the target path as given, whatever its extension', () => {
+    expect(buildRelativeMarkdownHref('docs/index.md', 'docs/guide.mdx')).toBe('./guide.mdx');
+    expect(buildRelativeMarkdownHref('docs/index.md', 'docs/README')).toBe('./README');
   });
 
   test('encodes a target name that cannot appear literally in a destination', () => {
-    expect(buildRelativeMarkdownHref('blogs/drafts/index', 'blogs/drafts/Agent Memory')).toBe(
+    expect(buildRelativeMarkdownHref('blogs/drafts/index.md', 'blogs/drafts/Agent Memory.md')).toBe(
       './Agent%20Memory.md',
     );
   });
 
   test('keeps traversal markers structural while encoding the name', () => {
-    expect(buildRelativeMarkdownHref('guides/nested/page', 'guides/Install Guide')).toBe(
+    expect(buildRelativeMarkdownHref('guides/nested/page.md', 'guides/Install Guide.md')).toBe(
       '../Install%20Guide.md',
     );
   });
 
   test('leaves the anchor byte-for-byte, matching the resolver', () => {
-    expect(buildRelativeMarkdownHref('notes/index', 'notes/My Doc', 'a b')).toBe(
+    expect(buildRelativeMarkdownHref('notes/index.md', 'notes/My Doc.md', 'a b')).toBe(
       './My%20Doc.md#a b',
     );
   });
@@ -342,9 +395,9 @@ describe('buildRelativeMarkdownHref', () => {
   test.each(['Agent Memory', 'team plan (draft) #1', 'Q&A', 'café', "it's here", '100% done'])(
     'round-trips %j back through the resolver',
     (name) => {
-      const href = buildRelativeMarkdownHref('blogs/drafts/index', `blogs/drafts/${name}`);
-      expect(resolveInternalHref(href, 'blogs/drafts/index')).toEqual({
-        docName: `blogs/drafts/${name}`,
+      const href = buildRelativeMarkdownHref('blogs/drafts/index.md', `blogs/drafts/${name}.md`);
+      expect(resolveInternalHrefPath(href, 'blogs/drafts/index.md')).toEqual({
+        documentPath: `blogs/drafts/${name}.md`,
         anchor: null,
       });
     },
@@ -352,30 +405,26 @@ describe('buildRelativeMarkdownHref', () => {
 });
 
 describe('buildAbsoluteMarkdownHref', () => {
-  test('builds a root-absolute href from an extension-less docName', () => {
-    expect(buildAbsoluteMarkdownHref('wiki/modules/tasks')).toBe('/wiki/modules/tasks.md');
+  test('builds a root-absolute href from a full path, adding no extension', () => {
+    expect(buildAbsoluteMarkdownHref('wiki/modules/tasks.md')).toBe('/wiki/modules/tasks.md');
+    expect(buildAbsoluteMarkdownHref('guides/widget.mdx')).toBe('/guides/widget.mdx');
+    expect(buildAbsoluteMarkdownHref('raw/LICENSE')).toBe('/raw/LICENSE');
   });
 
   test('appends an anchor when given', () => {
-    expect(buildAbsoluteMarkdownHref('docs/guide', '.md', 'install')).toBe(
-      '/docs/guide.md#install',
-    );
-  });
-
-  test('honors a non-default extension', () => {
-    expect(buildAbsoluteMarkdownHref('guides/widget', '.mdx')).toBe('/guides/widget.mdx');
+    expect(buildAbsoluteMarkdownHref('docs/guide.md', 'install')).toBe('/docs/guide.md#install');
   });
 
   test('encodes each segment while keeping `/` as hierarchy', () => {
-    expect(buildAbsoluteMarkdownHref('blogs/my drafts/Agent Memory')).toBe(
+    expect(buildAbsoluteMarkdownHref('blogs/my drafts/Agent Memory.md')).toBe(
       '/blogs/my%20drafts/Agent%20Memory.md',
     );
   });
 
-  test('round-trips a space-bearing name back through the resolver', () => {
-    const href = buildAbsoluteMarkdownHref('blogs/drafts/Agent Memory');
-    expect(resolveInternalHref(href, 'anywhere/else')).toEqual({
-      docName: 'blogs/drafts/Agent Memory',
+  test('round-trips a space-bearing path back through the resolver', () => {
+    const href = buildAbsoluteMarkdownHref('blogs/drafts/Agent Memory.md');
+    expect(resolveInternalHrefPath(href, 'anywhere/else.md')).toEqual({
+      documentPath: 'blogs/drafts/Agent Memory.md',
       anchor: null,
     });
   });
@@ -383,38 +432,40 @@ describe('buildAbsoluteMarkdownHref', () => {
 
 describe('/<skill-name> targets', () => {
   test('resolves to a sibling skill from a project skill body', () => {
-    expect(classifyMarkdownHref('/graphics', '.agents/skills/brand/SKILL')).toEqual({
+    expect(classifyMarkdownHref('/graphics', '.agents/skills/brand/SKILL.md')).toEqual({
       kind: 'doc',
-      docName: '.agents/skills/graphics/SKILL',
+      documentPath: '.agents/skills/graphics/SKILL.md',
       anchor: null,
     });
   });
 
   test('resolves from a bundle reference too, against the skill root', () => {
-    expect(classifyMarkdownHref('/gslides', '.claude/skills/brand/references/tone')).toEqual({
+    expect(classifyMarkdownHref('/gslides', '.claude/skills/brand/references/tone.md')).toEqual({
       kind: 'doc',
-      docName: '.claude/skills/gslides/SKILL',
+      documentPath: '.claude/skills/gslides/SKILL.md',
       anchor: null,
     });
   });
 
   test('a nested path is a path, not a skill name', () => {
-    const target = classifyMarkdownHref('/a/b', '.agents/skills/brand/SKILL');
-    expect(target?.kind === 'doc' ? target.docName : null).not.toBe('.agents/skills/a/SKILL');
+    const target = classifyMarkdownHref('/a/b', '.agents/skills/brand/SKILL.md');
+    expect(target?.kind === 'doc' ? target.documentPath : null).not.toBe(
+      '.agents/skills/a/SKILL.md',
+    );
   });
 
   test('a percent-encoded skill name still names the sibling skill', () => {
-    expect(classifyMarkdownHref('/my%20skill', '.agents/skills/brand/SKILL')).toEqual({
+    expect(classifyMarkdownHref('/my%20skill', '.agents/skills/brand/SKILL.md')).toEqual({
       kind: 'doc',
-      docName: '.agents/skills/my skill/SKILL',
+      documentPath: '.agents/skills/my skill/SKILL.md',
       anchor: null,
     });
   });
 
   test('outside a skill it stays an ordinary path', () => {
     const target = classifyMarkdownHref('/graphics', 'notes/index');
-    expect(target?.kind === 'doc' ? target.docName : null).not.toBe(
-      '.agents/skills/graphics/SKILL',
+    expect(target?.kind === 'doc' ? target.documentPath : null).not.toBe(
+      '.agents/skills/graphics/SKILL.md',
     );
   });
 });
@@ -422,18 +473,54 @@ describe('/<skill-name> targets', () => {
 describe('percent-encoded hrefs decode on every classify branch', () => {
   for (const scope of ['global', 'project'] as const) {
     test(`an encoded skill-bundle ref from a ${scope} SKILL.md decodes`, () => {
-      const base = skillFileLiveDocName(scope, 'demo', 'SKILL');
+      const base = skillFileLivePath(scope, 'demo', 'SKILL.md');
       expect(classifyMarkdownHref('references/my%20ref.md', base)).toEqual({
         kind: 'doc',
-        docName: skillFileLiveDocName(scope, 'demo', 'references/my ref'),
+        documentPath: skillFileLivePath(scope, 'demo', 'references/my ref.md'),
         anchor: null,
       });
     });
   }
 
   test('the anchor is returned verbatim, not decoded', () => {
-    expect(classifyMarkdownHref('./Agent%20Memory.md#section%20two', 'blogs/drafts/index')).toEqual(
-      { kind: 'doc', docName: 'blogs/drafts/Agent Memory', anchor: 'section%20two' },
+    expect(
+      classifyMarkdownHref('./Agent%20Memory.md#section%20two', 'blogs/drafts/index.md'),
+    ).toEqual({
+      kind: 'doc',
+      documentPath: 'blogs/drafts/Agent Memory.md',
+      anchor: 'section%20two',
+    });
+  });
+});
+
+describe('a stored file name that ends in whitespace', () => {
+  test('a raw HTML attribute drops only C0 controls and ASCII spaces at its ends, so a name padded with no-break spaces keeps them', () => {
+    expect(htmlAttributeUrl('\u00a0shot.png\u202f')).toBe('\u00a0shot.png\u202f');
+    expect(htmlAttributeUrl('\u0000 shot.png\t\u001f')).toBe('shot.png');
+  });
+
+  test('a markdown destination keeps the whitespace in the asset path while the kind ignores it', () => {
+    expect(classifyMarkdownHref('shot.png ', 'notes/readme')).toEqual({
+      kind: 'asset',
+      url: 'shot.png ',
+      ext: 'png',
+      literal: false,
+    });
+    expect(extractAssetExtension('shot.PNG\u00a0')).toBe('png');
+    expect(resolveAssetBrainPath('shot.png ', 'notes/readme', { literal: false })).toBe(
+      'notes/shot.png ',
     );
+    expect(resolveAssetBrainPath('/shot.png%20', 'notes/readme', { literal: false })).toBe(
+      'shot.png ',
+    );
+  });
+
+  test('whitespace around a scheme, a protocol-relative host or an anchor still names no project path', () => {
+    expect(
+      resolveAssetBrainPath(' https://example.com/a.png ', 'notes/readme', { literal: false }),
+    ).toBeNull();
+    expect(resolveAssetBrainPath(' //host/a.png', 'notes/readme', { literal: false })).toBeNull();
+    expect(resolveAssetBrainPath(' #top', 'notes/readme', { literal: false })).toBeNull();
+    expect(resolveAssetBrainPath('   ', 'notes/readme', { literal: false })).toBeNull();
   });
 });

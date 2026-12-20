@@ -1,15 +1,31 @@
-import { resolve } from 'node:path';
-import { LOCAL_DIR, OK_DIR } from '@inkeep/open-knowledge-core';
-import type { Config } from './schema.ts';
+import { basename, dirname } from 'node:path';
+import { isReservedConfigSegment, LOCAL_DIR } from '@inkeep/openknowledge-core';
+import {
+  brainLockDir,
+  folderOfBrainState,
+  isFolderStateRoot,
+} from '@inkeep/openknowledge-core/brain-discovery';
+import { readServerLock } from '../server-lock.ts';
 
-export function resolveContentDir(config: Config, cwd: string): string {
-  return resolve(cwd, config.content.dir);
+export function getLocalDir(brainDir: string): string {
+  return brainLockDir(brainDir, 'folder');
 }
 
-export function getLocalDir(projectDir: string): string {
-  return resolve(projectDir, OK_DIR, LOCAL_DIR);
+export function brainDirOfLockDir(lockDir: string): string {
+  const root =
+    basename(lockDir) === LOCAL_DIR && isReservedConfigSegment(basename(dirname(lockDir)))
+      ? dirname(dirname(lockDir))
+      : lockDir;
+  const folder = folderOfBrainState(root);
+  if (folder !== root || !isFolderStateRoot(root)) return folder;
+  const server = readServerLock(lockDir);
+  return server &&
+    typeof server.worktreeRoot === 'string' &&
+    getLocalDir(server.worktreeRoot) === lockDir
+    ? server.worktreeRoot
+    : root;
 }
 
-export function resolveLockDir(projectDir: string): string {
-  return getLocalDir(projectDir);
+export function resolveLockDir(brainDir: string): string {
+  return getLocalDir(brainDir);
 }

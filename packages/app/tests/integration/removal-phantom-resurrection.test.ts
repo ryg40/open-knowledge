@@ -8,15 +8,26 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
+import { HocuspocusProvider } from '@hocuspocus/provider';
 import {
   getMetrics,
   HocuspocusAuthRejection,
   parseAuthRejectionWire,
   resetMetrics,
-} from '@inkeep/open-knowledge-server';
+} from '@inkeep/openknowledge-server';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'vitest';
+import * as Y from 'yjs';
+import { z } from 'zod';
+import { isDocumentListed } from '../brain-listing.test-helper';
 import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
-import { createTestServer, type TestServer } from './test-harness';
+import {
+  agentWriteMdRequest,
+  createPageRequest,
+  createTestServer,
+  fileActionsAt,
+  movePathRequest,
+  type TestServer,
+} from './test-harness';
 
 async function pollUntilAsync(
   predicate: () => Promise<boolean>,
@@ -31,123 +42,114 @@ async function pollUntilAsync(
   throw new Error(`pollUntilAsync timed out after ${timeoutMs}ms`);
 }
 
-interface RemovalRedirectGuardLike {
-  onAuthenticate: (payload: { documentName: string }) => Promise<void>;
-}
-
-function getRemovalRedirectGuard(server: TestServer): RemovalRedirectGuardLike {
-  const ext = server.instance.hocuspocus.configuration.extensions.find(
-    (e) => (e as { __kind?: string }).__kind === 'removal-redirect-guard',
-  ) as RemovalRedirectGuardLike | undefined;
-  if (!ext) throw new Error('expected removalRedirectGuard on hocuspocus.configuration');
-  return ext;
+async function providerAuthOutcome(
+  server: TestServer,
+  documentName: string,
+): Promise<HocuspocusAuthRejection | null> {
+  const document = new Y.Doc();
+  const provider = new HocuspocusProvider({
+    token: JSON.stringify({ clientConnectionType: 'browser' }),
+    url: `ws://127.0.0.1:${server.port}/collab`,
+    name: documentName,
+    document,
+  });
+  try {
+    return await new Promise<HocuspocusAuthRejection | null>((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(new Error(`no authentication outcome for ${documentName} within 8s`)),
+        8000,
+      );
+      provider.on('synced', () => {
+        clearTimeout(timer);
+        resolve(null);
+      });
+      provider.on('authenticationFailed', ({ reason }: { reason: string }) => {
+        clearTimeout(timer);
+        const { kind, payload } = parseAuthRejectionWire(reason);
+        if (kind === null) reject(new Error(`unrecognized rejection ${JSON.stringify(reason)}`));
+        else resolve(new HocuspocusAuthRejection(kind, reason, payload));
+      });
+    });
+  } finally {
+    provider.destroy();
+    document.destroy();
+  }
 }
 
 async function runAuthGuard(
   server: TestServer,
   documentName: string,
 ): Promise<HocuspocusAuthRejection | null> {
-  const ext = getRemovalRedirectGuard(server);
-  try {
-    await ext.onAuthenticate({ documentName });
-    return null;
-  } catch (err) {
-    if (err instanceof HocuspocusAuthRejection) return err;
-    throw err;
-  }
+  return providerAuthOutcome(server, documentName);
 }
 
-async function renamePath(
-  port: number,
-  fromPath: string,
-  toPath: string,
-): Promise<{ status: number; body: { ok: boolean; renamed?: unknown[] } }> {
-  const res = await fetch(`http://127.0.0.1:${port}/api/rename-path`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kind: 'file', fromPath, toPath }),
-  });
-  const body = (await res.json()) as { ok: boolean; renamed?: unknown[] };
-  return { status: res.status, body };
+async function renamePath(port: number, fromPath: string, toPath: string) {
+  return movePathRequest(port, { kind: 'file', fromPath, toPath });
 }
 
-async function renameFolder(
-  port: number,
-  fromPath: string,
-  toPath: string,
-): Promise<{
-  status: number;
-  body: { ok: boolean; renamed?: Array<{ fromDocName: string; toDocName: string }> };
-}> {
-  const res = await fetch(`http://127.0.0.1:${port}/api/rename-path`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kind: 'folder', fromPath, toPath }),
+async function renameFolder(port: number, fromPath: string, toPath: string) {
+  const answer = await fileActionsAt(port).move({
+    kind: 'folder',
+    fromPath,
+    toPath,
+    includeMoved: true,
   });
-  const body = (await res.json()) as {
-    ok: boolean;
-    renamed?: Array<{ fromDocName: string; toDocName: string }>;
+  return {
+    status: answer.status,
+    body: z
+      .object({
+        moved: z.array(z.object({ fromPath: z.string(), file: z.object({ kind: z.string() }) })),
+      })
+      .parse(answer.body),
   };
-  return { status: res.status, body };
 }
 
-async function deletePath(
-  port: number,
-  path: string,
-  kind: 'file' | 'folder' = 'file',
-): Promise<{ status: number; body: { ok: boolean; deletedDocNames?: string[] } }> {
-  const res = await fetch(`http://127.0.0.1:${port}/api/delete-path`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kind, path }),
-  });
-  const body = (await res.json()) as { ok: boolean; deletedDocNames?: string[] };
-  return { status: res.status, body };
+async function deletePath(port: number, path: string, kind: 'file' | 'folder' = 'file') {
+  return fileActionsAt(port).delete({ kind, path });
 }
 
-async function createPage(
-  port: number,
-  path: string,
-): Promise<{ status: number; body: { ok: boolean; docName?: string } }> {
-  const res = await fetch(`http://127.0.0.1:${port}/api/create-page`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path }),
-  });
-  const body = (await res.json()) as { ok: boolean; docName?: string };
-  return { status: res.status, body };
+async function createPage(port: number, path: string) {
+  const response = await createPageRequest(port, { path });
+  return {
+    status: response.status,
+    body: z.object({ document: z.object({ path: z.string() }) }).parse(await response.json()),
+  };
 }
 
-async function seedDoc(server: TestServer, docName: string, content = '# seed\n'): Promise<void> {
-  const filePath = join(server.contentDir, `${docName}.md`);
+async function seedDoc(
+  server: TestServer,
+  documentPath: string,
+  content = '# seed\n',
+): Promise<void> {
+  const filePath = join(server.contentDir, documentPath);
   mkdirSync(dirname(filePath), { recursive: true });
   writeFileSync(filePath, content, 'utf-8');
-  await pollUntilAsync(async () => {
-    const res = await fetch(`http://127.0.0.1:${server.port}/api/documents`);
-    if (!res.ok) return false;
-    const data = (await res.json()) as { documents?: Array<{ docName: string }> };
-    return data.documents?.some((d) => d.docName === docName) === true;
-  }, 8000);
+  await pollUntilAsync(() => isDocumentListed(server.port, documentPath), 8000);
 }
 
-async function writeMd(server: TestServer, docName: string, markdown: string): Promise<void> {
-  const res = await fetch(`http://127.0.0.1:${server.port}/api/agent-write-md`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ docName, markdown, position: 'replace' }),
+async function writeMd(server: TestServer, documentPath: string, markdown: string): Promise<void> {
+  const res = await agentWriteMdRequest(server.port, {
+    documentPath,
+    markdown,
+    position: 'replace',
   });
-  if (!res.ok) throw new Error(`agent-write-md failed for ${docName}: ${res.status}`);
+  if (!res.ok) throw new Error(`agent-write-md failed for ${documentPath}: ${res.status}`);
 }
 
 async function pollUntilGuardSettled(
   server: TestServer,
-  docName: string,
+  documentPath: string,
   expected: 'admit' | 'reject',
   timeoutMs = 5000,
 ): Promise<HocuspocusAuthRejection | null> {
   let last: HocuspocusAuthRejection | null = null;
+  if (expected === 'reject')
+    await pollUntilAsync(
+      async () => !(await isDocumentListed(server.port, documentPath)),
+      timeoutMs,
+    );
   await pollUntilAsync(async () => {
-    last = await runAuthGuard(server, docName);
+    last = await runAuthGuard(server, documentPath);
     return expected === 'admit' ? last === null : last !== null;
   }, timeoutMs);
   return last;
@@ -169,8 +171,8 @@ beforeEach(() => {
 
 describe('removalRedirectGuard — auth-rejection mechanism', () => {
   test('QA-001: rename A → B rejects any reconnect to A and prevents resurrection', async () => {
-    const fromName = `rename-${crypto.randomUUID()}`;
-    const toName = `rename-${crypto.randomUUID()}`;
+    const fromName = `rename-${crypto.randomUUID()}.md`;
+    const toName = `rename-${crypto.randomUUID()}.md`;
     await seedDoc(server, fromName);
 
     const res = await renamePath(server.port, fromName, toName);
@@ -182,61 +184,61 @@ describe('removalRedirectGuard — auth-rejection mechanism', () => {
     expect(parsed.kind).toBe('rename-redirect');
     expect(parsed.payload).toBe(toName);
 
-    expect(existsSync(join(server.contentDir, `${fromName}.md`))).toBe(false);
-    expect(existsSync(join(server.contentDir, `${toName}.md`))).toBe(true);
+    expect(existsSync(join(server.contentDir, fromName))).toBe(false);
+    expect(existsSync(join(server.contentDir, toName))).toBe(true);
     expect(getMetrics().authRenameRedirectCount).toBeGreaterThanOrEqual(1);
     expect(getMetrics().authDocDeletedCount).toBe(0);
   }, 30_000);
 
   test('QA-002: delete A routes a connection to A through doc-deleted', async () => {
-    const docName = `delete-${crypto.randomUUID()}`;
-    await seedDoc(server, docName);
+    const documentPath = `delete-${crypto.randomUUID()}.md`;
+    await seedDoc(server, documentPath);
 
-    const res = await deletePath(server.port, docName);
+    const res = await deletePath(server.port, documentPath);
     expect(res.status).toBe(200);
 
-    const rejection = await runAuthGuard(server, docName);
+    const rejection = await runAuthGuard(server, documentPath);
     expect(rejection).toBeInstanceOf(HocuspocusAuthRejection);
     const parsed = parseAuthRejectionWire((rejection as HocuspocusAuthRejection).reason);
     expect(parsed.kind).toBe('doc-deleted');
     expect(parsed.payload).toBeUndefined();
 
-    expect(existsSync(join(server.contentDir, `${docName}.md`))).toBe(false);
+    expect(existsSync(join(server.contentDir, documentPath))).toBe(false);
     expect(getMetrics().authDocDeletedCount).toBeGreaterThanOrEqual(1);
   }, 30_000);
 
   test('QA-003: rename then create-page at OLD path admits (file-existence-first)', async () => {
-    const fromName = `recreate-${crypto.randomUUID()}`;
-    const toName = `recreate-${crypto.randomUUID()}`;
+    const fromName = `recreate-${crypto.randomUUID()}.md`;
+    const toName = `recreate-${crypto.randomUUID()}.md`;
     await seedDoc(server, fromName);
     await renamePath(server.port, fromName, toName);
 
-    const created = await createPage(server.port, `${fromName}.md`);
-    expect(created.status).toBe(200);
-    expect(created.body.docName).toBe(fromName);
+    const created = await createPage(server.port, fromName);
+    expect(created.status).toBe(201);
+    expect(created.body.document.path).toBe(fromName);
 
     const rejection = await runAuthGuard(server, fromName);
     expect(rejection).toBeNull();
-    expect(existsSync(join(server.contentDir, `${fromName}.md`))).toBe(true);
+    expect(existsSync(join(server.contentDir, fromName))).toBe(true);
   }, 30_000);
 
   test('QA-004: delete then create-page at deleted path admits', async () => {
-    const docName = `delete-recreate-${crypto.randomUUID()}`;
-    await seedDoc(server, docName);
-    await deletePath(server.port, docName);
+    const documentPath = `delete-recreate-${crypto.randomUUID()}.md`;
+    await seedDoc(server, documentPath);
+    await deletePath(server.port, documentPath);
 
-    const created = await createPage(server.port, `${docName}.md`);
-    expect(created.status).toBe(200);
+    const created = await createPage(server.port, documentPath);
+    expect(created.status).toBe(201);
 
-    const rejection = await runAuthGuard(server, docName);
+    const rejection = await runAuthGuard(server, documentPath);
     expect(rejection).toBeNull();
-    expect(existsSync(join(server.contentDir, `${docName}.md`))).toBe(true);
+    expect(existsSync(join(server.contentDir, documentPath))).toBe(true);
   }, 30_000);
 
   test('QA-005: chained renames A → B → C reject any reconnect to A (no resurrection)', async () => {
-    const a = `chain-${crypto.randomUUID()}`;
-    const b = `chain-${crypto.randomUUID()}`;
-    const c = `chain-${crypto.randomUUID()}`;
+    const a = `chain-${crypto.randomUUID()}.md`;
+    const b = `chain-${crypto.randomUUID()}.md`;
+    const c = `chain-${crypto.randomUUID()}.md`;
     await seedDoc(server, a);
 
     expect((await renamePath(server.port, a, b)).status).toBe(200);
@@ -248,23 +250,25 @@ describe('removalRedirectGuard — auth-rejection mechanism', () => {
     expect(parsed.kind).toBe('rename-redirect');
     expect(parsed.payload).toBe(c);
 
-    expect(existsSync(join(server.contentDir, `${a}.md`))).toBe(false);
-    expect(existsSync(join(server.contentDir, `${b}.md`))).toBe(false);
-    expect(existsSync(join(server.contentDir, `${c}.md`))).toBe(true);
+    expect(existsSync(join(server.contentDir, a))).toBe(false);
+    expect(existsSync(join(server.contentDir, b))).toBe(false);
+    expect(existsSync(join(server.contentDir, c))).toBe(true);
   }, 30_000);
 
   test('QA-FOLDER: folder rename arms the cache for every descendant doc (no duplicate folder)', async () => {
     const fromFolder = `foods-${crypto.randomUUID()}`;
     const toFolder = `recipes-${crypto.randomUUID()}`;
-    await writeMd(server, `${fromFolder}/apple`, '# Apple\n\nbody-apple\n');
-    await writeMd(server, `${fromFolder}/sub/banana`, '# Banana\n\nbody-banana\n');
+    await writeMd(server, `${fromFolder}/apple.md`, '# Apple\n\nbody-apple\n');
+    await writeMd(server, `${fromFolder}/sub/banana.md`, '# Banana\n\nbody-banana\n');
 
     const res = await renameFolder(server.port, fromFolder, toFolder);
     expect(res.status).toBe(200);
-    expect(res.body.renamed?.map((r) => r.fromDocName).sort()).toEqual([
-      `${fromFolder}/apple`,
-      `${fromFolder}/sub/banana`,
-    ]);
+    expect(
+      res.body.moved
+        .filter((r) => r.file.kind === 'document')
+        .map((r) => r.fromPath)
+        .sort(),
+    ).toEqual([`${fromFolder}/apple.md`, `${fromFolder}/sub/banana.md`]);
 
     expect(existsSync(join(server.contentDir, `${fromFolder}/apple.md`))).toBe(false);
     expect(readFileSync(join(server.contentDir, `${toFolder}/apple.md`), 'utf-8')).toContain(
@@ -275,8 +279,8 @@ describe('removalRedirectGuard — auth-rejection mechanism', () => {
     );
 
     for (const [oldName, newName] of [
-      [`${fromFolder}/apple`, `${toFolder}/apple`],
-      [`${fromFolder}/sub/banana`, `${toFolder}/sub/banana`],
+      [`${fromFolder}/apple.md`, `${toFolder}/apple.md`],
+      [`${fromFolder}/sub/banana.md`, `${toFolder}/sub/banana.md`],
     ]) {
       const rejection = await runAuthGuard(server, oldName);
       expect(rejection).toBeInstanceOf(HocuspocusAuthRejection);
@@ -286,21 +290,17 @@ describe('removalRedirectGuard — auth-rejection mechanism', () => {
     }
   }, 30_000);
 
-  test('QA-016: system + config docNames bypass the guard entirely', async () => {
-    const systemDoc = '__system__';
-    const configDoc = '__config__/project';
-
-    expect(await runAuthGuard(server, systemDoc)).toBeNull();
-    expect(await runAuthGuard(server, configDoc)).toBeNull();
+  test('the system document bypasses the removal guard', async () => {
+    expect(await runAuthGuard(server, '__system__')).toBeNull();
     expect(getMetrics().authRenameRedirectCount).toBe(0);
     expect(getMetrics().authDocDeletedCount).toBe(0);
   });
 });
 
 describe('RecentlyRemovedDocs — cache lifecycle', () => {
-  test('QA-008 spine populate: rename via /api/rename-path arms the cache as renamed', async () => {
-    const fromName = `spine-${crypto.randomUUID()}`;
-    const toName = `spine-${crypto.randomUUID()}`;
+  test('QA-008 spine populate: rename via /v1 arms the cache as renamed', async () => {
+    const fromName = `spine-${crypto.randomUUID()}.md`;
+    const toName = `spine-${crypto.randomUUID()}.md`;
     await seedDoc(server, fromName);
     await renamePath(server.port, fromName, toName);
 
@@ -314,8 +314,8 @@ describe('RecentlyRemovedDocs — cache lifecycle', () => {
   test('peek-guard: watcher unpaired-delete after spine rename does not downgrade entry', async () => {
     const wins: Array<'rename-redirect' | 'doc-deleted'> = [];
     for (let i = 0; i < 10; i++) {
-      const fromName = `peek-guard-${crypto.randomUUID()}`;
-      const toName = `peek-guard-${crypto.randomUUID()}`;
+      const fromName = `peek-guard-${crypto.randomUUID()}.md`;
+      const toName = `peek-guard-${crypto.randomUUID()}.md`;
       await seedDoc(server, fromName);
       await renamePath(server.port, fromName, toName);
       await wait(120);
@@ -326,12 +326,12 @@ describe('RecentlyRemovedDocs — cache lifecycle', () => {
     expect(wins.every((k) => k === 'rename-redirect')).toBe(true);
   }, 30_000);
 
-  test('QA-009 handleDeletePath populate: cache holds deleted entry after /api/delete-path', async () => {
-    const docName = `delete-populate-${crypto.randomUUID()}`;
-    await seedDoc(server, docName);
-    await deletePath(server.port, docName);
+  test('QA-009 handleDeletePath populate: cache holds deleted entry after /v1 deletion', async () => {
+    const documentPath = `delete-populate-${crypto.randomUUID()}.md`;
+    await seedDoc(server, documentPath);
+    await deletePath(server.port, documentPath);
 
-    const rejection = await runAuthGuard(server, docName);
+    const rejection = await runAuthGuard(server, documentPath);
     expect(rejection).toBeInstanceOf(HocuspocusAuthRejection);
     expect(parseAuthRejectionWire((rejection as HocuspocusAuthRejection).reason).kind).toBe(
       'doc-deleted',
@@ -339,86 +339,83 @@ describe('RecentlyRemovedDocs — cache lifecycle', () => {
   }, 30_000);
 
   test('QA-010 create-page invalidation: stale renamed entry dropped on recreate', async () => {
-    const docName = `invalidate-${crypto.randomUUID()}`;
+    const documentPath = `invalidate-${crypto.randomUUID()}.md`;
     const renamedTarget = `invalidate-${crypto.randomUUID()}`;
-    await seedDoc(server, docName);
-    await renamePath(server.port, docName, renamedTarget);
+    await seedDoc(server, documentPath);
+    await renamePath(server.port, documentPath, renamedTarget);
 
-    expect(await runAuthGuard(server, docName)).toBeInstanceOf(HocuspocusAuthRejection);
+    expect(await runAuthGuard(server, documentPath)).toBeInstanceOf(HocuspocusAuthRejection);
 
-    expect((await createPage(server.port, `${docName}.md`)).status).toBe(200);
+    expect((await createPage(server.port, documentPath)).status).toBe(201);
 
-    expect(await runAuthGuard(server, docName)).toBeNull();
+    expect(await runAuthGuard(server, documentPath)).toBeNull();
   }, 30_000);
 
   test('QA-008 watcher rename: external fs.renameSync arms the cache via reconcile (any reject kind)', async () => {
-    const fromName = `watch-rename-${crypto.randomUUID()}`;
-    const toName = `watch-rename-${crypto.randomUUID()}`;
+    const fromName = `watch-rename-${crypto.randomUUID()}.md`;
+    const toName = `watch-rename-${crypto.randomUUID()}.md`;
     await seedDoc(server, fromName);
 
-    renameSync(join(server.contentDir, `${fromName}.md`), join(server.contentDir, `${toName}.md`));
+    renameSync(join(server.contentDir, fromName), join(server.contentDir, toName));
 
     const rejection = await pollUntilGuardSettled(server, fromName, 'reject');
     expect(rejection).toBeInstanceOf(HocuspocusAuthRejection);
     const parsed = parseAuthRejectionWire((rejection as HocuspocusAuthRejection).reason);
     expect(['rename-redirect', 'doc-deleted']).toContain(parsed.kind);
-    expect(existsSync(join(server.contentDir, `${fromName}.md`))).toBe(false);
-    expect(existsSync(join(server.contentDir, `${toName}.md`))).toBe(true);
+    expect(existsSync(join(server.contentDir, fromName))).toBe(false);
+    expect(existsSync(join(server.contentDir, toName))).toBe(true);
   }, 30_000);
 
   test('QA-009 watcher delete: external fs.unlinkSync arms the cache via reconcile', async () => {
-    const docName = `watch-delete-${crypto.randomUUID()}`;
-    await seedDoc(server, docName);
+    const documentPath = `watch-delete-${crypto.randomUUID()}.md`;
+    await seedDoc(server, documentPath);
 
-    unlinkSync(join(server.contentDir, `${docName}.md`));
+    unlinkSync(join(server.contentDir, documentPath));
 
-    const rejection = await pollUntilGuardSettled(server, docName, 'reject');
+    const rejection = await pollUntilGuardSettled(server, documentPath, 'reject');
     expect(parseAuthRejectionWire((rejection as HocuspocusAuthRejection).reason).kind).toBe(
       'doc-deleted',
     );
   }, 30_000);
 
   test('QA-010 watcher add invalidation: external write at a stale name clears the entry', async () => {
-    const docName = `watch-add-${crypto.randomUUID()}`;
+    const documentPath = `watch-add-${crypto.randomUUID()}.md`;
     const successor = `watch-add-${crypto.randomUUID()}`;
-    await seedDoc(server, docName);
-    await renamePath(server.port, docName, successor);
+    await seedDoc(server, documentPath);
+    await renamePath(server.port, documentPath, successor);
 
-    expect(await runAuthGuard(server, docName)).toBeInstanceOf(HocuspocusAuthRejection);
+    expect(await runAuthGuard(server, documentPath)).toBeInstanceOf(HocuspocusAuthRejection);
 
-    writeFileSync(join(server.contentDir, `${docName}.md`), '# resurrected\n', 'utf-8');
+    writeFileSync(join(server.contentDir, documentPath), '# resurrected\n', 'utf-8');
 
-    await pollUntilGuardSettled(server, docName, 'admit');
+    await pollUntilGuardSettled(server, documentPath, 'admit');
   }, 30_000);
 
   test('QA-011 sidebar handleDelete IDB-clear: server-side round-trip prevents resurrection', async () => {
-    const docName = `sidebar-${crypto.randomUUID()}`;
-    await seedDoc(server, docName);
+    const documentPath = `sidebar-${crypto.randomUUID()}.md`;
+    await seedDoc(server, documentPath);
 
-    expect((await deletePath(server.port, docName)).status).toBe(200);
+    expect((await deletePath(server.port, documentPath)).status).toBe(200);
 
-    const rejection = await runAuthGuard(server, docName);
+    const rejection = await runAuthGuard(server, documentPath);
     expect(rejection).toBeInstanceOf(HocuspocusAuthRejection);
     expect(parseAuthRejectionWire((rejection as HocuspocusAuthRejection).reason).kind).toBe(
       'doc-deleted',
     );
-    expect(existsSync(join(server.contentDir, `${docName}.md`))).toBe(false);
+    expect(existsSync(join(server.contentDir, documentPath))).toBe(false);
   }, 30_000);
 
-  test("active-tab end-to-end: server-side rename of an open doc fires authenticationFailed with 'rename-redirect:<newDocName>'", async () => {
-    const { HocuspocusProvider } = await import('@hocuspocus/provider');
-    const Y = await import('yjs');
-
-    const fromName = `active-tab-${crypto.randomUUID()}`;
-    const toName = `active-tab-${crypto.randomUUID()}`;
+  test("active-tab end-to-end: server-side rename of an open doc fires authenticationFailed with 'rename-redirect:<newDocumentPath>'", async () => {
+    const fromName = `active-tab-${crypto.randomUUID()}.md`;
+    const toName = `active-tab-${crypto.randomUUID()}.md`;
     await seedDoc(server, fromName);
 
     const doc = new Y.Doc();
     const provider = new HocuspocusProvider({
+      token: JSON.stringify({ clientConnectionType: 'browser' }),
       url: `ws://127.0.0.1:${server.port}/collab`,
       name: fromName,
       document: doc,
-      connect: true,
     });
 
     try {
@@ -461,18 +458,15 @@ describe('RecentlyRemovedDocs — cache lifecycle', () => {
   }, 30_000);
 
   test("active-tab end-to-end: server-side delete of an open doc fires authenticationFailed with 'doc-deleted'", async () => {
-    const { HocuspocusProvider } = await import('@hocuspocus/provider');
-    const Y = await import('yjs');
-
-    const docName = `active-tab-del-${crypto.randomUUID()}`;
-    await seedDoc(server, docName);
+    const documentPath = `active-tab-del-${crypto.randomUUID()}.md`;
+    await seedDoc(server, documentPath);
 
     const doc = new Y.Doc();
     const provider = new HocuspocusProvider({
+      token: JSON.stringify({ clientConnectionType: 'browser' }),
       url: `ws://127.0.0.1:${server.port}/collab`,
-      name: docName,
+      name: documentPath,
       document: doc,
-      connect: true,
     });
 
     try {
@@ -499,7 +493,7 @@ describe('RecentlyRemovedDocs — cache lifecycle', () => {
         });
       });
 
-      expect((await deletePath(server.port, docName)).status).toBe(200);
+      expect((await deletePath(server.port, documentPath)).status).toBe(200);
 
       const failed = await rejectionPromise;
       const parsed = parseAuthRejectionWire(failed.reason);
@@ -510,14 +504,13 @@ describe('RecentlyRemovedDocs — cache lifecycle', () => {
     }
   }, 30_000);
 
-  test('QA-016 (server-side dual): co-running normal rename does not pollute synthetic-doc admission', async () => {
-    const fromName = `coexist-${crypto.randomUUID()}`;
-    const toName = `coexist-${crypto.randomUUID()}`;
+  test('renaming a page leaves admission of the system document alone', async () => {
+    const fromName = `coexist-${crypto.randomUUID()}.md`;
+    const toName = `coexist-${crypto.randomUUID()}.md`;
     await seedDoc(server, fromName);
     await renamePath(server.port, fromName, toName);
 
     expect(await runAuthGuard(server, fromName)).toBeInstanceOf(HocuspocusAuthRejection);
     expect(await runAuthGuard(server, '__system__')).toBeNull();
-    expect(await runAuthGuard(server, '__config__/project')).toBeNull();
   }, 30_000);
 });

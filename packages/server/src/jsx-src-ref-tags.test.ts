@@ -1,4 +1,4 @@
-import { JSX_SRC_REF_TAGS, normalizeDocRelativeAssetUrl } from '@inkeep/open-knowledge-core';
+import { JSX_SRC_REF_TAGS, normalizeDocRelativeAssetUrl } from '@inkeep/openknowledge-core';
 import { describe, expect, test } from 'vitest';
 import {
   createJsxSrcAttrRe,
@@ -60,14 +60,14 @@ describe('resolveJsxSrcRefTarget', () => {
   });
 
   test('doc-relative values resolve the way the renderer resolves them', () => {
-    for (const [value, sourceDocName] of [
+    for (const [value, sourceDocumentPath] of [
       ['board.excalidraw', 'notes/index'],
       ['./board.excalidraw', 'notes/index'],
       ['../diagrams/board.excalidraw', 'notes/index'],
       ['/diagrams/board.excalidraw', 'notes/index'],
     ] as const) {
-      expect(resolveJsxSrcRefTarget(excalidraw, value, sourceDocName)).toBe(
-        normalizeDocRelativeAssetUrl(value, sourceDocName).slice(1),
+      expect(resolveJsxSrcRefTarget(excalidraw, value, sourceDocumentPath)).toBe(
+        normalizeDocRelativeAssetUrl(value, sourceDocumentPath).slice(1),
       );
     }
   });

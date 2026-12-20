@@ -1,4 +1,5 @@
 import { accent, dim, error as errorColor, success, warning } from '../ui/colors.ts';
+import { escapeDisplayPath } from '../utils/escape-display-path.ts';
 import type { RemovalOp, RemovalOutcome, RemovalPlan } from './removal-plan.ts';
 
 function groupOps(ops: RemovalOp[]): Map<string, RemovalOp[]> {
@@ -44,6 +45,19 @@ export function formatRemovalOutcome(outcome: RemovalOutcome): string {
         )
       : success(`✓ Removed ${removed} item${removed === 1 ? '' : 's'}.`),
   );
+  const failedFolders = new Set(
+    failures.flatMap(({ op }) => (op.folderPath ? [op.folderPath] : [])),
+  );
+  if (failedFolders.size > 0) {
+    for (const path of failedFolders)
+      lines.push(errorColor(`Folder cleanup failed for ${escapeDisplayPath(path)}`));
+    lines.push(warning('Global cleanup skipped because folder cleanup failed.'));
+    lines.push(
+      'Fix the reported problems and retry. Omit folders already cleaned from the selection.',
+    );
+  } else if (failed > 0) {
+    lines.push(errorColor('Global cleanup failed.'));
+  }
   if (blocked.length > 0)
     lines.push(
       warning(
@@ -59,7 +73,7 @@ export function formatRemovalOutcome(outcome: RemovalOutcome): string {
 
   for (const s of skipped) {
     lines.push(
-      `  ${warning('·')} ${s.op.kind === 'stop-server' ? 'Skipped' : 'Left in place'}: ${s.op.label}${s.detail ? ` — ${dim(indentDetail(s.detail))}` : ''}`,
+      `  ${warning('·')} ${s.op.kind === 'stop-server' || s.op.kind === 'stop-background-host' || s.op.kind === 'start-at-login' ? 'Skipped' : 'Left in place'}: ${s.op.label}${s.detail ? ` — ${dim(indentDetail(s.detail))}` : ''}`,
     );
   }
   if (failed > 0) {
@@ -80,26 +94,25 @@ interface RemovalItem {
   detail?: string;
 }
 
-export type RemovalJson =
+export type RemovalJson = { scope: 'uninstall' } & (
   | {
-      scope: 'uninstall' | 'deinit';
       mode: 'dry-run';
       planned: RemovalItem[];
       attachedClients: string[];
     }
   | {
-      scope: 'uninstall' | 'deinit';
       mode: 'applied';
       removed: RemovalItem[];
       skipped: RemovalItem[];
       failed: RemovalItem[];
       blocked: RemovalItem[];
       attachedClients: string[];
-    };
+    }
+);
 
 export function removalPlanToJson(plan: RemovalPlan, attachedClients: string[] = []): RemovalJson {
   return {
-    scope: plan.scope,
+    scope: 'uninstall',
     mode: 'dry-run',
     planned: plan.ops.map((op) => ({ kind: op.kind, label: op.label })),
     attachedClients,
@@ -107,12 +120,11 @@ export function removalPlanToJson(plan: RemovalPlan, attachedClients: string[] =
 }
 
 export function removalOutcomeToJson(
-  scope: 'uninstall' | 'deinit',
   outcome: RemovalOutcome,
   attachedClients: string[] = [],
 ): RemovalJson {
   return {
-    scope,
+    scope: 'uninstall',
     mode: 'applied',
     removed: outcome.removed.map((r) => ({
       kind: r.op.kind,
@@ -125,7 +137,14 @@ export function removalOutcomeToJson(
     blocked: outcome.results
       .filter((r) => r.status === 'blocked')
       .map((r) => ({ kind: r.op.kind, label: r.op.label, detail: r.detail })),
-    failed: outcome.failed.map((r) => ({ kind: r.op.kind, label: r.op.label, detail: r.detail })),
+    failed: outcome.failed.map(({ op, detail }) => ({
+      kind: op.kind,
+      label:
+        op.folderPath && op.kind !== 'refuse-folder' && op.kind !== 'stop-server'
+          ? `${escapeDisplayPath(op.folderPath)}: ${op.label}`
+          : op.label,
+      detail,
+    })),
     attachedClients,
   };
 }

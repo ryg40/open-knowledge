@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readJsoncOrError } from '../../../scripts/read-jsonc.mjs';
 
@@ -18,26 +18,23 @@ const TSC_BIN = join(
   process.platform === 'win32' ? 'tsc.cmd' : 'tsc',
 );
 
-export const PINNED_THIRD_PARTY_INLINING_ARTIFACTS = [
-  {
-    origin: '@tiptap/core',
-    mechanism:
-      "tiptap's `declare module '@tiptap/core'` augmentations write `ParentConfig<NodeConfig<Options>>`, relying on NodeConfig's second type parameter defaulting. The inlined copy of NodeConfig loses that default, so the one-argument references no longer satisfy it. tiptap raises the diagnostic at two augmentation sites, which is what count 2 records.",
-    file: PUBLISHED_DECLARATION_NAME,
-    code: 'TS2314',
-    message: "Generic type 'NodeConfig<Options, Storage>' requires 2 type argument(s).",
-    count: 2,
-  },
-];
+export const PINNED_THIRD_PARTY_INLINING_ARTIFACTS = [];
 
 export const ZOD_APPLY_UNKNOWN_ADDITION = 1;
+export const ENTRY_LAUNCHES_OK_UNKNOWN_ADDITION = 1;
 export const ZOD_VALIDATE_UNKNOWN_ADDITION = 2;
+export const ZOD_RECORD_UNKNOWN_ADDITION = 2;
 
 export const PUBLISHED_SURFACE_BASELINE = {
   capturedFrom:
-    "TypeScript 5.9.3 plus one reviewed unknown for Zod 4.5's variadic ZodType.apply type arguments and two reviewed input parameters for Zod 4.6's validate and validateAsync methods, counted trivia-free: comments and string literals excluded. Recorded in the internal evidence tree's dts-baseline-5.9.3/index.tokens.txt, which this package does not ship. Raising a ceiling is a reviewed edit against that token stream, not a regeneration from the artifact that just failed. If you are an outside contributor and a ceiling blocks you, say so on the pull request and ask a maintainer to check it against that token stream: these numbers are a pre-change capture you cannot see, not a budget to raise.",
+    "TypeScript 5.9.3 plus one reviewed unknown for Zod 4.5.4's variadic ZodType.apply type arguments, two reviewed input parameters for Zod 4.6.5's validate and validateAsync methods, one for the new entryLaunchesOk(entry: unknown) public config predicate, and two for Zod's record key and invalid-key issue types, which the agents.inMenus device setting's z.record schema brings into the inlined settings list, counted trivia-free: comments and string literals excluded. Recorded in the internal evidence tree's dts-baseline-5.9.3/index.tokens.txt, which this package does not ship. Raising a ceiling is a reviewed edit against that token stream, not a regeneration from the artifact that just failed. If you are an outside contributor and a ceiling blocks you, say so on the pull request and ask a maintainer to check it against that token stream: these numbers are a pre-change capture you cannot see, not a budget to raise.",
   anyCeiling: 202,
-  unknownCeiling: 128 + ZOD_APPLY_UNKNOWN_ADDITION + ZOD_VALIDATE_UNKNOWN_ADDITION,
+  unknownCeiling:
+    128 +
+    ZOD_APPLY_UNKNOWN_ADDITION +
+    ZOD_VALIDATE_UNKNOWN_ADDITION +
+    ENTRY_LAUNCHES_OK_UNKNOWN_ADDITION +
+    ZOD_RECORD_UNKNOWN_ADDITION,
   exportedSymbols: [
     'ALL_EDITOR_IDS',
     'BundleExtraFile',
@@ -50,15 +47,9 @@ export const PUBLISHED_SURFACE_BASELINE = {
     'EditorMcpResult',
     'EditorMcpTarget',
     'EnsurePiBridgeResult',
-    'ExcludeWriteResult',
-    'ExpectedShareRepo',
-    'GhAccount',
-    'GhDetectResult',
     'HOSTS_WITH_USER_SKILL_DIR',
-    'IntegrationWriteOutcome',
     'LAUNCH_CONFIG_NAME',
     'LanguageMetadata',
-    'LoadConfigResult',
     'McpConfigDeclineEvent',
     'McpConfigDeclineScope',
     'McpConfigMigrateEvent',
@@ -69,11 +60,9 @@ export const PUBLISHED_SURFACE_BASELINE = {
     'McpRemoveOutcome',
     'OwnManagedMcpEntryHit',
     'PATH_SHIM_BEGIN',
+    'ProjectPathSafetyError',
     'PATH_SHIM_BLOCK_RE',
     'PATH_SHIM_END',
-    'ParsedGitHubBlobUrl',
-    'ParsedGitHubShareTarget',
-    'ParsedGitHubTreeUrl',
     'PathDiscovery',
     'PathInstallConsent',
     'PathInstallMarker',
@@ -83,22 +72,15 @@ export const PUBLISHED_SURFACE_BASELINE = {
     'PiTrustState',
     'PiTrustWriteAction',
     'PreviewResult',
-    'ProjectAiIntegrationsResult',
-    'ProjectSkillRemoveResult',
-    'ProjectSkillResult',
     'ReportBundleLevel',
     'ReportBundleResult',
     'ReportBundleSummary',
     'ResolveProjectRootOptions',
     'ResolveProjectRootResult',
-    'ShareFolderValidationResult',
-    'SharingMode',
     'SkillBundleTarget',
-    'TokenStore',
-    'TrackedRefusal',
     'UserMcpConfigsOptions',
+    'UserSkillRemoveResult',
     'UserSkillWriteResult',
-    'addOkPathsToGitExclude',
     'assertProjectPathSafe',
     'buildManagedServerEntry',
     'buildMcpConfigDeclineEvent',
@@ -106,51 +88,32 @@ export const PUBLISHED_SURFACE_BASELINE = {
     'classifyExistingMcpEntry',
     'collectReportBundle',
     'createCliProbeResolver',
-    'createTokenStore',
     'defaultBugReportZipPath',
-    'detectGh',
-    'detectGhAccounts',
     'detectInstalledEditors',
     'droppedManagedKeys',
     'editorConfigPathDisplay',
     'editorEntryLocator',
+    'entryLaunchesOk',
     'ensurePiBridge',
-    'formatTrackedRemediation',
-    'getExcludedOkPaths',
     'getInstalledSkillProjectionPaths',
     'getNativeTomlMcpEditor',
     'getOkArtifactPaths',
     'isEntryUpToDate',
     'isOwnManagedEntry',
-    'loadConfig',
-    'makeLazyProbeTokenStore',
     'okBugReportsDir',
-    'parseGitHubBlobUrl',
-    'parseGitHubShareUrl',
-    'parseGitHubTreeUrl',
-    'parseGitUrl',
     'pathInstallMarkerPath',
     'previewContent',
     'probeOwnManagedEditorMcpEntry',
     'probePiBridgeState',
-    'probeTrackedOkPaths',
     'readExistingMcpEntry',
-    'readSharingMode',
     'redactContent',
-    'removeOkPathsFromGitExclude',
     'removeOwnMcpEntry',
-    'removeProjectSkill',
-    'removeUserGlobalSkillBundle',
     'removeUserSkill',
     'resolveProjectRoot',
     'runStop',
     'truncatePriorEntry',
     'userGlobalSkillBundleTargets',
-    'userSkillPresentAnywhere',
-    'validateLocalFolderForShare',
     'writeEditorMcpConfig',
-    'writeProjectAiIntegrations',
-    'writeProjectSkill',
     'writeUserMcpConfigs',
     'writeUserSkill',
   ],
@@ -182,7 +145,7 @@ export function partitionOutput(tscOutput) {
 
 export function classifyRun({ status, signal, diagnostics, residual }) {
   if (signal) {
-    return `tsc was killed by ${signal} before it could report on the published declaration.`;
+    return `tsc was killed by ${signal} before it could report on the workspace declaration.`;
   }
   if (residual.length > 0) {
     return `tsc printed ${residual.length} line(s) this check cannot read as diagnostics, so the pin reconciliation below would have run against a partial picture:\n\n  ${residual.join('\n  ')}`;
@@ -322,12 +285,12 @@ export function checkSurface(surface, baseline) {
   const dropped = baseline.exportedSymbols.filter((name) => !surface.exported.has(name));
   if (dropped.length > 0) {
     violations.push(
-      `${dropped.length} of the ${baseline.exportedSymbols.length} baseline exported symbols are gone from the published surface: ${dropped.join(', ')}. Removing a published export is a consumer-visible break; restore it or land the removal as its own versioned change and re-capture the baseline.`,
+      `${dropped.length} of the ${baseline.exportedSymbols.length} baseline exported symbols are gone from the workspace surface: ${dropped.join(', ')}. Restore the missing exports or migrate Desktop and review the baseline change together.`,
     );
   }
   if (surface.inkeepLines.length > 0) {
     violations.push(
-      `${surface.inkeepLines.length} line(s) reference \`@inkeep/\`, so the published declaration is not self-contained. Sibling packages are devDependencies and are \`private: true\`, so an npm consumer cannot resolve them:\n\n  ${surface.inkeepLines.slice(0, 5).join('\n  ')}`,
+      `${surface.inkeepLines.length} line(s) reference \`@inkeep/\`, so the workspace declaration is not self-contained. Bundle sibling types into the declaration Desktop consumes:\n\n  ${surface.inkeepLines.slice(0, 5).join('\n  ')}`,
     );
   }
   if (surface.anyCount > baseline.anyCeiling) {
@@ -337,7 +300,7 @@ export function checkSurface(surface, baseline) {
   }
   if (surface.unknownCount > baseline.unknownCeiling) {
     violations.push(
-      `\`unknown\` occurs ${surface.unknownCount} times outside comments and string literals, above its ceiling of ${baseline.unknownCeiling}: the count the 5.9.3 token stream recorded plus the reviewed additions that capturedFrom names. Same two causes and the same remedy as the \`any\` ceiling above.`,
+      `\`unknown\` occurs ${surface.unknownCount} times outside comments and string literals, above the reviewed ceiling of ${baseline.unknownCeiling}: the count the 5.9.3 token stream recorded plus the reviewed additions that capturedFrom names. Same two causes and the same remedy as the \`any\` ceiling above.`,
     );
   }
   return violations;
@@ -356,7 +319,7 @@ export function checkProjectFences(read) {
   const project = read.value;
   if (project?.compilerOptions?.skipLibCheck !== false) {
     problems.push(
-      `${CHECK_PROJECT} does not set \`skipLibCheck: false\`. The base tsconfig sets it true, and with it on tsc skips every declaration file — including the only file this project lists — so the run would pass without reading the published surface at all.`,
+      `${CHECK_PROJECT} does not set \`skipLibCheck: false\`. The base tsconfig sets it true, and with it on tsc skips every declaration file, including the only file this project lists, so the run would pass without reading the workspace surface at all.`,
     );
   }
   if (!(project?.files ?? []).includes(PUBLISHED_DECLARATION_NAME)) {
@@ -367,7 +330,7 @@ export function checkProjectFences(read) {
   const conditions = project?.compilerOptions?.customConditions;
   if (!Array.isArray(conditions) || conditions.length !== 0) {
     problems.push(
-      `${CHECK_PROJECT} does not reset \`customConditions\` to [], so a sibling specifier inside the published declaration would resolve through the base tsconfig's source condition rather than the way an npm consumer's compiler resolves it. The "standalone" claim in the success line rests on that reset.`,
+      `${CHECK_PROJECT} does not reset \`customConditions\` to [], so a sibling specifier inside the workspace declaration would resolve through the base tsconfig's source condition and hide missing built declarations. The "standalone" claim in the success line rests on that reset.`,
     );
   }
   return problems;
@@ -381,7 +344,14 @@ export function isClean({ unexpected, missing, surfaceViolations, unreadable = n
 
 export function evaluate({ declarationText, run, pins, baseline, root, rootSource = null }) {
   const output = `${run.stdout ?? ''}${run.stderr ?? ''}`;
-  const { diagnostics, residual } = partitionOutput(output);
+  const target = resolve(root, PUBLISHED_DECLARATION_NAME);
+  let listed = false;
+  const messages = (run.stdout ?? '').split(/\r?\n/).filter((line) => {
+    if (!isAbsolute(line) || !/\.[cm]?tsx?$/.test(line)) return true;
+    if (resolve(line) === target) listed = true;
+    return false;
+  });
+  const { diagnostics, residual } = partitionOutput([...messages, run.stderr ?? ''].join('\n'));
   const unreadable = classifyRun({
     status: run.status,
     signal: run.signal,
@@ -406,16 +376,16 @@ export function evaluate({ declarationText, run, pins, baseline, root, rootSourc
   const surface = readPublishedSurface(declarationText);
   const surfaceViolations = checkSurface(surface, baseline);
 
-  if (pins.length === 0 && diagnostics.length === 0) {
+  if (pins.length === 0 && diagnostics.length === 0 && !listed) {
     return {
       code: 1,
-      unreadable: `tsc emitted no diagnostics and no artifact is pinned, so nothing in this run proves it opened ${PUBLISHED_DECLARATION_NAME}. A silent pass here is indistinguishable from a project that fences the wrong file or skips declaration checking entirely.`,
+      unreadable: `tsc did not list ${target} and no artifact is pinned.`,
       unexpected: [],
       missing: [],
       surfaceViolations,
       out: [],
       err: [
-        `check:dts: this check verified nothing, so it is failing rather than reporting a pass.\n\ntsc emitted no diagnostics and PINNED_THIRD_PARTY_INLINING_ARTIFACTS is empty, so the run has no evidence it read ${PUBLISHED_DECLARATION_NAME}. If the pins were emptied because an upstream fix resolved them, replace them with a positive liveness assertion before deleting the last one.`,
+        `check:dts: this check verified nothing, so it is failing rather than reporting a pass.\n\ntsc did not list ${target} among the files it checked.`,
         ...surfaceViolations.map((violation) => `  ${violation}\n`),
       ],
     };
@@ -430,7 +400,7 @@ export function evaluate({ declarationText, run, pins, baseline, root, rootSourc
       surfaceViolations,
       err: [],
       out: [
-        `check:dts: OK at ${root}${rootSource === null ? '' : ` [from ${rootSource}]`} — ${PUBLISHED_DECLARATION_NAME} type-checks standalone with skipLibCheck disabled (${pinnedOccurrences(pins)} pinned third-party inlining artifacts across ${pins.length} pin(s), 0 unexpected) and keeps the published surface (${baseline.exportedSymbols.length}/${baseline.exportedSymbols.length} baseline symbols present of ${surface.exported.size} exported, 0 \`@inkeep/\` references, any ${surface.anyCount}/${baseline.anyCeiling}, unknown ${surface.unknownCount}/${baseline.unknownCeiling}).`,
+        `check:dts: OK at ${root}${rootSource === null ? '' : ` [from ${rootSource}]`} - ${PUBLISHED_DECLARATION_NAME} type-checks standalone with skipLibCheck disabled (${pinnedOccurrences(pins)} pinned third-party inlining artifacts across ${pins.length} pin(s), 0 unexpected) and keeps the workspace surface (${baseline.exportedSymbols.length}/${baseline.exportedSymbols.length} baseline symbols present of ${surface.exported.size} exported, 0 \`@inkeep/\` references, any ${surface.anyCount}/${baseline.anyCeiling}, unknown ${surface.unknownCount}/${baseline.unknownCeiling}).`,
       ],
     };
   }
@@ -440,16 +410,16 @@ export function evaluate({ declarationText, run, pins, baseline, root, rootSourc
     surface.hasStarExport || surface.namedExportBlocks === 0 || surface.exported.size === 0;
   const err = [
     unenumerable
-      ? `check:dts: the published declaration surface could not be enumerated, so it was never compared against the baseline (${census}). Refusing to report a pass. Baseline: ${baseline.capturedFrom}\n`
+      ? `check:dts: the workspace declaration surface could not be enumerated, so it was never compared against the baseline (${census}). Refusing to report a pass. Baseline: ${baseline.capturedFrom}\n`
       : surfaceViolations.length > 0
-        ? `check:dts: the published declaration surface changed (${census}). Baseline: ${baseline.capturedFrom}\n`
-        : `check:dts: the published declaration did not type-check as expected (surface unchanged: ${census}).\n`,
+        ? `check:dts: the workspace declaration surface changed (${census}). Baseline: ${baseline.capturedFrom}\n`
+        : `check:dts: the workspace declaration did not type-check as expected (surface unchanged: ${census}).\n`,
   ];
   for (const violation of surfaceViolations) err.push(`  ${violation}\n`);
 
   if (unexpected.length > 0) {
     err.push(
-      'UNEXPECTED diagnostics in the published declaration. This is the fence: a symbol that no longer resolves, a sibling type left dangling, or an internally inconsistent inlined declaration. Fix the exporting package rather than widening the pin.\n',
+      'UNEXPECTED diagnostics in the workspace declaration. This is the fence: a symbol that no longer resolves, a sibling type left dangling, or an internally inconsistent inlined declaration. Fix the exporting package rather than widening the pin.\n',
     );
     for (const entry of unexpected) err.push(`  x${entry.count}  ${entry.signature}`);
     err.push('');
@@ -463,7 +433,7 @@ export function evaluate({ declarationText, run, pins, baseline, root, rootSourc
 
   if (missing.length > 0) {
     err.push(
-      `PINNED diagnostics that no longer appear (${diagnostics.length} diagnostic(s) were observed in total, so tsc did run). An upstream fix or a bundler change resolved them; delete the matching entries from PINNED_THIRD_PARTY_INLINING_ARTIFACTS so the pin keeps meaning what it says. If that would empty the list, add a positive liveness assertion in the same change: with no pins and no diagnostics this check refuses rather than passing, because nothing would then prove it read the declaration.\n`,
+      `PINNED diagnostics that no longer appear (${diagnostics.length} diagnostic(s) were observed in total, so tsc did run). An upstream fix or a bundler change resolved them. Delete the matching entries from PINNED_THIRD_PARTY_INLINING_ARTIFACTS so the pin keeps meaning what it says. With no pins, --listFiles must include the workspace declaration.\n`,
     );
     for (const entry of missing) {
       err.push(`  x${entry.count}  ${entry.signature}`);
@@ -486,7 +456,7 @@ function main() {
 
   if (!existsSync(TSC_BIN)) {
     console.error(
-      `check:dts: no tsc at ${TSC_BIN}. Run \`pnpm install\` from public/open-knowledge. This check resolves the compiler by absolute path on purpose: falling through to a machine-global tsc would reconcile its diagnostics as if they came from the version this package declares.`,
+      `check:dts: no tsc at ${TSC_BIN}. Run \`pnpm install\` from public/openknowledge. This check resolves the compiler by absolute path on purpose: falling through to a machine-global tsc would reconcile its diagnostics as if they came from the version this package declares.`,
     );
     process.exit(1);
   }
@@ -500,11 +470,15 @@ function main() {
     process.exit(1);
   }
 
-  const tsc = spawnSync(TSC_BIN, ['-p', CHECK_PROJECT, '--pretty', 'false'], {
-    cwd: PACKAGE_ROOT,
-    encoding: 'utf8',
-    shell: process.platform === 'win32',
-  });
+  const tsc = spawnSync(
+    TSC_BIN,
+    ['-p', CHECK_PROJECT, '--pretty', 'false', '--noCheck', 'false', '--listFiles'],
+    {
+      cwd: PACKAGE_ROOT,
+      encoding: 'utf8',
+      shell: process.platform === 'win32',
+    },
+  );
 
   if (tsc.error) {
     console.error(`check:dts: could not run tsc: ${tsc.error.message}`);

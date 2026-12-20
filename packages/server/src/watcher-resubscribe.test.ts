@@ -3,19 +3,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { type DiskEvent, lastKnownHash, startWatcher, type WatcherHandle } from './file-watcher.ts';
-import { type HeadWatcherHandle, startHeadWatcher } from './head-watcher.ts';
 import { getLogger } from './logger.ts';
 import { getMetrics } from './metrics.ts';
 import { createManualClock, type ManualClock } from './watcher-clock.test-helper.ts';
 import { createWatcherDouble } from './watcher-double.test-helper.ts';
 
 const SLOW_RETRY_MS = 5 * 60_000;
-
-async function flushMicrotasks(): Promise<void> {
-  for (let round = 0; round < 5; round++) {
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-}
 
 async function until(condition: () => boolean, what: string, timeoutMs = 10_000): Promise<void> {
   const start = performance.now();
@@ -25,8 +18,8 @@ async function until(condition: () => boolean, what: string, timeoutMs = 10_000)
   }
 }
 
-function createsOf(events: readonly DiskEvent[], docName: string): DiskEvent[] {
-  return events.filter((event) => event.kind === 'create' && event.docName === docName);
+function createsOf(events: readonly DiskEvent[], documentPath: string): DiskEvent[] {
+  return events.filter((event) => event.kind === 'create' && event.documentPath === documentPath);
 }
 
 describe('content watcher resubscribe', () => {
@@ -76,18 +69,21 @@ describe('content watcher resubscribe', () => {
     expect(getMetrics().watcherErrors - errorsBefore).toBe(1);
     writeFileSync(join(contentDir, 'gap.md'), '# Written while the watcher was dead\n');
     first.deliver([{ type: 'create', path: join(contentDir, 'gap.md') }]);
-    expect(createsOf(events, 'gap')).toHaveLength(0);
+    expect(createsOf(events, 'gap.md')).toHaveLength(0);
 
     clock.advance(0);
     await until(() => double.subscriptionCount(contentDir) === 2, 'a second subscription');
-    await until(() => createsOf(events, 'gap').length === 1, 'the gap write to be found');
+    await until(() => createsOf(events, 'gap.md').length === 1, 'the gap write to be found');
     expect(getMetrics().watcherResubscribes - resubscribesBefore).toBe(1);
     expect(first.closed).toBe(true);
 
     const later = join(contentDir, 'later.md');
     writeFileSync(later, '# Delivered by the new subscription\n');
     double.subscriptionFor(contentDir).deliver([{ type: 'create', path: later }]);
-    await until(() => createsOf(events, 'later').length === 1, 'the new subscription to deliver');
+    await until(
+      () => createsOf(events, 'later.md').length === 1,
+      'the new subscription to deliver',
+    );
   });
 
   async function flush(): Promise<void> {
@@ -152,7 +148,7 @@ describe('content watcher resubscribe', () => {
     writeFileSync(join(contentDir, 'while-down.md'), '# Written while the watcher was down\n');
     clock.advance(SLOW_RETRY_MS);
     await until(() => double.subscriptionCount(contentDir) === 2, 'the slow retry to subscribe');
-    await until(() => createsOf(events, 'while-down').length === 1, 'the write made while down');
+    await until(() => createsOf(events, 'while-down.md').length === 1, 'the write made while down');
     expect(getMetrics().watcherResubscribesAbandoned - gaveUpBefore).toBe(1);
   });
 
@@ -214,7 +210,7 @@ describe('content watcher resubscribe', () => {
     clock.advance(1_000);
     await until(() => double.subscriptionCount(contentDir) === 2, 'the root to be watched again');
     await until(
-      () => createsOf(events, 'after-recreate').length === 1,
+      () => createsOf(events, 'after-recreate.md').length === 1,
       'the write after the recreate to be found',
     );
   });
@@ -231,90 +227,6 @@ describe('content watcher resubscribe', () => {
     writeFileSync(join(contentDir, 'silent-root.md'), '# Back\n');
     clock.advance(1_000);
     await until(() => double.subscriptionCount(contentDir) === 2, 'the root to be watched again');
-    await until(() => createsOf(events, 'silent-root').length === 1, 'the write to be found');
-  });
-});
-
-describe('HEAD watcher resubscribe', () => {
-  let projectRoot: string;
-  let gitDir: string;
-  let handle: HeadWatcherHandle | undefined;
-
-  beforeEach(() => {
-    projectRoot = realpathSync(mkdtempSync(join(tmpdir(), 'ok-head-resubscribe-')));
-    gitDir = join(projectRoot, '.git');
-    mkdirSync(gitDir);
-    writeFileSync(join(gitDir, 'HEAD'), 'ref: refs/heads/main\n', 'utf-8');
-  });
-
-  afterEach(async () => {
-    await handle?.unsubscribe();
-    handle = undefined;
-    rmSync(projectRoot, { recursive: true, force: true });
-  });
-
-  test('after a backend error the HEAD watcher subscribes again and re-reads HEAD in a batch', async () => {
-    const double = createWatcherDouble();
-    const clock = createManualClock(Date.now());
-    const triggers: string[] = [];
-    let batchEnds = 0;
-    handle = await startHeadWatcher(
-      projectRoot,
-      ({ trigger }) => {
-        triggers.push(trigger);
-      },
-      () => {
-        batchEnds++;
-      },
-      { forceBackend: 'parcel', nativeBackend: double.backend, clock },
-    );
-
-    double.subscriptionFor(gitDir).fail(new Error('the native watcher died'));
-    clock.advance(0);
-    await until(() => double.subscriptionCount(gitDir) === 2, 'a second HEAD subscription');
-    await until(() => triggers.includes('rescan'), 'the HEAD re-read batch');
-    clock.advance(100);
-    await until(() => batchEnds === 1, 'the re-read batch to end');
-
-    double.subscriptionFor(gitDir).deliver([{ type: 'update', path: join(gitDir, 'HEAD') }]);
-    await until(() => triggers.includes('HEAD'), 'the new subscription to open a batch');
-    expect(triggers).toEqual(['rescan', 'HEAD']);
-  });
-
-  test('a HEAD watcher that gives up says so, tries again every five minutes and says when it is back', async () => {
-    const double = createWatcherDouble();
-    const clock = createManualClock(Date.now());
-    const coverage: string[] = [];
-    const triggers: string[] = [];
-    handle = await startHeadWatcher(
-      projectRoot,
-      ({ trigger }) => {
-        triggers.push(trigger);
-      },
-      () => {},
-      {
-        forceBackend: 'parcel',
-        nativeBackend: double.backend,
-        clock,
-        onGaveUp: (err) => coverage.push(`gave up: ${(err as Error).message}`),
-        onBack: () => coverage.push('back'),
-      },
-    );
-    for (let failure = 1; failure <= 8; failure++) {
-      double.failNextSubscribe(gitDir, new Error(`watch limit ${failure}`));
-    }
-    double.subscriptionFor(gitDir).fail(new Error('the native watcher died'));
-    for (let step = 0; step < 8; step++) {
-      clock.advance(30_000);
-      await flushMicrotasks();
-    }
-    expect(coverage).toEqual(['gave up: watch limit 8']);
-    expect(double.subscriptionCount(gitDir)).toBe(1);
-
-    clock.advance(SLOW_RETRY_MS);
-    await until(() => coverage.includes('back'), 'the slow retry');
-    expect(coverage).toEqual(['gave up: watch limit 8', 'back']);
-    expect(double.subscriptionCount(gitDir)).toBe(2);
-    await until(() => triggers.includes('rescan'), 'the HEAD re-read once it is back');
+    await until(() => createsOf(events, 'silent-root.md').length === 1, 'the write to be found');
   });
 });

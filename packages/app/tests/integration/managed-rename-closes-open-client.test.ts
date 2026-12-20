@@ -8,12 +8,14 @@ import {
   NEW_PARENT,
   OLD_DOC,
   OLD_FOLDER,
-  post,
 } from './rename-rebinding.test-helper.ts';
 import {
   agentWriteMd,
+  createPageRequest,
   createTestClient,
   createTestServer,
+  fileActionsAt,
+  movePathRequest,
   pollUntil,
   type TestClient,
   type TestServer,
@@ -26,9 +28,9 @@ describe('the managed rename spine closes the socket, so the tab is not stranded
 
   beforeAll(async () => {
     server = await createTestServer();
-    await post(server.port, '/api/create-folder', { path: OLD_FOLDER });
-    await post(server.port, '/api/create-page', { path: OLD_DOC });
-    await agentWriteMd(server.port, BODY, { docName: OLD_DOC, position: 'replace' });
+    expect((await fileActionsAt(server).createFolder({ path: OLD_FOLDER })).status).toBe(201);
+    await createPageRequest(server, { path: OLD_DOC });
+    await agentWriteMd(server.port, BODY, { documentPath: OLD_DOC, position: 'replace' });
     await pollUntil(async () => (await getHeadings(server.port, OLD_DOC)).status === 200, 15_000);
     client = await createTestClient(server.port, OLD_DOC, { skipInvariantWatcher: true });
     client.provider.on('close', (event: unknown) => {
@@ -41,15 +43,15 @@ describe('the managed rename spine closes the socket, so the tab is not stranded
     await server?.cleanup().catch(() => {});
   });
 
-  test('POST /api/rename-path disconnects the client, as the watcher path now also does', async () => {
+  test('A /v1 folder move disconnects the client, as the watcher path now also does', async () => {
     const before = await getHeadings(server.port, OLD_DOC);
     expect(before.status).toBe(200);
-    expect((before.body.headings as unknown[]).length).toBe(BODY_HEADING_COUNT);
+    expect((before.body.items as unknown[]).length).toBe(BODY_HEADING_COUNT);
     expect(client.provider.isSynced).toBe(true);
     expect(client.provider.isAuthenticated).toBe(true);
 
-    await post(server.port, '/api/create-folder', { path: NEW_PARENT });
-    const renamed = await post(server.port, '/api/rename-path', {
+    expect((await fileActionsAt(server).createFolder({ path: NEW_PARENT })).status).toBe(201);
+    const renamed = await movePathRequest(server, {
       kind: 'folder',
       fromPath: OLD_FOLDER,
       toPath: NEW_FOLDER,

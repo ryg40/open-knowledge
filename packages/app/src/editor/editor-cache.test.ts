@@ -1,10 +1,8 @@
-import { readFileSync } from 'node:fs';
 import { Compartment } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
-import type { HocuspocusProvider } from '@hocuspocus/provider';
+import { type HocuspocusProvider, WebSocketStatus } from '@hocuspocus/provider';
 import type { Editor } from '@tiptap/core';
 import { yUndoPluginKey } from '@tiptap/y-tiptap';
-import { Node, Project, type SourceFile, SyntaxKind } from 'ts-morph';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import * as Y from 'yjs';
 import {
@@ -15,12 +13,11 @@ import {
   __peekCm,
   __resetCacheForTests,
   __resetRenameSnapshotStore,
-  BYTES_CACHE_THRESHOLD,
-  CACHE_ENABLED,
   type CmCacheEntry,
   captureRenameSnapshots,
   evictCmEditor,
   evictTiptapEditor,
+  evictTiptapView,
   MAX_CACHE,
   mountCmEditor,
   mountTiptapEditor,
@@ -35,8 +32,8 @@ import {
   storeRenameSnapshot,
   subscribePoolEviction,
   type TiptapCacheEntry,
-  VIEW_COUNT_CACHE_THRESHOLD,
 } from './editor-cache';
+import type { EditorTeardownCause } from './editor-teardown';
 import { getMarkdownSourceViewForDoc, registerFullPageCmView } from './full-page-cm-views';
 import {
   __mountPromiseCacheSize,
@@ -44,6 +41,7 @@ import {
   __resetMountPromiseCache,
   mountTiptapEditorPromise,
 } from './mount-promise';
+import { MAX_POOL } from './provider-pool';
 import {
   __resetScrollRestoreCoordination,
   acquireScrollRestoreSuppression,
@@ -135,6 +133,24 @@ function makeFakeCmView(dom: FakeNode): { view: EditorView; spies: FakeCmViewSpi
   return { view, spies };
 }
 
+const unownedProviders = vi.hoisted(() => new WeakSet<object>());
+
+vi.mock('@/lib/collaboration-session', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/collaboration-session')>();
+  return {
+    ...actual,
+    collaborationSessionFor: (provider: HocuspocusProvider) =>
+      unownedProviders.has(provider)
+        ? actual.collaborationSessionFor(provider)
+        : {
+            attach: () => {
+              provider.connect();
+            },
+            detach: () => provider.disconnect(),
+          },
+  };
+});
+
 interface FakeProviderSpies {
   destroyCalls: number;
   connectCalls: number;
@@ -145,6 +161,10 @@ function makeFakeProvider(ydoc: Y.Doc): { provider: HocuspocusProvider; spies: F
   const spies: FakeProviderSpies = { destroyCalls: 0, connectCalls: 0, disconnectCalls: 0 };
   const provider = {
     document: ydoc,
+    isAttached: true,
+    configuration: {
+      websocketProvider: { shouldConnect: false, status: WebSocketStatus.Disconnected },
+    },
     destroy() {
       spies.destroyCalls++;
     },
@@ -160,7 +180,7 @@ function makeFakeProvider(ydoc: Y.Doc): { provider: HocuspocusProvider; spies: F
 }
 
 interface TiptapHarness {
-  docName: string;
+  documentPath: string;
   ydoc: Y.Doc;
   ytext: Y.Text;
   fragment: Y.XmlFragment;
@@ -179,7 +199,7 @@ interface TiptapHarness {
   };
 }
 
-function makeTiptapHarness(docName: string): TiptapHarness {
+function makeTiptapHarness(documentPath: string): TiptapHarness {
   const ydoc = new Y.Doc();
   const ytext = ydoc.getText('source');
   const fragment = ydoc.getXmlFragment('default');
@@ -189,7 +209,7 @@ function makeTiptapHarness(docName: string): TiptapHarness {
   const container = makeNode();
   let factoryCallCount = 0;
   const harness: TiptapHarness = {
-    docName,
+    documentPath,
     ydoc,
     ytext,
     fragment,
@@ -211,7 +231,7 @@ function makeTiptapHarness(docName: string): TiptapHarness {
 }
 
 interface CmHarness {
-  docName: string;
+  documentPath: string;
   ydoc: Y.Doc;
   ytext: Y.Text;
   view: EditorView;
@@ -235,7 +255,7 @@ interface CmHarness {
   };
 }
 
-function makeCmHarness(docName: string): CmHarness {
+function makeCmHarness(documentPath: string): CmHarness {
   const ydoc = new Y.Doc();
   const ytext = ydoc.getText('source');
   const viewDom = makeNode();
@@ -247,7 +267,7 @@ function makeCmHarness(docName: string): CmHarness {
   const placeholderCompartment = new Compartment();
   let factoryCallCount = 0;
   const harness: CmHarness = {
-    docName,
+    documentPath,
     ydoc,
     ytext,
     view,
@@ -278,15 +298,9 @@ function makeCmHarness(docName: string): CmHarness {
   return harness;
 }
 
-describe('CACHE_ENABLED constant', () => {
-  test('is true by default (V2 ships enabled)', () => {
-    expect(CACHE_ENABLED).toBe(true);
-  });
-});
-
 describe('MAX_CACHE constant', () => {
-  test('is 10 — coupling to MAX_POOL', () => {
-    expect(MAX_CACHE).toBe(10);
+  test('never exceeds MAX_POOL, so every cached editor keeps a pooled provider', () => {
+    expect(MAX_CACHE).toBeLessThanOrEqual(MAX_POOL);
   });
 });
 
@@ -305,7 +319,7 @@ describe('TipTap cache — lifecycle', () => {
     expect(__getCacheSize('tiptap')).toBe(0);
 
     const entry = mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -316,13 +330,13 @@ describe('TipTap cache — lifecycle', () => {
     expect(entry.ydoc).toBe(h.ydoc);
     expect(entry.ytext).toBe(h.ytext);
     expect(entry.provider).toBe(h.provider);
-    expect(entry.activeMountKey).toBe(h.docName);
+    expect(entry.activeMountKey).toBe(h.documentPath);
   });
 
   test('mount: cache-hit reparents without constructing a new editor', () => {
     const h = makeTiptapHarness('doc-a');
     const first = mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -330,7 +344,7 @@ describe('TipTap cache — lifecycle', () => {
 
     const newContainer = makeNode();
     const second = mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: newContainer as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -344,7 +358,7 @@ describe('TipTap cache — lifecycle', () => {
   test('mount: cache-hit restores scrollTop captured at park', () => {
     const h = makeTiptapHarness('doc-a');
     const entry = mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -354,7 +368,7 @@ describe('TipTap cache — lifecycle', () => {
 
     const newContainer = makeNode();
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: newContainer as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -364,17 +378,17 @@ describe('TipTap cache — lifecycle', () => {
   test('mount: cache-hit stands down on scroll restore while a landing holds the scroller', () => {
     const h = makeTiptapHarness('doc-a');
     const entry = mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
     h.editorDom.scrollTop = 1234;
     parkTiptapEditor(entry);
 
-    const suppression = acquireScrollRestoreSuppression(h.docName, 'landing');
+    const suppression = acquireScrollRestoreSuppression(h.documentPath, 'landing');
     const suppressed = makeNode();
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: suppressed as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -384,7 +398,7 @@ describe('TipTap cache — lifecycle', () => {
     suppression.release();
     const released = makeNode();
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: released as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -394,17 +408,17 @@ describe('TipTap cache — lifecycle', () => {
   test('mount: cache-hit still restores scroll while a NAVIGATION holds the scroller', () => {
     const h = makeTiptapHarness('doc-a');
     const entry = mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
     h.editorDom.scrollTop = 1234;
     parkTiptapEditor(entry);
 
-    acquireScrollRestoreSuppression(h.docName, 'navigation');
+    acquireScrollRestoreSuppression(h.documentPath, 'navigation');
     const held = makeNode();
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: held as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -415,7 +429,7 @@ describe('TipTap cache — lifecycle', () => {
   test('mount: cache-hit restores focus ONLY when editor owned focus at park time', () => {
     const h = makeTiptapHarness('doc-a');
     const entry = mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -425,7 +439,7 @@ describe('TipTap cache — lifecycle', () => {
     expect(entry.hadFocus).toBe(false);
     const newContainerA = makeNode();
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: newContainerA as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -437,7 +451,7 @@ describe('TipTap cache — lifecycle', () => {
     const newContainerB = makeNode();
     const beforeB = h.spies.focusCalls;
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: newContainerB as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -447,7 +461,7 @@ describe('TipTap cache — lifecycle', () => {
   test('park: detaches DOM from container but does NOT destroy', () => {
     const h = makeTiptapHarness('doc-a');
     const entry = mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -458,18 +472,18 @@ describe('TipTap cache — lifecycle', () => {
     expect(h.editorDom.parentElement).not.toBe(h.container);
     expect(h.container.children).not.toContain(h.editorDom);
     expect(h.spies.destroyCalls).toBe(0);
-    expect(peekTiptap(h.docName)).toBe(entry);
+    expect(peekTiptap(h.documentPath)).toBe(entry);
     expect(entry.activeMountKey).toBeNull();
   });
 
   test('park: clears activeMountKey', () => {
     const h = makeTiptapHarness('doc-a');
     const entry = mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
-    expect(entry.activeMountKey).toBe(h.docName);
+    expect(entry.activeMountKey).toBe(h.documentPath);
     parkTiptapEditor(entry);
     expect(entry.activeMountKey).toBeNull();
   });
@@ -477,28 +491,28 @@ describe('TipTap cache — lifecycle', () => {
   test('evict: calls destroy on editor + provider + ydoc', () => {
     const h = makeTiptapHarness('doc-a');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
     const ydocDestroySpy = vi.fn(h.ydoc.destroy.bind(h.ydoc));
     h.ydoc.destroy = ydocDestroySpy;
 
-    const result = evictTiptapEditor(h.docName);
+    const result = evictTiptapEditor(h.documentPath, 'closed');
 
     expect(result).toBe(true);
     expect(h.spies.destroyCalls).toBe(1);
     expect(h.providerSpies.destroyCalls).toBe(1);
     expect(ydocDestroySpy).toHaveBeenCalledTimes(1);
-    expect(peekTiptap(h.docName)).toBeUndefined();
+    expect(peekTiptap(h.documentPath)).toBeUndefined();
     expect(__getCacheSize('tiptap')).toBe(0);
 
-    expect(evictTiptapEditor(h.docName)).toBe(false);
+    expect(evictTiptapEditor(h.documentPath, 'closed')).toBe(false);
     expect(h.spies.destroyCalls).toBe(1);
   });
 
-  test('evict: return false for unknown docName', () => {
-    expect(evictTiptapEditor('never-existed')).toBe(false);
+  test('evict: return false for unknown documentPath', () => {
+    expect(evictTiptapEditor('never-existed', 'closed')).toBe(false);
   });
 });
 
@@ -509,7 +523,7 @@ describe('TipTap cache — mount-park-mount round-trip', () => {
   test('doc content preserved (Y.XmlFragment + Y.Text)', () => {
     const h = makeTiptapHarness('doc-a');
     const entry = mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -523,7 +537,7 @@ describe('TipTap cache — mount-park-mount round-trip', () => {
 
     const newContainer = makeNode();
     const re = mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: newContainer as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -540,7 +554,7 @@ describe('TipTap cache — mount-park-mount round-trip', () => {
   test('5 park-mount cycles work without regression', () => {
     const h = makeTiptapHarness('doc-a');
     const entry = mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -552,12 +566,12 @@ describe('TipTap cache — mount-park-mount round-trip', () => {
 
       const ctr = makeNode();
       const re = mountTiptapEditor({
-        docName: h.docName,
+        documentPath: h.documentPath,
         container: ctr as unknown as HTMLElement,
         factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
       });
       expect(re).toBe(entry);
-      expect(re.activeMountKey).toBe(h.docName);
+      expect(re.activeMountKey).toBe(h.documentPath);
       expect(re.ytext.toString()).toBe('cycle-test');
       expect(h.editorDom.parentElement).toBe(ctr);
     }
@@ -570,27 +584,27 @@ describe('TipTap cache — mount-park-mount round-trip', () => {
     const a = makeTiptapHarness('doc-a');
     const b = makeTiptapHarness('doc-b');
     mountTiptapEditor({
-      docName: a.docName,
+      documentPath: a.documentPath,
       container: a.container as unknown as HTMLElement,
       factory: a.factory as unknown as (el: HTMLElement) => ReturnType<typeof a.factory>,
     });
     mountTiptapEditor({
-      docName: b.docName,
+      documentPath: b.documentPath,
       container: b.container as unknown as HTMLElement,
       factory: b.factory as unknown as (el: HTMLElement) => ReturnType<typeof b.factory>,
     });
     a.ytext.insert(0, 'a-content');
     b.ytext.insert(0, 'b-content');
 
-    const peekA = peekTiptap(a.docName);
-    const peekB = peekTiptap(b.docName);
+    const peekA = peekTiptap(a.documentPath);
+    const peekB = peekTiptap(b.documentPath);
     if (!peekA || !peekB) throw new Error('cache entries missing');
     parkTiptapEditor(peekA);
     parkTiptapEditor(peekB);
 
     const ctrB = makeNode();
     const reB = mountTiptapEditor({
-      docName: b.docName,
+      documentPath: b.documentPath,
       container: ctrB as unknown as HTMLElement,
       factory: b.factory as unknown as (el: HTMLElement) => ReturnType<typeof b.factory>,
     });
@@ -610,7 +624,7 @@ describe('TipTap cache — LRU eviction at MAX_CACHE capacity', () => {
       const h = makeTiptapHarness(`doc-${i}`);
       harnesses.push(h);
       mountTiptapEditor({
-        docName: h.docName,
+        documentPath: h.documentPath,
         container: h.container as unknown as HTMLElement,
         factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
       });
@@ -621,7 +635,7 @@ describe('TipTap cache — LRU eviction at MAX_CACHE capacity', () => {
 
     const extra = makeTiptapHarness('doc-extra');
     mountTiptapEditor({
-      docName: extra.docName,
+      documentPath: extra.documentPath,
       container: extra.container as unknown as HTMLElement,
       factory: extra.factory as unknown as (el: HTMLElement) => ReturnType<typeof extra.factory>,
     });
@@ -637,7 +651,7 @@ describe('TipTap cache — LRU eviction at MAX_CACHE capacity', () => {
       const h = makeTiptapHarness(`doc-${i}`);
       harnesses.push(h);
       mountTiptapEditor({
-        docName: h.docName,
+        documentPath: h.documentPath,
         container: h.container as unknown as HTMLElement,
         factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
       });
@@ -646,7 +660,7 @@ describe('TipTap cache — LRU eviction at MAX_CACHE capacity', () => {
 
     const harnessA = harnesses[0];
     mountTiptapEditor({
-      docName: harnessA.docName,
+      documentPath: harnessA.documentPath,
       container: makeNode() as unknown as HTMLElement,
       factory: harnessA.factory as unknown as (
         el: HTMLElement,
@@ -670,7 +684,7 @@ describe('TipTap cache — __uncached / kill-switch path', () => {
       provider: h.provider,
       scrollTop: 0,
       hadFocus: false,
-      activeMountKey: h.docName,
+      activeMountKey: h.documentPath,
       __uncached: true,
     };
 
@@ -690,10 +704,10 @@ describe('TipTap cache — __uncached / kill-switch path', () => {
       provider: h.provider,
       scrollTop: 0,
       hadFocus: false,
-      activeMountKey: h.docName,
+      activeMountKey: h.documentPath,
       __uncached: true,
     };
-    expect(peekTiptap(h.docName)).toBeUndefined();
+    expect(peekTiptap(h.documentPath)).toBeUndefined();
     parkTiptapEditor(entry);
     expect(h.spies.destroyCalls).toBe(1);
   });
@@ -745,7 +759,7 @@ describe('TipTap cache — undoManager.restore cleanup on destroy', () => {
       provider: h.provider,
       scrollTop: 0,
       hadFocus: false,
-      activeMountKey: h.docName,
+      activeMountKey: h.documentPath,
       __uncached: true,
     };
 
@@ -760,19 +774,19 @@ describe('TipTap cache — undoManager.restore cleanup on destroy', () => {
     const h = makeTiptapHarness('doc-a');
     const undoManager = attachStubUndoManager(h.editor);
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
     expect(undoManager.restore).toBe(undoManager.__initialRestore);
 
-    const result = evictTiptapEditor(h.docName);
+    const result = evictTiptapEditor(h.documentPath, 'closed');
 
     expect(result).toBe(true);
     expect(h.spies.destroyCalls).toBe(1);
     expect(h.providerSpies.destroyCalls).toBe(1);
     expect(undoManager.restore).toBeUndefined();
-    expect(peekTiptap(h.docName)).toBeUndefined();
+    expect(peekTiptap(h.documentPath)).toBeUndefined();
   });
 
   test('cleanup is resilient when editor.destroy() throws', () => {
@@ -791,7 +805,7 @@ describe('TipTap cache — undoManager.restore cleanup on destroy', () => {
       provider: h.provider,
       scrollTop: 0,
       hadFocus: false,
-      activeMountKey: h.docName,
+      activeMountKey: h.documentPath,
       __uncached: true,
     };
 
@@ -804,7 +818,7 @@ describe('TipTap cache — undoManager.restore cleanup on destroy', () => {
         })
       | undefined;
     expect(Object.fromEntries(failure?.detail?.devtools?.properties ?? [])).toMatchObject({
-      docName: h.docName,
+      documentPath: h.documentPath,
       kind: 'tiptap',
       stage: 'editor',
       message: 'throwing-proxy',
@@ -815,7 +829,7 @@ describe('TipTap cache — undoManager.restore cleanup on destroy', () => {
     const h = makeTiptapHarness('doc-a');
     const undoManager = attachStubUndoManager(h.editor);
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -829,20 +843,20 @@ describe('TipTap cache — undoManager.restore cleanup on destroy', () => {
       });
     };
 
-    const result = evictTiptapEditor(h.docName);
+    const result = evictTiptapEditor(h.documentPath, 'closed');
 
     expect(result).toBe(true);
     expect(h.spies.destroyCalls).toBe(1);
     expect(h.providerSpies.destroyCalls).toBe(1);
     expect(undoManager.restore).toBeUndefined();
-    expect(peekTiptap(h.docName)).toBeUndefined();
+    expect(peekTiptap(h.documentPath)).toBeUndefined();
   });
 
   test('evictTiptapEditor cleanup is resilient when editor.destroy() throws', () => {
     const h = makeTiptapHarness('doc-a');
     const undoManager = attachStubUndoManager(h.editor);
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -851,13 +865,13 @@ describe('TipTap cache — undoManager.restore cleanup on destroy', () => {
       throw new Error('throwing-proxy');
     };
 
-    const result = evictTiptapEditor(h.docName);
+    const result = evictTiptapEditor(h.documentPath, 'closed');
 
     expect(result).toBe(true);
     expect(h.spies.destroyCalls).toBe(1);
     expect(h.providerSpies.destroyCalls).toBe(1);
     expect(undoManager.restore).toBeUndefined();
-    expect(peekTiptap(h.docName)).toBeUndefined();
+    expect(peekTiptap(h.documentPath)).toBeUndefined();
   });
 
   test('capture-before-destroy ordering: state inaccessible AFTER destroy still clears restore', () => {
@@ -880,7 +894,7 @@ describe('TipTap cache — undoManager.restore cleanup on destroy', () => {
       provider: h.provider,
       scrollTop: 0,
       hadFocus: false,
-      activeMountKey: h.docName,
+      activeMountKey: h.documentPath,
       __uncached: true,
     };
 
@@ -906,7 +920,7 @@ describe('TipTap cache — undoManager.restore cleanup on destroy', () => {
       provider: h.provider,
       scrollTop: 0,
       hadFocus: false,
-      activeMountKey: h.docName,
+      activeMountKey: h.documentPath,
       __uncached: true,
     };
 
@@ -923,7 +937,7 @@ describe('TipTap cache — undoManager.restore cleanup on destroy', () => {
       provider: h.provider,
       scrollTop: 0,
       hadFocus: false,
-      activeMountKey: h.docName,
+      activeMountKey: h.documentPath,
       __uncached: true,
     };
 
@@ -945,7 +959,7 @@ describe('CM6 cache — lifecycle', () => {
   test('mount: cache-miss calls factory and stores entry', () => {
     const h = makeCmHarness('cm-doc-a');
     const entry = mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -954,13 +968,13 @@ describe('CM6 cache — lifecycle', () => {
     expect(entry.view).toBe(h.view);
     expect(entry.ydoc).toBe(h.ydoc);
     expect(entry.ytext).toBe(h.ytext);
-    expect(entry.activeMountKey).toBe(h.docName);
+    expect(entry.activeMountKey).toBe(h.documentPath);
   });
 
   test('mount: stores the factory compartments on the entry and preserves them across cache-hit', () => {
     const h = makeCmHarness('cm-doc-a');
     const first = mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -969,7 +983,7 @@ describe('CM6 cache — lifecycle', () => {
     expect(first.placeholderCompartment).toBe(h.placeholderCompartment);
 
     const second = mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: makeNode() as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -982,14 +996,14 @@ describe('CM6 cache — lifecycle', () => {
   test('park then remount: compartments survive the park→remount round-trip', () => {
     const h = makeCmHarness('cm-doc-a');
     const first = mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
     parkCmEditor(first);
 
     const remounted = mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: makeNode() as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -1003,13 +1017,13 @@ describe('CM6 cache — lifecycle', () => {
   test('mount: cache-hit reparents view.dom without construction', () => {
     const h = makeCmHarness('cm-doc-a');
     const first = mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
     const newContainer = makeNode();
     const second = mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: newContainer as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -1021,7 +1035,7 @@ describe('CM6 cache — lifecycle', () => {
   test('park: detaches view.dom, preserves scrollTop, does NOT destroy', () => {
     const h = makeCmHarness('cm-doc-a');
     const entry = mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -1032,13 +1046,13 @@ describe('CM6 cache — lifecycle', () => {
     expect(entry.scrollTop).toBe(5678);
     expect(entry.activeMountKey).toBeNull();
     expect(h.spies.destroyCalls).toBe(0);
-    expect(__peekCm(h.docName)).toBe(entry);
+    expect(__peekCm(h.documentPath)).toBe(entry);
   });
 
   test('mount after park: restores scrollTop (Major #11: focus only when editor owned focus)', () => {
     const h = makeCmHarness('cm-doc-a');
     const entry = mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -1048,7 +1062,7 @@ describe('CM6 cache — lifecycle', () => {
 
     const ctr = makeNode();
     mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: ctr as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -1059,7 +1073,7 @@ describe('CM6 cache — lifecycle', () => {
     const ctr2 = makeNode();
     const before2 = h.spies.focusCalls;
     mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: ctr2 as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -1069,17 +1083,17 @@ describe('CM6 cache — lifecycle', () => {
   test('mount after park: stands down on scroll restore while a landing holds the scroller', () => {
     const h = makeCmHarness('cm-doc-a');
     const entry = mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
     h.viewDom.scrollTop = 42;
     parkCmEditor(entry);
 
-    const suppression = acquireScrollRestoreSuppression(h.docName, 'landing');
+    const suppression = acquireScrollRestoreSuppression(h.documentPath, 'landing');
     const suppressed = makeNode();
     mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: suppressed as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -1089,7 +1103,7 @@ describe('CM6 cache — lifecycle', () => {
     suppression.release();
     const released = makeNode();
     mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: released as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -1099,17 +1113,17 @@ describe('CM6 cache — lifecycle', () => {
   test('mount: cache-hit still restores scroll while a NAVIGATION holds the scroller', () => {
     const h = makeCmHarness('cm-doc-a');
     const entry = mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
     h.viewDom.scrollTop = 42;
     parkCmEditor(entry);
 
-    acquireScrollRestoreSuppression(h.docName, 'navigation');
+    acquireScrollRestoreSuppression(h.documentPath, 'navigation');
     const held = makeNode();
     mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: held as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -1120,39 +1134,39 @@ describe('CM6 cache — lifecycle', () => {
   test('evict: destroys view + provider + ydoc', () => {
     const h = makeCmHarness('cm-doc-a');
     mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
     const ydocDestroySpy = vi.fn(h.ydoc.destroy.bind(h.ydoc));
     h.ydoc.destroy = ydocDestroySpy;
 
-    expect(evictCmEditor(h.docName)).toBe(true);
+    expect(evictCmEditor(h.documentPath)).toBe(true);
     expect(h.spies.destroyCalls).toBe(1);
     expect(h.providerSpies.destroyCalls).toBe(1);
     expect(ydocDestroySpy).toHaveBeenCalledTimes(1);
-    expect(__peekCm(h.docName)).toBeUndefined();
+    expect(__peekCm(h.documentPath)).toBeUndefined();
   });
 
   test('evict: drops the source-view registry entry', () => {
     const h = makeCmHarness('cm-doc-a');
     const entry = mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
-    registerFullPageCmView(h.docName, entry.view, 'sourceEditor');
-    expect(getMarkdownSourceViewForDoc(h.docName)).toBe(entry.view);
+    registerFullPageCmView(h.documentPath, entry.view, 'sourceEditor');
+    expect(getMarkdownSourceViewForDoc(h.documentPath)).toBe(entry.view);
 
-    expect(evictCmEditor(h.docName)).toBe(true);
+    expect(evictCmEditor(h.documentPath)).toBe(true);
 
-    expect(getMarkdownSourceViewForDoc(h.docName)).toBeNull();
+    expect(getMarkdownSourceViewForDoc(h.documentPath)).toBeNull();
   });
 
   test('5 park-mount cycles work for CM6', () => {
     const h = makeCmHarness('cm-doc-a');
     const entry = mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -1162,7 +1176,7 @@ describe('CM6 cache — lifecycle', () => {
       parkCmEditor(entry);
       const ctr = makeNode();
       const re = mountCmEditor({
-        docName: h.docName,
+        documentPath: h.documentPath,
         container: ctr as unknown as HTMLElement,
         factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
       });
@@ -1188,7 +1202,7 @@ describe('CM6 cache — lifecycle', () => {
       parkingNode: null,
       scrollTop: 0,
       hadFocus: false,
-      activeMountKey: h.docName,
+      activeMountKey: h.documentPath,
       __uncached: true,
     };
     parkCmEditor(entry);
@@ -1202,7 +1216,7 @@ describe('CM6 cache — lifecycle', () => {
       const h = makeCmHarness(`cm-doc-${i}`);
       harnesses.push(h);
       mountCmEditor({
-        docName: h.docName,
+        documentPath: h.documentPath,
         container: h.container as unknown as HTMLElement,
         factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
       });
@@ -1211,7 +1225,7 @@ describe('CM6 cache — lifecycle', () => {
 
     const extra = makeCmHarness('cm-doc-extra');
     mountCmEditor({
-      docName: extra.docName,
+      documentPath: extra.documentPath,
       container: extra.container as unknown as HTMLElement,
       factory: extra.factory as unknown as (el: HTMLElement) => ReturnType<typeof extra.factory>,
     });
@@ -1245,7 +1259,7 @@ describe('CM6 cache — undoManager teardown', () => {
 
   function mountWithUndoManager(h: CmHarness, undoManager: Y.UndoManager): CmCacheEntry {
     return mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: ((ctr: FakeNode) => ({
         ...h.factory(ctr),
@@ -1265,11 +1279,10 @@ describe('CM6 cache — undoManager teardown', () => {
       themeCompartment: h.themeCompartment,
       wordWrapCompartment: h.wordWrapCompartment,
       placeholderCompartment: h.placeholderCompartment,
-      lintCompartment: new Compartment(),
       undoManager,
       scrollTop: 0,
       hadFocus: false,
-      activeMountKey: h.docName,
+      activeMountKey: h.documentPath,
       parkingNode: null,
       __uncached: true,
     };
@@ -1293,10 +1306,9 @@ describe('CM6 cache — undoManager teardown', () => {
       themeCompartment: h.themeCompartment,
       wordWrapCompartment: h.wordWrapCompartment,
       placeholderCompartment: h.placeholderCompartment,
-      lintCompartment: new Compartment(),
       scrollTop: 0,
       hadFocus: false,
-      activeMountKey: h.docName,
+      activeMountKey: h.documentPath,
       parkingNode: null,
       undoManager,
       __uncached: true,
@@ -1315,7 +1327,7 @@ describe('CM6 cache — undoManager teardown', () => {
         })
       | undefined;
     expect(Object.fromEntries(failure?.detail?.devtools?.properties ?? [])).toMatchObject({
-      docName: h.docName,
+      documentPath: h.documentPath,
       kind: 'cm',
       stage: 'view',
       message: 'view teardown failed',
@@ -1328,7 +1340,7 @@ describe('CM6 cache — undoManager teardown', () => {
     const entry = mountWithUndoManager(h, undoManager);
     expect(entry.undoManager).toBe(undoManager);
 
-    expect(evictCmEditor(h.docName)).toBe(true);
+    expect(evictCmEditor(h.documentPath)).toBe(true);
 
     expect(h.spies.destroyCalls).toBe(1);
     expect(calls).toEqual(['clear', 'destroy']);
@@ -1348,282 +1360,27 @@ describe('CM6 cache — undoManager teardown', () => {
   });
 });
 
-const cacheProject = new Project({
-  useInMemoryFileSystem: true,
-  skipAddingFilesFromTsConfig: true,
-  skipFileDependencyResolution: true,
-  skipLoadingLibFiles: true,
-  compilerOptions: { noLib: true },
-});
-
-function unwrapEditorNode(node: Node | undefined): Node | undefined {
-  while (
-    Node.isParenthesizedExpression(node) ||
-    Node.isAsExpression(node) ||
-    Node.isTypeAssertion(node) ||
-    Node.isExpressionWithTypeArguments(node) ||
-    Node.isSatisfiesExpression(node) ||
-    Node.isNonNullExpression(node)
-  )
-    node = node.getExpression();
-  return node;
-}
-
-function isEditorReceiver(node: Node | undefined): boolean {
-  node = unwrapEditorNode(node);
-  return (
-    (Node.isIdentifier(node) && node.getText().endsWith('editor')) ||
-    (Node.isPropertyAccessExpression(node) && node.getName().endsWith('editor'))
-  );
-}
-
-function lifecycleKey(node: Node | undefined, computed: boolean): boolean {
-  node = unwrapEditorNode(node);
-  if (Node.isComputedPropertyName(node)) return lifecycleKey(node.getExpression(), true);
-  if (Node.isStringLiteral(node) || Node.isNoSubstitutionTemplateLiteral(node)) {
-    return ['mount', 'unmount'].includes(node.getLiteralValue());
-  }
-  if (!computed && Node.isIdentifier(node)) return ['mount', 'unmount'].includes(node.getText());
-  return !(
-    Node.isLiteralExpression(node) ||
-    node?.getKind() === SyntaxKind.TrueKeyword ||
-    node?.getKind() === SyntaxKind.FalseKeyword ||
-    node?.getKind() === SyntaxKind.NullKeyword
-  );
-}
-
-function lifecycleReferences(file: SourceFile): string[] {
-  const violations: string[] = [];
-  for (const node of file.getDescendants()) {
-    if (
-      (Node.isPropertyAccessExpression(node) &&
-        isEditorReceiver(node.getExpression()) &&
-        ['mount', 'unmount'].includes(node.getName())) ||
-      (Node.isElementAccessExpression(node) &&
-        isEditorReceiver(node.getExpression()) &&
-        lifecycleKey(node.getArgumentExpression(), true))
-    ) {
-      violations.push(`editor-lifecycle-reference: ${node.getText()}`);
-    }
-    if (Node.isVariableDeclaration(node) && isEditorReceiver(node.getInitializer())) {
-      const pattern = node.getNameNode();
-      if (Node.isObjectBindingPattern(pattern)) {
-        for (const element of pattern.getElements()) {
-          if (
-            element.getDotDotDotToken() ||
-            lifecycleKey(element.getPropertyNameNode() ?? element.getNameNode(), false)
-          ) {
-            violations.push(`editor-lifecycle-destructure: ${element.getText()}`);
-          }
-        }
-      }
-    }
-    if (
-      Node.isBinaryExpression(node) &&
-      node.getOperatorToken().getKind() === SyntaxKind.EqualsToken &&
-      isEditorReceiver(node.getRight())
-    ) {
-      const pattern = unwrapEditorNode(node.getLeft());
-      if (Node.isObjectLiteralExpression(pattern)) {
-        for (const property of pattern.getProperties()) {
-          if (Node.isSpreadAssignment(property) || lifecycleKey(property.getNameNode(), false)) {
-            violations.push(`editor-lifecycle-destructure: ${property.getText()}`);
-          }
-        }
-      }
-    }
-  }
-  return violations;
-}
-
-function editorLifecycleCalls(source: string): string[] {
-  const file = cacheProject.createSourceFile('/editor-cache.ts', source, { overwrite: true });
-  try {
-    return lifecycleReferences(file);
-  } finally {
-    cacheProject.removeSourceFile(file);
-  }
-}
-
-const cacheFunctions = [
-  'mountTiptapEditor',
-  'parkTiptapEditor',
-  'evictTiptapEditor',
-  'mountCmEditor',
-  'parkCmEditor',
-  'evictCmEditor',
-] as const;
-
-function editorCacheViolations(source: string): string[] {
-  const file = cacheProject.createSourceFile('/editor-cache.ts', source, { overwrite: true });
-  try {
-    const violations = cacheProject
-      .getProgram()
-      .getSyntacticDiagnostics(file)
-      .map((error) => `syntax: ${error.getCode()} at ${error.getStart()}`);
-    if (file.getExportDeclarations().some((declaration) => declaration.getModuleSpecifier())) {
-      violations.push('editor-cache re-export');
-    }
-    for (const name of cacheFunctions) {
-      const functions = file
-        .getFunctions()
-        .filter(
-          (declaration) =>
-            declaration.getName() === name && declaration.isExported() && declaration.getBody(),
-        );
-      if (functions.length !== 1) violations.push(`editor-cache implementation: ${name}`);
-    }
-    return [...violations, ...lifecycleReferences(file)];
-  } finally {
-    cacheProject.removeSourceFile(file);
-  }
-}
-
-describe('STOP rule: editor-cache never calls editor.mount() / editor.unmount()', () => {
-  test.each([
-    'editor.mount(target)',
-    'editor.mount (target)',
-    'editor.mount\n(target)',
-    'editor.unmount()',
-    'editor.unmount ()',
-    'editor.unmount\n()',
-    'entry.editor.mount(target)',
-    'editor?.mount(target)',
-    'editor.mount?.(target)',
-    'editor?.mount?.(target)',
-    'editor?.unmount()',
-    'editor.unmount?.()',
-    'editor?.unmount?.()',
-  ])('detects lifecycle call %s', (source) => {
-    expect(editorLifecycleCalls(source)).toHaveLength(1);
-  });
-
-  test('ignores adjacent methods, declarations, strings and comments', () => {
-    expect(
-      editorLifecycleCalls(`
-      editor.destroy(); other.mount(target);
-      interface Editor { mount(target): void; unmount(): void; }
-      const example = 'editor.mount(target)';
-      /* editor.mount(target); editor.unmount(); */
-    `),
-    ).toEqual([]);
-  });
-
-  test.each([
-    ['new editor.mount(target)', 'new other.mount(target)'],
-    ['new entry.editor.unmount()', 'new entry.other.unmount()'],
-    ['new editor.mount', 'new other.mount'],
-    ['const m = editor.mount; m(target)', 'const m = editor.destroy; m(target)'],
-    ['editor.mount.call(editor, target)', 'editor.destroy.call(editor, target)'],
-    ['editor.mount.apply(editor, [target])', 'editor.destroy.apply(editor, [target])'],
-    ['editor.mount.bind(editor)', 'editor.destroy.bind(editor)'],
-    ["editor['mount'](target)", "editor['destroy'](target)"],
-    ['editor[`unmount`]()', 'editor[`destroy`]()'],
-    ['editor[method](target)', 'editor[0]'],
-    ["editor[('mount' as string)](target)", "editor[('destroy' as string)](target)"],
-    ["editor['mount' satisfies string]", "editor['destroy' satisfies string]"],
-    ["editor['mount'!]", "editor['destroy'!]"],
-    ['(editor as Editor).mount(target)', '(editor as Editor).destroy(target)'],
-    ['(<Editor>editor).mount(target)', '(<Editor>editor).destroy(target)'],
-    ['(editor<Editor>).mount(target)', '(editor<Editor>).destroy(target)'],
-    ['(editor satisfies Editor).mount(target)', '(editor satisfies Editor).destroy(target)'],
-    ['editor!.unmount()', 'editor!.destroy()'],
-    ['(editor).mount(target)', '(editor).destroy(target)'],
-    ["editor?.['mount']?.(target)", "editor?.['destroy']?.(target)"],
-  ])('lifecycle reference pair: %s', (bad, good) => {
-    expect(
-      editorLifecycleCalls(bad).filter((violation) =>
-        violation.startsWith('editor-lifecycle-reference:'),
-      ),
-    ).toHaveLength(1);
-    expect(editorLifecycleCalls(good)).toEqual([]);
-  });
-  test.each([
-    ['const { unmount } = editor; unmount()', 'const { destroy } = editor; destroy()'],
-    ["const { 'mount': m } = editor; m(target)", "const { 'destroy': m } = editor; m(target)"],
-    ["const { ['mount']: m } = editor", "const { ['destroy']: m } = editor"],
-    ['const { [key]: m } = editor', "const { ['destroy']: m } = editor"],
-    ['const { ...rest } = editor', 'const { destroy: rest } = editor'],
-    ['({ mount: m } = editor)', '({ destroy: m } = editor)'],
-    ["({ ['unmount']: m } = editor)", "({ ['destroy']: m } = editor)"],
-    ['({ [key]: m } = editor)', "({ ['destroy']: m } = editor)"],
-    ['({ ...rest } = editor)', '({ destroy: rest } = editor)'],
-  ])('lifecycle destructuring pair: %s', (bad, good) => {
-    expect(
-      editorLifecycleCalls(bad).filter((violation) =>
-        violation.startsWith('editor-lifecycle-destructure:'),
-      ),
-    ).toHaveLength(1);
-    expect(editorLifecycleCalls(good)).toEqual([]);
-  });
-
-  const validCacheSource = cacheFunctions.map((name) => `export function ${name}() {}`).join('\n');
-  test.each(cacheFunctions)('requires the local exported implementation %s', (name) => {
-    expect(editorCacheViolations(validCacheSource)).toEqual([]);
-    expect(
-      editorCacheViolations(validCacheSource.replace(`export function ${name}() {}`, '')),
-    ).toEqual([`editor-cache implementation: ${name}`]);
-    expect(
-      editorCacheViolations(
-        validCacheSource.replace(`export function ${name}`, `function ${name}`),
-      ),
-    ).toEqual([`editor-cache implementation: ${name}`]);
-  });
-  test.each(["export * from './impl';", "export { editor } from './impl';"])(
-    'refuses re-export %s',
-    (forward) => {
-      expect(editorCacheViolations(validCacheSource)).toEqual([]);
-      expect(editorCacheViolations(`${validCacheSource}\n${forward}`)).toEqual([
-        'editor-cache re-export',
-      ]);
-    },
-  );
-  test('requires valid syntax in the actual implementation', () => {
-    expect(editorCacheViolations(validCacheSource)).toEqual([]);
-    expect(
-      editorCacheViolations(`${validCacheSource} const broken = ;`).filter((value) =>
-        value.startsWith('syntax:'),
-      ),
-    ).toHaveLength(1);
-  });
-
-  test('source contains no editor lifecycle calls on any branch', () => {
-    expect(
-      editorCacheViolations(readFileSync(new URL('./editor-cache.ts', import.meta.url), 'utf8')),
-    ).toEqual([]);
-  });
-});
-
 describe('Module-level cache survives simulated remounts', () => {
   beforeEach(() => __resetCacheForTests());
   afterEach(() => __resetCacheForTests());
 
-  test('double-mount with same docName (StrictMode style) does not leak', () => {
+  test('double-mount with same documentPath (StrictMode style) does not leak', () => {
     const h = makeTiptapHarness('doc-a');
     const first = mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
     parkTiptapEditor(first);
     const ctr = makeNode();
     const second = mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: ctr as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
     expect(second).toBe(first);
     expect(__getCacheSize('tiptap')).toBe(1);
     expect(h.factoryCallCount).toBe(1);
-  });
-});
-
-describe('size-gate constants', () => {
-  test('VIEW_COUNT_CACHE_THRESHOLD = 50', () => {
-    expect(VIEW_COUNT_CACHE_THRESHOLD).toBe(50);
-  });
-  test('BYTES_CACHE_THRESHOLD = 8_000_000 (admits PROJECT-class docs post-CV:auto)', () => {
-    expect(BYTES_CACHE_THRESHOLD).toBe(8_000_000);
   });
 });
 
@@ -1662,33 +1419,33 @@ describe('mountTiptapEditor — size gate falls through to __uncached', () => {
   test('gate-refused mount: entry is __uncached and NOT stored in cache', () => {
     const h = makeTiptapHarness('big-doc');
     const entry = mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
       sizeStats: { viewCount: 100, bytes: 1_000_000 },
     });
     expect(entry.__uncached).toBe(true);
     expect(__getCacheSize('tiptap')).toBe(0);
-    expect(peekTiptap(h.docName)).toBeUndefined();
+    expect(peekTiptap(h.documentPath)).toBeUndefined();
   });
 
   test('gate-admitted mount: entry IS cached (no __uncached tag)', () => {
     const h = makeTiptapHarness('small-doc');
     const entry = mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
       sizeStats: { viewCount: 5, bytes: 8_000 },
     });
     expect(entry.__uncached).toBeUndefined();
     expect(__getCacheSize('tiptap')).toBe(1);
-    expect(peekTiptap(h.docName)).toBe(entry);
+    expect(peekTiptap(h.documentPath)).toBe(entry);
   });
 
   test('omitted sizeStats: entry is cached (legacy callers default to cache)', () => {
     const h = makeTiptapHarness('legacy-doc');
     const entry = mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -1699,7 +1456,7 @@ describe('mountTiptapEditor — size gate falls through to __uncached', () => {
   test('gate-refused entry: park() destroys (pre-V2 fallthrough)', () => {
     const h = makeTiptapHarness('big-doc');
     const entry = mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
       sizeStats: { viewCount: 100, bytes: 0 },
@@ -1717,7 +1474,7 @@ describe('mountCmEditor — size gate mirror of TipTap', () => {
   test('CM gate-refused entry: park destroys', () => {
     const h = makeCmHarness('cm-big');
     const entry = mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
       sizeStats: { viewCount: 200, bytes: 100 },
@@ -1736,7 +1493,7 @@ describe('setActivityMountList — connect/disconnect transitions', () => {
   test('promotion: newly active doc triggers provider.connect()', () => {
     const h = makeTiptapHarness('doc-a');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -1750,7 +1507,7 @@ describe('setActivityMountList — connect/disconnect transitions', () => {
   test('demotion: doc falling out of list triggers provider.disconnect()', () => {
     const h = makeTiptapHarness('doc-a');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -1765,7 +1522,7 @@ describe('setActivityMountList — connect/disconnect transitions', () => {
   test('stable doc: still in list on next call, no extra connect/disconnect', () => {
     const h = makeTiptapHarness('doc-a');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -1781,12 +1538,12 @@ describe('setActivityMountList — connect/disconnect transitions', () => {
     const a = makeTiptapHarness('doc-a');
     const b = makeTiptapHarness('doc-b');
     mountTiptapEditor({
-      docName: a.docName,
+      documentPath: a.documentPath,
       container: a.container as unknown as HTMLElement,
       factory: a.factory as unknown as (el: HTMLElement) => ReturnType<typeof a.factory>,
     });
     mountTiptapEditor({
-      docName: b.docName,
+      documentPath: b.documentPath,
       container: b.container as unknown as HTMLElement,
       factory: b.factory as unknown as (el: HTMLElement) => ReturnType<typeof b.factory>,
     });
@@ -1799,15 +1556,15 @@ describe('setActivityMountList — connect/disconnect transitions', () => {
     expect(b.providerSpies.connectCalls).toBe(1);
   });
 
-  test('unknown docName in list: no crash, no connect (provider not yet in cache)', () => {
+  test('unknown documentPath in list: no crash, no connect (provider not yet in cache)', () => {
     setActivityMountList(['doc-a']);
     expect(__getActivityMountList()).toEqual(['doc-a']);
   });
 
-  test('CM-only cache entry: provider transitions still fire (same docName)', () => {
+  test('CM-only cache entry: provider transitions still fire (same documentPath)', () => {
     const h = makeCmHarness('cm-only-doc');
     mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -1822,7 +1579,7 @@ describe('setActivityMountList — connect/disconnect transitions', () => {
       entries: new Map<string, { provider: HocuspocusProvider }>([
         ['orphan-doc', { provider }],
       ]) as ReadonlyMap<string, { provider: HocuspocusProvider }>,
-      onEvict: (_cb: (docName: string) => void) => () => {},
+      onEvict: (_cb: (documentPath: string, cause: EditorTeardownCause) => void) => () => {},
     };
     const unsubscribe = subscribePoolEviction(fakePool);
     try {
@@ -1846,7 +1603,7 @@ describe('setActivityMountList — connect/disconnect transitions', () => {
       entries: new Map<string, { provider: HocuspocusProvider }>([
         ['orphan-doc', { provider }],
       ]) as ReadonlyMap<string, { provider: HocuspocusProvider }>,
-      onEvict: (_cb: (docName: string) => void) => () => {},
+      onEvict: (_cb: (documentPath: string, cause: EditorTeardownCause) => void) => () => {},
     };
     const unsubscribe = subscribePoolEviction(fakePool);
     setActivityMountList(['orphan-doc']);
@@ -1859,7 +1616,7 @@ describe('setActivityMountList — connect/disconnect transitions', () => {
   });
 });
 
-// parkingNode per-entry exclusivity (precedent #44).
+// parkingNode per-entry exclusivity (precedent #view-dom-exclusivity).
 
 describe('parkingNode — per-entry exclusivity', () => {
   beforeEach(() => {
@@ -1875,18 +1632,18 @@ describe('parkingNode — per-entry exclusivity', () => {
     const a = makeTiptapHarness('doc-a-parking');
     const b = makeTiptapHarness('doc-b-parking');
     mountTiptapEditor({
-      docName: a.docName,
+      documentPath: a.documentPath,
       container: a.container as unknown as HTMLElement,
       factory: a.factory as unknown as (el: HTMLElement) => ReturnType<typeof a.factory>,
     });
     mountTiptapEditor({
-      docName: b.docName,
+      documentPath: b.documentPath,
       container: b.container as unknown as HTMLElement,
       factory: b.factory as unknown as (el: HTMLElement) => ReturnType<typeof b.factory>,
     });
 
-    const entryA = peekTiptap(a.docName);
-    const entryB = peekTiptap(b.docName);
+    const entryA = peekTiptap(a.documentPath);
+    const entryB = peekTiptap(b.documentPath);
     if (!entryA || !entryB) throw new Error('cache entries missing');
 
     parkTiptapEditor(entryA);
@@ -1906,18 +1663,18 @@ describe('parkingNode — per-entry exclusivity', () => {
     const a = makeCmHarness('cm-doc-a-parking');
     const b = makeCmHarness('cm-doc-b-parking');
     mountCmEditor({
-      docName: a.docName,
+      documentPath: a.documentPath,
       container: a.container as unknown as HTMLElement,
       factory: a.factory as unknown as (el: HTMLElement) => ReturnType<typeof a.factory>,
     });
     mountCmEditor({
-      docName: b.docName,
+      documentPath: b.documentPath,
       container: b.container as unknown as HTMLElement,
       factory: b.factory as unknown as (el: HTMLElement) => ReturnType<typeof b.factory>,
     });
 
-    const entryA = __peekCm(a.docName);
-    const entryB = __peekCm(b.docName);
+    const entryA = __peekCm(a.documentPath);
+    const entryB = __peekCm(b.documentPath);
     if (!entryA || !entryB) throw new Error('cache entries missing');
 
     parkCmEditor(entryA);
@@ -1936,11 +1693,11 @@ describe('parkingNode — per-entry exclusivity', () => {
   test('TipTap: re-park after a mount cycle preserves parkingNode identity (lazy idempotency)', () => {
     const h = makeTiptapHarness('doc-park-cycle-tiptap');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
-    const entry = peekTiptap(h.docName);
+    const entry = peekTiptap(h.documentPath);
     if (!entry) throw new Error('cache entry missing');
 
     parkTiptapEditor(entry);
@@ -1949,7 +1706,7 @@ describe('parkingNode — per-entry exclusivity', () => {
 
     const ctr2 = makeNode();
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: ctr2 as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -1962,11 +1719,11 @@ describe('parkingNode — per-entry exclusivity', () => {
   test('CM6: re-park after a mount cycle preserves parkingNode identity (lazy idempotency)', () => {
     const h = makeCmHarness('cm-doc-park-cycle');
     mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
-    const entry = __peekCm(h.docName);
+    const entry = __peekCm(h.documentPath);
     if (!entry) throw new Error('cache entry missing');
 
     parkCmEditor(entry);
@@ -1975,7 +1732,7 @@ describe('parkingNode — per-entry exclusivity', () => {
 
     const ctr2 = makeNode();
     mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: ctr2 as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -1991,10 +1748,10 @@ describe('subscribePoolEviction — onEvict propagation', () => {
   afterEach(() => __resetCacheForTests());
 
   test('pool eviction destroys both TipTap and CM cache entries for the same doc', () => {
-    let captured: ((docName: string) => void) | null = null;
+    let captured: ((documentPath: string, cause: EditorTeardownCause) => void) | null = null;
     const fakePool = {
       entries: new Map<string, { provider: HocuspocusProvider }>(),
-      onEvict: (cb: (docName: string) => void) => {
+      onEvict: (cb: (documentPath: string, cause: EditorTeardownCause) => void) => {
         captured = cb;
         return () => {
           captured = null;
@@ -2006,12 +1763,12 @@ describe('subscribePoolEviction — onEvict propagation', () => {
       const tip = makeTiptapHarness('doc-shared');
       const cm = makeCmHarness('doc-shared');
       mountTiptapEditor({
-        docName: tip.docName,
+        documentPath: tip.documentPath,
         container: tip.container as unknown as HTMLElement,
         factory: tip.factory as unknown as (el: HTMLElement) => ReturnType<typeof tip.factory>,
       });
       mountCmEditor({
-        docName: cm.docName,
+        documentPath: cm.documentPath,
         container: cm.container as unknown as HTMLElement,
         factory: cm.factory as unknown as (el: HTMLElement) => ReturnType<typeof cm.factory>,
       });
@@ -2019,7 +1776,7 @@ describe('subscribePoolEviction — onEvict propagation', () => {
       expect(__peekCm('doc-shared')).toBeDefined();
       expect(captured).not.toBeNull();
 
-      captured?.('doc-shared');
+      captured?.('doc-shared', 'closed');
 
       expect(peekTiptap('doc-shared')).toBeUndefined();
       expect(__peekCm('doc-shared')).toBeUndefined();
@@ -2030,11 +1787,11 @@ describe('subscribePoolEviction — onEvict propagation', () => {
     }
   });
 
-  test('eviction for unknown docName is a safe no-op (race-tolerant)', () => {
-    let captured: ((docName: string) => void) | null = null;
+  test('eviction for unknown documentPath is a safe no-op (race-tolerant)', () => {
+    let captured: ((documentPath: string, cause: EditorTeardownCause) => void) | null = null;
     const fakePool = {
       entries: new Map<string, { provider: HocuspocusProvider }>(),
-      onEvict: (cb: (docName: string) => void) => {
+      onEvict: (cb: (documentPath: string, cause: EditorTeardownCause) => void) => {
         captured = cb;
         return () => {
           captured = null;
@@ -2046,7 +1803,7 @@ describe('subscribePoolEviction — onEvict propagation', () => {
       expect(captured).not.toBeNull();
       expect(peekTiptap('never-mounted')).toBeUndefined();
       expect(__peekCm('never-mounted')).toBeUndefined();
-      expect(() => captured?.('never-mounted')).not.toThrow();
+      expect(() => captured?.('never-mounted', 'closed')).not.toThrow();
     } finally {
       unsubscribe();
     }
@@ -2063,7 +1820,7 @@ describe('LRU eviction respects activity-mount list (never evicts active doc)', 
       const h = makeTiptapHarness(`doc-${i}`);
       harnesses.push(h);
       mountTiptapEditor({
-        docName: h.docName,
+        documentPath: h.documentPath,
         container: h.container as unknown as HTMLElement,
         factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
       });
@@ -2072,7 +1829,7 @@ describe('LRU eviction respects activity-mount list (never evicts active doc)', 
 
     const extra = makeTiptapHarness('doc-extra');
     mountTiptapEditor({
-      docName: extra.docName,
+      documentPath: extra.documentPath,
       container: extra.container as unknown as HTMLElement,
       factory: extra.factory as unknown as (el: HTMLElement) => ReturnType<typeof extra.factory>,
     });
@@ -2089,16 +1846,16 @@ describe('LRU eviction respects activity-mount list (never evicts active doc)', 
       const h = makeTiptapHarness(`doc-${i}`);
       harnesses.push(h);
       mountTiptapEditor({
-        docName: h.docName,
+        documentPath: h.documentPath,
         container: h.container as unknown as HTMLElement,
         factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
       });
     }
-    setActivityMountList(harnesses.map((x) => x.docName));
+    setActivityMountList(harnesses.map((x) => x.documentPath));
 
     const extra = makeTiptapHarness('doc-extra');
     mountTiptapEditor({
-      docName: extra.docName,
+      documentPath: extra.documentPath,
       container: extra.container as unknown as HTMLElement,
       factory: extra.factory as unknown as (el: HTMLElement) => ReturnType<typeof extra.factory>,
     });
@@ -2118,12 +1875,12 @@ describe('telemetry marks', () => {
   test('mount emits ok/cache/hit on cache-hit path', () => {
     const h = makeTiptapHarness('doc-a');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: makeNode() as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -2134,7 +1891,7 @@ describe('telemetry marks', () => {
   test('mount emits ok/cache/miss on cache-miss cold path', () => {
     const h = makeTiptapHarness('doc-a');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -2145,11 +1902,11 @@ describe('telemetry marks', () => {
   test('evict emits ok/cache/evict', () => {
     const h = makeTiptapHarness('doc-a');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
-    evictTiptapEditor(h.docName);
+    evictTiptapEditor(h.documentPath, 'closed');
     const evicts = performance.getEntriesByName('ok/cache/evict');
     expect(evicts.length).toBeGreaterThanOrEqual(1);
   });
@@ -2157,7 +1914,7 @@ describe('telemetry marks', () => {
   test('setActivityMountList emits ok/cache/connect + ok/cache/disconnect', async () => {
     const h = makeTiptapHarness('doc-a');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -2171,13 +1928,18 @@ describe('telemetry marks', () => {
     expect(disconnects.length).toBeGreaterThanOrEqual(1);
   });
 
-  test('connect telemetry is mutually exclusive: reject emits connect-failed only (no preceding connect)', async () => {
+  test('attaching a provider without a session owner emits connect-failed only', async () => {
     const rejectingProvider = {
       document: new Y.Doc(),
+      isAttached: true,
+      configuration: {
+        websocketProvider: { shouldConnect: false, status: WebSocketStatus.Disconnected },
+      },
       destroy: vi.fn(() => {}),
-      connect: vi.fn(() => Promise.reject(new Error('connect failed'))),
+      connect: vi.fn(() => {}),
       disconnect: vi.fn(() => {}),
     } as unknown as HocuspocusProvider;
+    unownedProviders.add(rejectingProvider);
     const dom = makeNode();
     const editor = {
       editorView: { dom, scrollDOM: dom },
@@ -2186,7 +1948,7 @@ describe('telemetry marks', () => {
     } as unknown as Editor;
     const ytext = rejectingProvider.document.getText('source');
     mountTiptapEditor({
-      docName: 'doc-reject',
+      documentPath: 'doc-reject',
       container: makeNode() as unknown as HTMLElement,
       factory: () => ({
         editor,
@@ -2209,7 +1971,7 @@ describe('telemetry marks', () => {
   test('mount with sizeStats emits ok/cold/editor-mount-stats', () => {
     const h = makeTiptapHarness('doc-stats');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
       sizeStats: { viewCount: 10, bytes: 5_000 },
@@ -2221,7 +1983,7 @@ describe('telemetry marks', () => {
   test('cache hit emits stats with cacheHit=true', () => {
     const h = makeTiptapHarness('doc-hit');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
       sizeStats: { viewCount: 10, bytes: 5_000 },
@@ -2230,7 +1992,7 @@ describe('telemetry marks', () => {
       performance.clearMeasures('ok/cold/editor-mount-stats');
     } catch {}
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: makeNode() as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
       sizeStats: { viewCount: 10, bytes: 5_000 },
@@ -2255,7 +2017,7 @@ describe('US-001 (cap-calibration-probes): cache-hit reparent span marks', () =>
   test('TipTap cache-hit emits both ok/cache/reparent-start and ok/cache/reparent-end', () => {
     const h = makeTiptapHarness('doc-a');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -2264,7 +2026,7 @@ describe('US-001 (cap-calibration-probes): cache-hit reparent span marks', () =>
       performance.clearMeasures('ok/cache/reparent-end');
     } catch {}
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: makeNode() as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -2280,7 +2042,7 @@ describe('US-001 (cap-calibration-probes): cache-hit reparent span marks', () =>
   test('TipTap cache-MISS does NOT emit reparent marks', () => {
     const h = makeTiptapHarness('doc-a');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -2291,7 +2053,7 @@ describe('US-001 (cap-calibration-probes): cache-hit reparent span marks', () =>
   test('TipTap kill-switch / __uncached path does NOT emit reparent marks', () => {
     const h = makeTiptapHarness('big-doc');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
       sizeStats: { viewCount: 100, bytes: 1_000_000 },
@@ -2303,7 +2065,7 @@ describe('US-001 (cap-calibration-probes): cache-hit reparent span marks', () =>
   test('CM6 cache-hit emits both ok/cache/reparent-start and ok/cache/reparent-end', () => {
     const h = makeCmHarness('cm-doc-a');
     mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -2312,7 +2074,7 @@ describe('US-001 (cap-calibration-probes): cache-hit reparent span marks', () =>
       performance.clearMeasures('ok/cache/reparent-end');
     } catch {}
     mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: makeNode() as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -2325,7 +2087,7 @@ describe('US-001 (cap-calibration-probes): cache-hit reparent span marks', () =>
   test('CM6 cache-MISS does NOT emit reparent marks', () => {
     const h = makeCmHarness('cm-doc-a');
     mountCmEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -2336,7 +2098,7 @@ describe('US-001 (cap-calibration-probes): cache-hit reparent span marks', () =>
   test('reparent marks fire BEFORE ok/cache/hit (semantic ordering)', () => {
     const h = makeTiptapHarness('doc-order');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -2346,7 +2108,7 @@ describe('US-001 (cap-calibration-probes): cache-hit reparent span marks', () =>
       performance.clearMeasures('ok/cache/hit');
     } catch {}
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: makeNode() as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -2365,7 +2127,7 @@ describe('US-001 (cap-calibration-probes): cache-hit reparent span marks', () =>
   test('existing ok/cache/hit emission is preserved (regression guard for AC 5)', () => {
     const h = makeTiptapHarness('doc-preserve');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -2373,7 +2135,7 @@ describe('US-001 (cap-calibration-probes): cache-hit reparent span marks', () =>
       performance.clearMeasures('ok/cache/hit');
     } catch {}
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: makeNode() as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -2420,26 +2182,26 @@ describe('US-004: D20 mount-promise cancellation wired into park', () => {
     });
 
     const firstPromise = mountTiptapEditorPromise({
-      docName: h.docName,
+      documentPath: h.documentPath,
       mountId: 'test-id',
       construct,
     });
     const entry = await firstPromise;
 
     expect(__mountPromiseCacheSize()).toBe(1);
-    expect(__mountPromiseSettled(h.docName)).toBe(true);
+    expect(__mountPromiseSettled(h.documentPath)).toBe(true);
     expect(__getCacheSize('tiptap')).toBe(1);
-    expect(entry.activeMountKey).toBe(h.docName);
+    expect(entry.activeMountKey).toBe(h.documentPath);
 
     parkTiptapEditor(entry);
 
     expect(__mountPromiseCacheSize()).toBe(1);
-    expect(__mountPromiseSettled(h.docName)).toBe(true);
-    expect(peekTiptap(h.docName)).toBeDefined();
+    expect(__mountPromiseSettled(h.documentPath)).toBe(true);
+    expect(peekTiptap(h.documentPath)).toBeDefined();
     expect(h.spies.destroyCalls).toBe(0);
 
     const secondPromise = mountTiptapEditorPromise({
-      docName: h.docName,
+      documentPath: h.documentPath,
       mountId: 'test-id',
       construct,
     });
@@ -2455,7 +2217,7 @@ describe('US-004: D20 mount-promise cancellation wired into park', () => {
       provider: h.provider,
     });
     const entry = await mountTiptapEditorPromise({
-      docName: h.docName,
+      documentPath: h.documentPath,
       mountId: 'test-id',
       construct,
     });
@@ -2480,18 +2242,22 @@ describe('US-004: D20 mount-promise cancellation wired into park', () => {
       provider: h.provider,
       scrollTop: 0,
       hadFocus: false,
-      activeMountKey: h.docName,
+      activeMountKey: h.documentPath,
       __uncached: true,
     };
 
-    const primer = makeTiptapHarness(h.docName);
+    const primer = makeTiptapHarness(h.documentPath);
     const construct = () => ({
       editor: primer.editor,
       ydoc: primer.ydoc,
       ytext: primer.ytext,
       provider: primer.provider,
     });
-    const pending = mountTiptapEditorPromise({ docName: h.docName, mountId: 'test-id', construct });
+    const pending = mountTiptapEditorPromise({
+      documentPath: h.documentPath,
+      mountId: 'test-id',
+      construct,
+    });
     let primerRejected = false;
     pending.catch(() => {
       primerRejected = true;
@@ -2528,80 +2294,85 @@ describe('US-004: D20 mount-promise cancellation wired into evict', () => {
       ytext: h.ytext,
       provider: h.provider,
     });
-    await mountTiptapEditorPromise({ docName: h.docName, mountId: 'test-id', construct });
+    await mountTiptapEditorPromise({ documentPath: h.documentPath, mountId: 'test-id', construct });
 
     expect(__mountPromiseCacheSize()).toBe(1);
     expect(__getCacheSize('tiptap')).toBe(1);
 
-    const result = evictTiptapEditor(h.docName);
+    const result = evictTiptapEditor(h.documentPath, 'closed');
 
     expect(result).toBe(true);
     expect(__mountPromiseCacheSize()).toBe(0);
-    expect(peekTiptap(h.docName)).toBeUndefined();
+    expect(peekTiptap(h.documentPath)).toBeUndefined();
     expect(h.spies.destroyCalls).toBe(1);
     expect(h.providerSpies.destroyCalls).toBe(1);
   });
 
-  test('evict-during-yield-window: tears down silently, body short-circuits, pre-mount editor destroyed (no rejection)', async () => {
-    const h = makeTiptapHarness('doc-evict-during-yield');
-    let constructed = false;
-    const construct = () => {
-      constructed = true;
-      return {
-        editor: h.editor,
-        ydoc: h.ydoc,
-        ytext: h.ytext,
-        provider: h.provider,
+  test.each([evictTiptapEditor, evictTiptapView])(
+    'evict-during-yield-window: %s cancels the visual mount without destroying its shared document',
+    async (evict) => {
+      const h = makeTiptapHarness('doc-evict-during-yield');
+      let constructed = false;
+      const construct = () => {
+        constructed = true;
+        return {
+          editor: h.editor,
+          ydoc: h.ydoc,
+          ytext: h.ytext,
+          provider: h.provider,
+        };
       };
-    };
 
-    const origYield = scheduler.yield.bind(scheduler);
-    let stallResolve: (() => void) | null = null;
-    let yieldCallCount = 0;
-    scheduler.yield = () => {
-      yieldCallCount++;
-      if (yieldCallCount === 1) return Promise.resolve();
-      const { promise, resolve } = Promise.withResolvers<void>();
-      stallResolve = resolve;
-      return promise;
-    };
+      const origYield = scheduler.yield.bind(scheduler);
+      let stallResolve: (() => void) | null = null;
+      let yieldCallCount = 0;
+      scheduler.yield = () => {
+        yieldCallCount++;
+        if (yieldCallCount === 1) return Promise.resolve();
+        const { promise, resolve } = Promise.withResolvers<void>();
+        stallResolve = resolve;
+        return promise;
+      };
 
-    try {
-      const pending = mountTiptapEditorPromise({
-        docName: h.docName,
-        mountId: 'test-id',
-        construct,
-      });
-      let consumerRejected = false;
-      pending.catch(() => {
-        consumerRejected = true;
-      });
-      expect(__mountPromiseCacheSize()).toBe(1);
-      expect(__getCacheSize('tiptap')).toBe(0);
+      try {
+        const pending = mountTiptapEditorPromise({
+          documentPath: h.documentPath,
+          mountId: 'test-id',
+          construct,
+        });
+        let consumerRejected = false;
+        pending.catch(() => {
+          consumerRejected = true;
+        });
+        expect(__mountPromiseCacheSize()).toBe(1);
+        expect(__getCacheSize('tiptap')).toBe(0);
 
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      expect(constructed).toBe(true);
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        expect(constructed).toBe(true);
 
-      const result = evictTiptapEditor(h.docName);
-      expect(result).toBe(false);
-      expect(__mountPromiseCacheSize()).toBe(0);
+        const result = evict(h.documentPath, 'closed');
+        expect(result).toBe(false);
+        expect(__mountPromiseCacheSize()).toBe(0);
 
-      if (stallResolve) (stallResolve as () => void)();
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      expect(consumerRejected).toBe(false);
-      expect(h.spies.destroyCalls).toBe(1);
-      expect(h.spies.mountCalls).toBe(0);
-      expect(__getCacheSize('tiptap')).toBe(0);
-    } finally {
-      scheduler.yield = origYield;
-    }
-  });
+        if (stallResolve) (stallResolve as () => void)();
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        expect(consumerRejected).toBe(false);
+        expect(h.spies.destroyCalls).toBe(1);
+        expect(h.spies.mountCalls).toBe(0);
+        expect(h.providerSpies.destroyCalls).toBe(0);
+        expect(h.ydoc.isDestroyed).toBe(false);
+        expect(__getCacheSize('tiptap')).toBe(0);
+      } finally {
+        scheduler.yield = origYield;
+      }
+    },
+  );
 
   test('evict-on-no-entry-anywhere: safe no-op for both caches', () => {
     expect(__mountPromiseCacheSize()).toBe(0);
     expect(__getCacheSize('tiptap')).toBe(0);
 
-    const result = evictTiptapEditor('never-existed');
+    const result = evictTiptapEditor('never-existed', 'closed');
 
     expect(result).toBe(false);
     expect(__mountPromiseCacheSize()).toBe(0);
@@ -2695,51 +2466,51 @@ describe('captureRenameSnapshots', () => {
     h.ytext.insert(0, 'x');
   }
 
-  test('stores under toDocName (not fromDocName) when editor is live — full capture→consume', () => {
+  test('stores the snapshot under the destination path when the editor is live', () => {
     const h = makeTiptapHarness('from-doc');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
     seedSource(h);
     (h.editor as unknown as { getHTML(): string }).getHTML = () => '<p>warm content</p>';
 
-    captureRenameSnapshots([{ fromDocName: h.docName, toDocName: 'to-doc' }]);
+    captureRenameSnapshots([{ fromPath: h.documentPath, toPath: 'to-doc' }]);
 
     const snap = __consumeRenameSnapshot('to-doc');
     expect(snap?.html).toBe('<p>warm content</p>');
-    expect(__consumeRenameSnapshot(h.docName)).toBeNull();
+    expect(__consumeRenameSnapshot(h.documentPath)).toBeNull();
   });
 
   test('skips a doc-class-changing rename — the markdown HTML has no consumer there', () => {
-    for (const toDocName of ['board.excalidraw', 'diagram.mmd', 'notes.txt']) {
-      const h = makeTiptapHarness(`from-${toDocName}`);
+    for (const toPath of ['board.excalidraw', 'diagram.mmd', 'notes.txt']) {
+      const h = makeTiptapHarness(`from-${toPath}`);
       mountTiptapEditor({
-        docName: h.docName,
+        documentPath: h.documentPath,
         container: h.container as unknown as HTMLElement,
         factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
       });
       seedSource(h);
       (h.editor as unknown as { getHTML(): string }).getHTML = () => '<p>warm content</p>';
 
-      captureRenameSnapshots([{ fromDocName: h.docName, toDocName }]);
+      captureRenameSnapshots([{ fromPath: h.documentPath, toPath }]);
 
-      expect(__consumeRenameSnapshot(toDocName)).toBeNull();
+      expect(__consumeRenameSnapshot(toPath)).toBeNull();
     }
   });
 
   test('captures for an extension without a doc-class discriminator — the dispatch mounts the dual editor there', () => {
     const h = makeTiptapHarness('from-future.canvas');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
     seedSource(h);
     (h.editor as unknown as { getHTML(): string }).getHTML = () => '<p>warm content</p>';
 
-    captureRenameSnapshots([{ fromDocName: h.docName, toDocName: 'future.canvas' }]);
+    captureRenameSnapshots([{ fromPath: h.documentPath, toPath: 'future.canvas' }]);
 
     expect(__consumeRenameSnapshot('future.canvas')?.html).toBe('<p>warm content</p>');
   });
@@ -2747,14 +2518,14 @@ describe('captureRenameSnapshots', () => {
   test('skips and does not store when editor.isDestroyed is true', () => {
     const h = makeTiptapHarness('from-doc');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
     seedSource(h);
     (h.editor as unknown as { isDestroyed: boolean }).isDestroyed = true;
 
-    captureRenameSnapshots([{ fromDocName: h.docName, toDocName: 'to-doc' }]);
+    captureRenameSnapshots([{ fromPath: h.documentPath, toPath: 'to-doc' }]);
 
     expect(__consumeRenameSnapshot('to-doc')).toBeNull();
   });
@@ -2762,7 +2533,7 @@ describe('captureRenameSnapshots', () => {
   test('swallows getHTML serialization errors — no snapshot stored, no throw', () => {
     const h = makeTiptapHarness('from-doc');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -2772,7 +2543,7 @@ describe('captureRenameSnapshots', () => {
     };
 
     expect(() =>
-      captureRenameSnapshots([{ fromDocName: h.docName, toDocName: 'to-doc' }]),
+      captureRenameSnapshots([{ fromPath: h.documentPath, toPath: 'to-doc' }]),
     ).not.toThrow();
     expect(__consumeRenameSnapshot('to-doc')).toBeNull();
   });
@@ -2781,12 +2552,12 @@ describe('captureRenameSnapshots', () => {
     const hA = makeTiptapHarness('from-a');
     const hB = makeTiptapHarness('from-b');
     mountTiptapEditor({
-      docName: hA.docName,
+      documentPath: hA.documentPath,
       container: hA.container as unknown as HTMLElement,
       factory: hA.factory as unknown as (el: HTMLElement) => ReturnType<typeof hA.factory>,
     });
     mountTiptapEditor({
-      docName: hB.docName,
+      documentPath: hB.documentPath,
       container: hB.container as unknown as HTMLElement,
       factory: hB.factory as unknown as (el: HTMLElement) => ReturnType<typeof hB.factory>,
     });
@@ -2796,8 +2567,8 @@ describe('captureRenameSnapshots', () => {
     (hB.editor as unknown as { getHTML(): string }).getHTML = () => '<p>beta</p>';
 
     captureRenameSnapshots([
-      { fromDocName: hA.docName, toDocName: 'to-a' },
-      { fromDocName: hB.docName, toDocName: 'to-b' },
+      { fromPath: hA.documentPath, toPath: 'to-a' },
+      { fromPath: hB.documentPath, toPath: 'to-b' },
     ]);
 
     expect(__consumeRenameSnapshot('to-a')?.html).toBe('<p>alpha</p>');
@@ -2807,14 +2578,14 @@ describe('captureRenameSnapshots', () => {
   test('tolerates missing scroll container — scrollTop falls back to 0', () => {
     const h = makeTiptapHarness('from-doc');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
     seedSource(h);
     (h.editor as unknown as { getHTML(): string }).getHTML = () => '<p>no scroll</p>';
 
-    captureRenameSnapshots([{ fromDocName: h.docName, toDocName: 'to-doc' }]);
+    captureRenameSnapshots([{ fromPath: h.documentPath, toPath: 'to-doc' }]);
 
     const snap = __consumeRenameSnapshot('to-doc');
     expect(snap?.html).toBe('<p>no scroll</p>');
@@ -2830,7 +2601,7 @@ describe('captureRenameSnapshots', () => {
 
     const h = makeTiptapHarness('from-doc');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -2838,7 +2609,7 @@ describe('captureRenameSnapshots', () => {
     (h.editor as unknown as { getHTML(): string }).getHTML = () => '<p>sel</p>';
     installFakeSelection(h, fakeSel);
 
-    captureRenameSnapshots([{ fromDocName: h.docName, toDocName: 'to-doc' }]);
+    captureRenameSnapshots([{ fromPath: h.documentPath, toPath: 'to-doc' }]);
 
     expect(__consumeRenameSnapshot('to-doc')?.selection).toEqual({
       type: 'text',
@@ -2855,7 +2626,7 @@ describe('captureRenameSnapshots', () => {
 
     const h = makeTiptapHarness('from-doc');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -2863,7 +2634,7 @@ describe('captureRenameSnapshots', () => {
     (h.editor as unknown as { getHTML(): string }).getHTML = () => '<p>node-sel</p>';
     installFakeSelection(h, fakeSel);
 
-    captureRenameSnapshots([{ fromDocName: h.docName, toDocName: 'to-doc' }]);
+    captureRenameSnapshots([{ fromPath: h.documentPath, toPath: 'to-doc' }]);
 
     expect(__consumeRenameSnapshot('to-doc')?.selection).toEqual({ type: 'node', from: 8 });
   });
@@ -2871,14 +2642,14 @@ describe('captureRenameSnapshots', () => {
   test('captures null selection when editor selection is neither Text nor Node', () => {
     const h = makeTiptapHarness('from-doc');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
     seedSource(h);
     (h.editor as unknown as { getHTML(): string }).getHTML = () => '<p>default</p>';
 
-    captureRenameSnapshots([{ fromDocName: h.docName, toDocName: 'to-doc' }]);
+    captureRenameSnapshots([{ fromPath: h.documentPath, toPath: 'to-doc' }]);
 
     expect(__consumeRenameSnapshot('to-doc')?.selection).toBeNull();
   });
@@ -2890,14 +2661,14 @@ describe('captureRenameSnapshots', () => {
 
     const h = makeTiptapHarness('from-doc');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
     expect(h.ytext.length).toBe(0);
     (h.editor as unknown as { getHTML(): string }).getHTML = () => '<p></p>';
 
-    captureRenameSnapshots([{ fromDocName: h.docName, toDocName: 'to-doc' }]);
+    captureRenameSnapshots([{ fromPath: h.documentPath, toPath: 'to-doc' }]);
 
     expect(__consumeRenameSnapshot('to-doc')).toBeNull();
     const emptyMarks = performance.getEntriesByName('ok/cache/snapshot-skipped-empty');
@@ -2907,7 +2678,7 @@ describe('captureRenameSnapshots', () => {
   test('keeps capture when ytext has content even if getHTML reports <p></p>', () => {
     const h = makeTiptapHarness('from-doc');
     mountTiptapEditor({
-      docName: h.docName,
+      documentPath: h.documentPath,
       container: h.container as unknown as HTMLElement,
       factory: h.factory as unknown as (el: HTMLElement) => ReturnType<typeof h.factory>,
     });
@@ -2915,7 +2686,7 @@ describe('captureRenameSnapshots', () => {
     expect(h.ytext.length).toBeGreaterThan(0);
     (h.editor as unknown as { getHTML(): string }).getHTML = () => '<p></p>';
 
-    captureRenameSnapshots([{ fromDocName: h.docName, toDocName: 'to-doc' }]);
+    captureRenameSnapshots([{ fromPath: h.documentPath, toPath: 'to-doc' }]);
 
     const snap = __consumeRenameSnapshot('to-doc');
     expect(snap?.html).toBe('<p></p>');

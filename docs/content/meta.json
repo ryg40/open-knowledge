@@ -4,6 +4,12 @@
   "pages": [
     "---GET STARTED---",
     "...get-started",
+    "---USE THE APP---",
+    "...app",
+    "---TEAMS AND SHARING---",
+    "...teams",
+    "---CONNECT AI TOOLS---",
+    "...ai-tools",
     "---USE CASES---",
     "...workflows",
     "---INTEGRATIONS---",
@@ -12,15 +18,13 @@
     "...features",
     "---PLUGINS---",
     "...plugins",
-    "---REMOTE CONTROL---",
-    "...remote-control",
-    "---ADVANCED---",
-    "...advanced",
     "---IMPORT & TRY---",
     "...migrate",
     "---CONTRIBUTE---",
     "...contribute",
     "---REFERENCE---",
-    "...reference"
+    "...reference",
+    "---HELP---",
+    "...help"
   ]
 }

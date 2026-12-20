@@ -1,9 +1,9 @@
-import { setTimeout as wait } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
 import {
   agentWriteMd,
   assertBridgeInvariant,
+  awaitConvergedServerText,
   createTestClient,
   createTestClients,
   createTestServer,
@@ -35,7 +35,7 @@ async function assertConverged(clients: TestClient[], markers: string[]): Promis
     }
   }
 
-  await wait(500);
+  for (const c of clients) await awaitConvergedServerText(server, c);
 
   for (const c of clients) {
     for (const marker of markers) {
@@ -53,12 +53,14 @@ async function assertConverged(clients: TestClient[], markers: string[]): Promis
 
 describe('C5: agent write + concurrent source mode', () => {
   test('agent write while client types in source — both contributions preserved', async () => {
-    const docName = `c5-basic-${crypto.randomUUID()}`;
-    const client = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const documentPath = `c5-basic-${crypto.randomUUID()}.md`;
+    const client = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
-      await agentWriteMd(server.port, '# C5 Base\n', { docName, position: 'replace' });
+      await agentWriteMd(server.port, '# C5 Base\n', { documentPath, position: 'replace' });
       await pollUntil(() => client.ytext.toString().includes('C5 Base'), 5000);
-      await wait(500);
+      await awaitConvergedServerText(server, client);
 
       client.doc.transact(() => {
         client.ytext.insert(client.ytext.length, '\n\nC5-SOURCE-USER-HEADING\n\nUser paragraph.\n');
@@ -68,10 +70,10 @@ describe('C5: agent write + concurrent source mode', () => {
         () => serializeFragment(client.fragment).includes('C5-SOURCE-USER-HEADING'),
         5000,
       );
-      await wait(200);
+      await awaitConvergedServerText(server, client);
 
       await agentWriteMd(server.port, '\n\nC5-AGENT-CONTENT\n', {
-        docName,
+        documentPath,
         position: 'append',
       });
 
@@ -85,15 +87,17 @@ describe('C5: agent write + concurrent source mode', () => {
   });
 
   test('agent write with seed content + source edit — seed and both edits survive', async () => {
-    const docName = `c5-seed-${crypto.randomUUID()}`;
-    const client = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const documentPath = `c5-seed-${crypto.randomUUID()}.md`;
+    const client = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
       await agentWriteMd(server.port, '# Seed Heading\n\nSeed body text.', {
-        docName,
+        documentPath,
         position: 'replace',
       });
       await pollUntil(() => client.ytext.toString().includes('Seed body text'), 5000);
-      await wait(500);
+      await awaitConvergedServerText(server, client);
 
       client.doc.transact(() => {
         client.ytext.insert(client.ytext.length, '\n\nC5-SEED-SOURCE-ADDITION\n');
@@ -103,10 +107,10 @@ describe('C5: agent write + concurrent source mode', () => {
         () => serializeFragment(client.fragment).includes('C5-SEED-SOURCE-ADDITION'),
         5000,
       );
-      await wait(200);
+      await awaitConvergedServerText(server, client);
 
       await agentWriteMd(server.port, '\n\nC5-SEED-AGENT-APPEND\n', {
-        docName,
+        documentPath,
         position: 'append',
       });
 
@@ -124,10 +128,10 @@ describe('C5: agent write + concurrent source mode', () => {
   });
 
   test('agent write + source mode with two clients — all contributions converge', async () => {
-    const docName = `c5-multi-${crypto.randomUUID()}`;
+    const documentPath = `c5-multi-${crypto.randomUUID()}.md`;
     const clients = await createTestClients(server.port, {
       count: 2,
-      docName,
+      documentPath,
       perClientOptions: { skipInvariantWatcher: true },
     });
     try {
@@ -145,10 +149,10 @@ describe('C5: agent write + concurrent source mode', () => {
           clients[1].ytext.toString().includes('C5-MULTI-A'),
         5000,
       );
-      await wait(400);
+      for (const c of clients) await awaitConvergedServerText(server, c);
 
       await agentWriteMd(server.port, '\n\nC5-MULTI-AGENT\n', {
-        docName,
+        documentPath,
         position: 'append',
       });
 
@@ -159,15 +163,17 @@ describe('C5: agent write + concurrent source mode', () => {
   });
 
   test('sequential agent then source — bridge invariant holds at each step', async () => {
-    const docName = `c5-seq-${crypto.randomUUID()}`;
-    const client = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const documentPath = `c5-seq-${crypto.randomUUID()}.md`;
+    const client = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
       await agentWriteMd(server.port, '# C5-SEQ-AGENT-FIRST\n\nAgent content.', {
-        docName,
+        documentPath,
         position: 'replace',
       });
       await pollUntil(() => client.ytext.toString().includes('C5-SEQ-AGENT-FIRST'), 5000);
-      await wait(500);
+      await awaitConvergedServerText(server, client);
 
       assertBridgeInvariant(client.ytext, client.fragment);
 
@@ -185,23 +191,31 @@ describe('C5: agent write + concurrent source mode', () => {
   });
 
   test('rapid agent writes interleaved with source edits — no content loss', async () => {
-    const docName = `c5-rapid-${crypto.randomUUID()}`;
-    const client = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const documentPath = `c5-rapid-${crypto.randomUUID()}.md`;
+    const client = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
-      await agentWriteMd(server.port, '# Rapid Source Test\n', { docName, position: 'replace' });
+      await agentWriteMd(server.port, '# Rapid Source Test\n', {
+        documentPath,
+        position: 'replace',
+      });
       await pollUntil(() => client.ytext.toString().includes('Rapid Source Test'), 5000);
-      await wait(500);
+      await awaitConvergedServerText(server, client);
 
       client.doc.transact(() => {
         client.ytext.insert(client.ytext.length, '\n\nC5-RAPID-SOURCE-0\n');
       });
 
       await pollUntil(() => serializeFragment(client.fragment).includes('C5-RAPID-SOURCE-0'), 5000);
-      await wait(300);
+      await awaitConvergedServerText(server, client);
 
-      await agentWriteMd(server.port, '\n\nC5-RAPID-AGENT-0\n', { docName, position: 'append' });
+      await agentWriteMd(server.port, '\n\nC5-RAPID-AGENT-0\n', {
+        documentPath,
+        position: 'append',
+      });
       await pollUntil(() => client.ytext.toString().includes('C5-RAPID-AGENT-0'), 5000);
-      await wait(300);
+      await awaitConvergedServerText(server, client);
 
       client.doc.transact(() => {
         client.ytext.insert(client.ytext.length, '\n\nC5-RAPID-SOURCE-1\n');

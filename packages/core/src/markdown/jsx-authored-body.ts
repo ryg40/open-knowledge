@@ -3,6 +3,7 @@ import type { Nodes as MdastNodes } from 'mdast';
 import type { MdxJsxFlowElement } from 'mdast-util-mdx-jsx';
 import { stableStringify } from '../bridge/pm-structural-equivalence.ts';
 import { stripMdastPositions } from '../bridge/structural-freshness.ts';
+import { createJsxSourceCache } from './jsx-source-cache.ts';
 import type { AuthoredJsxBody } from './mdast-augmentation.ts';
 
 type AuthoredJsxSource = { kind: 'verbatim' } | { kind: 'body'; body: AuthoredJsxBody };
@@ -21,6 +22,8 @@ interface AuthoredElement {
 }
 
 const TAG_NAME_END = /[\s/>{]/;
+
+const AUTHORED_TAG_NAME = /^\s*<([A-Za-z][\w.-]*)/;
 
 const AUTHORED_ELEMENT_CACHE_LIMIT = 256;
 
@@ -66,12 +69,28 @@ function splitAuthoredOpenTag(sourceRaw: string, name: string): AuthoredJsxBody 
   return null;
 }
 
+function legacyAuthoredBody(sourceRaw: string, componentName: string): AuthoredJsxBody | null {
+  const authoredName = AUTHORED_TAG_NAME.exec(sourceRaw)?.[1];
+  if (authoredName === undefined || authoredName === componentName) return null;
+  const body = splitAuthoredOpenTag(sourceRaw, authoredName);
+  if (!body) return null;
+  const closing = body.afterOpenTag.lastIndexOf(`</${authoredName}>`);
+  return {
+    leading: body.leading,
+    afterOpenTag: `${body.afterOpenTag.slice(0, closing)}</${componentName}>${body.afterOpenTag.slice(closing + authoredName.length + 3)}`,
+  };
+}
+
 export function createAuthoredJsxSourceReader(
-  parse: (sourceRaw: string) => PmNode,
+  parsers: readonly ((sourceRaw: string) => PmNode)[],
 ): AuthoredJsxSourceReader {
-  const cache = new Map<string, AuthoredElement | null>();
+  const authoredElement = createJsxSourceCache<AuthoredElement | null>(
+    AUTHORED_ELEMENT_CACHE_LIMIT,
+    (element) => (element ? element.attributes.length + element.children.length : 0),
+  );
 
   const describeAuthoredElement = (
+    parse: (sourceRaw: string) => PmNode,
     sourceRaw: string,
     name: string,
     serialize: (authored: PmNode) => MdastNodes,
@@ -87,35 +106,28 @@ export function createAuthoredJsxSourceReader(
     };
   };
 
-  const authoredElement = (
-    sourceRaw: string,
-    name: string,
-    serialize: (authored: PmNode) => MdastNodes,
-  ): AuthoredElement | null => {
-    const cached = cache.get(sourceRaw);
-    if (cached !== undefined) return cached;
-    const value = describeAuthoredElement(sourceRaw, name, serialize);
-    if (cache.size >= AUTHORED_ELEMENT_CACHE_LIMIT) {
-      const oldest = cache.keys().next().value;
-      if (oldest !== undefined) cache.delete(oldest);
-    }
-    cache.set(sourceRaw, value);
-    return value;
-  };
-
   return {
     read(node, emitted, serialize) {
-      const { componentName, sourceRaw, kind } = node.attrs;
+      const { sourceRaw, kind } = node.attrs;
+      const componentName = emitted.name;
       if (kind !== 'element' || node.childCount === 0) return null;
       if (typeof componentName !== 'string' || componentName === '') return null;
       if (typeof sourceRaw !== 'string' || sourceRaw === '') return null;
-      const body = splitAuthoredOpenTag(sourceRaw, componentName);
+      const body =
+        splitAuthoredOpenTag(sourceRaw, componentName) ??
+        legacyAuthoredBody(sourceRaw, componentName);
       if (!body) return null;
-      const authored = authoredElement(sourceRaw, componentName, serialize);
-      if (!authored || canonicalJson(emitted.children) !== authored.children) return null;
-      return canonicalJson(emitted.attributes) === authored.attributes
-        ? { kind: 'verbatim' }
-        : { kind: 'body', body };
+      const emittedChildren = canonicalJson(emitted.children);
+      for (let parser = 0; parser < parsers.length; parser++) {
+        const authored = authoredElement(`${parser}:${sourceRaw}`, () =>
+          describeAuthoredElement(parsers[parser], sourceRaw, componentName, serialize),
+        );
+        if (authored?.children !== emittedChildren) continue;
+        return canonicalJson(emitted.attributes) === authored.attributes
+          ? { kind: 'verbatim' }
+          : { kind: 'body', body };
+      }
+      return null;
     },
   };
 }

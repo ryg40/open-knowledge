@@ -6,10 +6,7 @@ import {
   assetReferenceSignature,
   assetReferencesChanged,
   collectReferencedAssets,
-  extractLocalAssetHrefs,
-  isRemoteOrOpaqueHref,
   resolveReferencedAssetPath,
-  stripHrefDecorations,
 } from './asset-references.ts';
 import type { FileIndexEntry } from './file-watcher.ts';
 import { getLogger } from './logger.ts';
@@ -24,66 +21,6 @@ function withFixture(fn: (dir: string) => void) {
 }
 
 describe('asset reference extraction', () => {
-  test('extracts markdown image, markdown link, wiki link, and HTML link hrefs', () => {
-    expect(
-      extractLocalAssetHrefs(
-        [
-          '![Alt](./a.png)',
-          '[Photo](./b.jpg)',
-          '[PDF](./paper.pdf)',
-          '![Spaced](<./my photo.png>)',
-          '![[wiki.png]]',
-          '[[linked-wiki.jpg]]',
-          '[[linked-wiki.pdf]]',
-          '<a href="./download.csv">Download</a>',
-          '<a href=./unquoted.pdf>Unquoted</a>',
-          '<a href=“./smart.pdf”>Smart</a>',
-          "<a href='./single-quoted.pdf'>Single</a>",
-          '<a data-href="./ignored.pdf">Ignored</a>',
-          '<img src="./c.jpeg" />',
-          '<img data-src="./placeholder.png" src="./real.png" />',
-          '<image src="./d.png" />',
-        ].join('\n'),
-      ),
-    ).toEqual([
-      './a.png',
-      './b.jpg',
-      './paper.pdf',
-      './my photo.png',
-      'wiki.png',
-      'linked-wiki.jpg',
-      'linked-wiki.pdf',
-      './download.csv',
-      './unquoted.pdf',
-      './smart.pdf',
-      './single-quoted.pdf',
-      './c.jpeg',
-      './real.png',
-      './d.png',
-    ]);
-  });
-
-  test('ignores asset-looking references in fenced code, inline code, and comments', () => {
-    expect(
-      extractLocalAssetHrefs(
-        [
-          '![Real](./real.png)',
-          '',
-          '```md',
-          '![Example](./code.png)',
-          '![[code-wiki.jpg]]',
-          '```',
-          'Inline `![Code](./inline.png)` text',
-          '<!-- ![Comment](./comment.png) -->',
-          '<!--',
-          '<img src="./comment-block.jpeg" />',
-          '-->',
-          '<img src="./real-html.jpeg" />',
-        ].join('\n'),
-      ),
-    ).toEqual(['./real.png', './real-html.jpeg']);
-  });
-
   const admits = (markdown: string): boolean => assetReferenceSignature(markdown) !== '';
 
   test('classifies only local supported asset hrefs as sidebar asset references', () => {
@@ -111,7 +48,7 @@ describe('asset reference extraction', () => {
       expect(
         resolveReferencedAssetPath({
           contentDir: dir,
-          fromDocName: 'vault/note',
+          fromDocumentPath: 'vault/note',
           href: './Characters.base',
           literal: false,
         }),
@@ -120,7 +57,7 @@ describe('asset reference extraction', () => {
       expect(
         resolveReferencedAssetPath({
           contentDir: dir,
-          fromDocName: 'vault/note',
+          fromDocumentPath: 'vault/note',
           href: './Board.canvas',
           literal: false,
         }),
@@ -129,26 +66,12 @@ describe('asset reference extraction', () => {
       expect(
         resolveReferencedAssetPath({
           contentDir: dir,
-          fromDocName: 'vault/note',
+          fromDocumentPath: 'vault/note',
           href: 'Board.canvas',
           literal: false,
         }),
       ).toBe(realpathSync(resolve(dir, 'vault/Board.canvas')));
     }));
-
-  test('classifies remote or opaque hrefs', () => {
-    expect(isRemoteOrOpaqueHref('#section')).toBe(true);
-    expect(isRemoteOrOpaqueHref('//cdn.example.com/photo.png')).toBe(true);
-    expect(isRemoteOrOpaqueHref('https://example.com/photo.png')).toBe(true);
-    expect(isRemoteOrOpaqueHref('data:image/png;base64,abc')).toBe(true);
-    expect(isRemoteOrOpaqueHref('./local/photo.png')).toBe(false);
-  });
-
-  test('strips angle brackets, hashes, and queries from hrefs', () => {
-    expect(stripHrefDecorations('<./local/photo.png?size=1#hero>')).toBe('./local/photo.png');
-    expect(stripHrefDecorations('./local/photo.png#hero')).toBe('./local/photo.png');
-    expect(stripHrefDecorations('./local/photo.png?size=1')).toBe('./local/photo.png');
-  });
 
   test('asset reference signature ignores remote and non-asset hrefs', () => {
     expect(
@@ -213,7 +136,7 @@ describe('asset reference extraction', () => {
       expect(
         resolveReferencedAssetPath({
           contentDir: dir,
-          fromDocName: 'docs/guide',
+          fromDocumentPath: 'docs/guide',
           href: './photo.png',
           literal: false,
         }),
@@ -221,7 +144,7 @@ describe('asset reference extraction', () => {
       expect(
         resolveReferencedAssetPath({
           contentDir: dir,
-          fromDocName: 'docs/guide',
+          fromDocumentPath: 'docs/guide',
           href: '/docs/photo.png',
           literal: false,
         }),
@@ -229,7 +152,7 @@ describe('asset reference extraction', () => {
       expect(
         resolveReferencedAssetPath({
           contentDir: dir,
-          fromDocName: 'docs/guide',
+          fromDocumentPath: 'docs/guide',
           href: '<./My%20Photo.png>',
           literal: false,
         }),
@@ -237,7 +160,7 @@ describe('asset reference extraction', () => {
       expect(
         resolveReferencedAssetPath({
           contentDir: dir,
-          fromDocName: 'docs/guide',
+          fromDocumentPath: 'docs/guide',
           href: './paper.pdf',
           literal: false,
         }),
@@ -246,7 +169,7 @@ describe('asset reference extraction', () => {
       expect(
         resolveReferencedAssetPath({
           contentDir: dir,
-          fromDocName: 'docs/guide',
+          fromDocumentPath: 'docs/guide',
           href: 'https://example.com/photo.png',
           literal: false,
         }),
@@ -254,7 +177,7 @@ describe('asset reference extraction', () => {
       expect(
         resolveReferencedAssetPath({
           contentDir: dir,
-          fromDocName: 'docs/guide',
+          fromDocumentPath: 'docs/guide',
           href: '../outside.png',
           literal: false,
         }),
@@ -262,7 +185,7 @@ describe('asset reference extraction', () => {
       expect(
         resolveReferencedAssetPath({
           contentDir: dir,
-          fromDocName: 'docs/guide',
+          fromDocumentPath: 'docs/guide',
           href: './missing.png',
           literal: false,
         }),
@@ -278,7 +201,7 @@ describe('asset reference extraction', () => {
       expect(
         resolveReferencedAssetPath({
           contentDir: dir,
-          fromDocName: 'docs/guide',
+          fromDocumentPath: 'docs/guide',
           href: '<./My%2520Photo.png>',
           literal: false,
         }),
@@ -294,7 +217,7 @@ describe('asset reference extraction', () => {
       expect(
         resolveReferencedAssetPath({
           contentDir: dir,
-          fromDocName: 'docs/guide',
+          fromDocumentPath: 'docs/guide',
           href: '100%20done.png',
           literal: true,
         }),
@@ -302,7 +225,7 @@ describe('asset reference extraction', () => {
       expect(
         resolveReferencedAssetPath({
           contentDir: dir,
-          fromDocName: 'docs/guide',
+          fromDocumentPath: 'docs/guide',
           href: '100%20done.png',
           literal: true,
         }),
@@ -310,7 +233,7 @@ describe('asset reference extraction', () => {
       expect(
         resolveReferencedAssetPath({
           contentDir: dir,
-          fromDocName: 'docs/guide',
+          fromDocumentPath: 'docs/guide',
           href: './100%20done.png',
           literal: false,
         }),
@@ -527,7 +450,7 @@ describe('asset reference extraction', () => {
       expect(
         resolveReferencedAssetPath({
           contentDir: join(tmpdir(), 'ok-missing-content-dir'),
-          fromDocName: 'docs/guide',
+          fromDocumentPath: 'docs/guide',
           href: './photo.png',
           literal: false,
         }),

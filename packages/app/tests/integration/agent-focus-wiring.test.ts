@@ -4,20 +4,52 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
 import {
-  agentPatch,
-  agentUndo,
-  agentWriteMd,
+  agentWriteMdRequest,
+  agentWriteMdSession,
   awaitBacklinkIndexed,
   awaitFileWatcherIndexed,
   createTestServer,
+  pollUntil,
+  readAgentPresence,
   type TestServer,
 } from './test-harness';
 
-async function seedDoc(contentDir: string, docName: string, body: string): Promise<void> {
-  const filePath = join(contentDir, `${docName}.md`);
+async function seedDoc(contentDir: string, documentPath: string, body: string): Promise<void> {
+  const filePath = join(contentDir, documentPath);
   mkdirSync(dirname(filePath), { recursive: true });
   await wait(100);
   writeFileSync(filePath, body, 'utf-8');
+}
+
+async function avatarOn(documentPath: string): Promise<string> {
+  let key: string | undefined;
+  await pollUntil(
+    async () => {
+      const presence = await readAgentPresence(server);
+      key = Object.entries(presence).find(([, entry]) => entry.currentDoc === documentPath)?.[0];
+      return key !== undefined;
+    },
+    5_000,
+    20,
+    `an agent on ${documentPath}`,
+  );
+  if (key === undefined) throw new Error(`no agent on ${documentPath}`);
+  return key;
+}
+
+async function presenceOn(key: string, documentPath: string) {
+  let found: Awaited<ReturnType<typeof readAgentPresence>>[string] | undefined;
+  await pollUntil(
+    async () => {
+      found = (await readAgentPresence(server))[key];
+      return found?.currentDoc === documentPath;
+    },
+    5_000,
+    20,
+    `presence for ${key} on ${documentPath}`,
+  );
+  if (found === undefined) throw new Error(`presence for ${key} vanished`);
+  return found;
 }
 
 let server: TestServer;
@@ -31,82 +63,42 @@ afterAll(async () => {
 });
 
 describe('agent-focus wiring — L1 integration', () => {
-  test('POST /api/agent-write-md publishes focus with writeKind=write', async () => {
-    const docName = `focus-write-${crypto.randomUUID().slice(0, 8)}`;
-    const before = Date.now();
-
-    await agentWriteMd(server.port, '# test', { docName, position: 'replace' });
-
-    const focusMap = server.instance.agentFocusBroadcaster.getFocusMap();
-    expect(focusMap['claude-1']).toBeDefined();
-    expect(focusMap['claude-1'].agentName).toBe('Claude');
-    expect(focusMap['claude-1'].currentDoc).toBe(docName);
-    expect(focusMap['claude-1'].writeKind).toBe('write');
-    expect(focusMap['claude-1'].ts).toBeGreaterThanOrEqual(before);
-    expect(focusMap['claude-1'].ts).toBeLessThanOrEqual(Date.now());
-  });
-
-  test('POST /api/agent-patch publishes focus with writeKind=edit', async () => {
-    const docName = `focus-patch-${crypto.randomUUID().slice(0, 8)}`;
-    await agentWriteMd(server.port, 'hello world', { docName, position: 'replace' as const });
-    await wait(50);
-
-    const res = await agentPatch(server.port, 'world', 'there', docName);
-    expect(res.ok).toBe(true);
-
-    const focusMap = server.instance.agentFocusBroadcaster.getFocusMap();
-    expect(focusMap['claude-1'].currentDoc).toBe(docName);
-    expect(focusMap['claude-1'].writeKind).toBe('edit');
-  });
-
-  test('POST /api/agent-undo publishes focus with writeKind=undo (US-025, D43)', async () => {
-    const docName = `focus-undo-${crypto.randomUUID().slice(0, 8)}`;
-    const rawId = crypto.randomUUID().replace(/-/g, '').slice(0, 12);
-    const connectionId = `agent-${rawId}`;
-
-    await agentWriteMd(server.port, '# original', { docName, position: 'replace', agentId: rawId });
-    await wait(50);
-
-    await agentUndo(server.port, { docName, connectionId });
-
-    const focusMap = server.instance.agentFocusBroadcaster.getFocusMap();
-    expect(focusMap[connectionId]).toBeDefined();
-    expect(focusMap[connectionId].currentDoc).toBe(docName);
-    expect(focusMap[connectionId].writeKind).toBe('undo');
-  });
-
   test('successive writes advance ts — latest-wins ready', async () => {
-    const docA = `focus-a-${crypto.randomUUID().slice(0, 8)}`;
-    const docB = `focus-b-${crypto.randomUUID().slice(0, 8)}`;
+    const docA = `focus-a-${crypto.randomUUID().slice(0, 8)}.md`;
+    const docB = `focus-b-${crypto.randomUUID().slice(0, 8)}.md`;
+    const agentId = `latest-${crypto.randomUUID().slice(0, 8)}`;
 
-    await agentWriteMd(server.port, '# a', { docName: docA, position: 'replace' });
-    const tsA = server.instance.agentFocusBroadcaster.getFocusMap()['claude-1'].ts;
+    await agentWriteMdSession(server, '# a', { documentPath: docA, agentId, position: 'replace' });
+    const keyA = await avatarOn(docA);
+    const seenA = Date.parse((await presenceOn(keyA, docA)).lastSeenAt);
 
     await wait(20);
-    await agentWriteMd(server.port, '# b', { docName: docB, position: 'replace' });
-    const entryB = server.instance.agentFocusBroadcaster.getFocusMap()['claude-1'];
+    await agentWriteMdSession(server, '# b', { documentPath: docB, agentId, position: 'replace' });
+    const keyB = await avatarOn(docB);
+    expect(keyB).toBe(keyA);
+    const entryB = await presenceOn(keyB, docB);
 
     expect(entryB.currentDoc).toBe(docB);
-    expect(entryB.ts).toBeGreaterThan(tsA);
+    expect(Date.parse(entryB.lastSeenAt)).toBeGreaterThan(seenA);
   });
 });
 
 describe('orphan-hint response shape — L1 integration (US-003)', () => {
   async function postWrite(
-    docName: string,
+    documentPath: string,
     body: string,
   ): Promise<{
-    timestamp: string;
-    hints?: Array<{ type: string; parentCandidates: string[]; message: string }>;
+    appliedAt: string;
+    hints: Array<{ kind: string; candidates: Array<{ path: string }>; message: string }>;
   }> {
-    const res = await fetch(`http://127.0.0.1:${server.port}/api/agent-write-md`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ markdown: body, position: 'replace', docName }),
+    const res = await agentWriteMdRequest(server.port, {
+      markdown: body,
+      position: 'replace',
+      documentPath,
     });
     return res.json() as Promise<{
-      timestamp: string;
-      hints?: Array<{ type: string; parentCandidates: string[]; message: string }>;
+      appliedAt: string;
+      hints: Array<{ kind: string; candidates: Array<{ path: string }>; message: string }>;
     }>;
   }
 
@@ -116,17 +108,18 @@ describe('orphan-hint response shape — L1 integration (US-003)', () => {
     'orphan doc in folder with a hub gets a hint',
     async () => {
       const folder = `orph-${crypto.randomUUID().slice(0, 8)}`;
-      await seedDoc(server.contentDir, `${folder}/README`, '# README\n\nHub of the folder.\n');
-      await awaitFileWatcherIndexed(server, `${folder}/README`);
+      await seedDoc(server.contentDir, `${folder}/README.md`, '# README\n\nHub of the folder.\n');
+      await awaitFileWatcherIndexed(server, `${folder}/README.md`);
 
-      const orphanName = `${folder}/orphan`;
+      const orphanName = `${folder}/orphan.md`;
       const body = await postWrite(orphanName, '# Orphan body without any wiki-links');
-      expect(body.timestamp).toBeDefined();
-      expect(body.hints).toBeDefined();
-      expect(body.hints?.length).toBe(1);
-      expect(body.hints?.[0].type).toBe('orphan');
-      expect(body.hints?.[0].parentCandidates).toContain(`${folder}/README`);
-      expect(body.hints?.[0].message).toContain('[[');
+      expect(body.appliedAt).toBeDefined();
+      expect(body.hints).toHaveLength(1);
+      expect(body.hints[0].kind).toBe('orphan');
+      expect(body.hints[0].candidates.map((candidate) => candidate.path)).toContain(
+        `${folder}/README.md`,
+      );
+      expect(body.hints[0].message).toContain('[[');
     },
     ORPHAN_HINT_TEST_TIMEOUT_MS,
   );
@@ -135,60 +128,23 @@ describe('orphan-hint response shape — L1 integration (US-003)', () => {
     'doc with an existing backlink gets no hint',
     async () => {
       const folder = `bl-${crypto.randomUUID().slice(0, 8)}`;
-      const target = `${folder}/linked`;
-      await seedDoc(server.contentDir, `${folder}/README`, `# README\n\nSee [[${target}]].\n`);
+      const target = `${folder}/linked.md`;
+      await seedDoc(server.contentDir, `${folder}/README.md`, `# README\n\nSee [[${target}]].\n`);
       await seedDoc(server.contentDir, target, '# Linked\n\nBody.\n');
-      await awaitBacklinkIndexed(server, target, `${folder}/README`);
+      await awaitBacklinkIndexed(server, target, `${folder}/README.md`);
 
       const body = await postWrite(target, '# Linked body v2');
-      expect(body.timestamp).toBeDefined();
-      expect(body.hints).toBeUndefined();
+      expect(body.appliedAt).toBeDefined();
+      expect(body.hints).toEqual([]);
     },
     ORPHAN_HINT_TEST_TIMEOUT_MS,
   );
 
   test('orphan in folder without a hub gets no hint', async () => {
     const folder = `nohub-${crypto.randomUUID().slice(0, 8)}`;
-    const orphanName = `${folder}/solo`;
+    const orphanName = `${folder}/solo.md`;
     const body = await postWrite(orphanName, '# Solo body');
-    expect(body.timestamp).toBeDefined();
-    expect(body.hints).toBeUndefined();
-  });
-});
-
-describe('systemSubscriberCount response field — L1 integration (FR7a)', () => {
-  async function postWriteRaw(
-    docName: string,
-    body: string,
-  ): Promise<{
-    timestamp: string;
-    subscriberCount?: number;
-    systemSubscriberCount?: number;
-  }> {
-    const res = await fetch(`http://127.0.0.1:${server.port}/api/agent-write-md`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ markdown: body, position: 'replace', docName }),
-    });
-    return res.json() as Promise<{
-      timestamp: string;
-      subscriberCount?: number;
-      systemSubscriberCount?: number;
-    }>;
-  }
-
-  test('response includes systemSubscriberCount alongside subscriberCount', async () => {
-    const docName = `ssc-${crypto.randomUUID().slice(0, 8)}`;
-    const body = await postWriteRaw(docName, '# hello');
-    expect(body.timestamp).toBeDefined();
-    expect(typeof body.subscriberCount).toBe('number');
-    expect(typeof body.systemSubscriberCount).toBe('number');
-  });
-
-  test('systemSubscriberCount is 0 when no editor is attached to __system__', async () => {
-    const docName = `ssc-cold-${crypto.randomUUID().slice(0, 8)}`;
-    const body = await postWriteRaw(docName, '# hello');
-    expect(body.timestamp).toBeDefined();
-    expect(body.systemSubscriberCount).toBe(0);
+    expect(body.appliedAt).toBeDefined();
+    expect(body.hints).toEqual([]);
   });
 });

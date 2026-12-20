@@ -1,54 +1,89 @@
-import { stringField, unwrapMcpInput } from '@inkeep/open-knowledge-core/acp/tool-call-input';
-import { OPEN_KNOWLEDGE_MCP_WRITE_TOOLS } from '@inkeep/open-knowledge-core/constants/mcp';
+import {
+  type AcpToolIdentity,
+  openKnowledgeToolName,
+  stringField,
+  unwrapMcpInput,
+} from '@inkeep/openknowledge-core/acp/tool-call-input';
+import { OPEN_KNOWLEDGE_MCP_WRITE_TOOLS } from '@inkeep/openknowledge-core/constants/mcp';
+import { useSyncExternalStore } from 'react';
 import type { RenderedToolCall } from '@/lib/acp/thread-event-model';
-import type { Workspace } from '@/lib/workspace-paths';
+import type { Brain } from '@/lib/brain-paths';
+import { localItem } from '@/lib/browser-storage/web-storage';
+import { isPagePath } from '@/lib/listed-entry';
 
-const FOLLOW_PREF_KEY = 'ok-acp-follow-file-v1';
+const followPrefItem = localItem('ok-acp-follow-file-v1', {
+  per: 'app',
+  because: 'the Follow choice is a preference for this computer, not for a brain or an account',
+});
+
+const followPrefListeners = new Set<() => void>();
+// precedent #project-scope-as-one-unit app-wide: mirrors the one Follow choice this computer keeps in local storage.
+let followPref: boolean | null = null;
+
+function followPrefFromStored(value: string | null): boolean {
+  return value !== '0';
+}
+
+function notifyFollowPrefListeners(): void {
+  for (const listener of followPrefListeners) listener();
+}
 
 export function loadFollowFilePref(): boolean {
-  try {
-    return localStorage.getItem(FOLLOW_PREF_KEY) !== '0';
-  } catch {
-    return true;
-  }
+  followPref ??= followPrefFromStored(followPrefItem.read());
+  return followPref;
 }
 
 export function saveFollowFilePref(enabled: boolean): void {
-  try {
-    localStorage.setItem(FOLLOW_PREF_KEY, enabled ? '1' : '0');
-  } catch {}
+  followPref = enabled;
+  followPrefItem.write(enabled ? '1' : '0');
+  notifyFollowPrefListeners();
 }
 
-export function sanitizeDocName(docName: string): string | null {
-  if (docName === '' || docName.startsWith('/') || docName.startsWith('\\')) return null;
-  const segments = docName.split('/');
+function subscribeFollowFilePref(listener: () => void): () => void {
+  followPrefListeners.add(listener);
+  return () => followPrefListeners.delete(listener);
+}
+
+if (typeof globalThis.addEventListener === 'function') {
+  followPrefItem.watch((value) => {
+    followPref = followPrefFromStored(value);
+    notifyFollowPrefListeners();
+  });
+}
+
+export function useFollowFilePref(): boolean {
+  return useSyncExternalStore(subscribeFollowFilePref, loadFollowFilePref, loadFollowFilePref);
+}
+
+export function sanitizePath(documentPath: string): string | null {
+  if (documentPath === '' || documentPath.startsWith('/') || documentPath.startsWith('\\'))
+    return null;
+  const segments = documentPath.split('/');
   if (segments.some((s) => s === '' || s.startsWith('.'))) return null;
-  return docName;
+  return documentPath;
 }
 
-export function docNameFromAbsolutePath(path: string, workspace: Workspace): string | null {
+export function documentPathFromAbsolutePath(path: string, workspace: Brain): string | null {
   const sep = workspace.pathSeparator;
   const normalize = (p: string): string => (sep === '\\' ? p.replaceAll('\\', '/') : p);
   const root = normalize(workspace.contentDir).replace(/\/$/, '');
   const normalized = normalize(path);
   if (!normalized.startsWith(`${root}/`)) return null;
   const relative = normalized.slice(root.length + 1);
-  const match = /\.(md|mdx)$/.exec(relative);
-  if (match === null) return null;
-  return sanitizeDocName(relative.slice(0, -match[0].length));
+  return isPagePath(relative) ? sanitizePath(relative) : null;
 }
 
 const OK_MCP_WRITE_TOOLS: ReadonlySet<string> = new Set(OPEN_KNOWLEDGE_MCP_WRITE_TOOLS);
 
 function mcpDocTarget(
   rawInput: unknown,
-  title: string,
+  identity: AcpToolIdentity | null,
   toolKind: RenderedToolCall['toolKind'],
 ): string | null {
-  const unwrapped = unwrapMcpInput(rawInput);
-  if (unwrapped === null) return null;
-  const { tool, args } = unwrapped;
-  if (tool === 'delete' || (tool === null && /\bdelete\b/i.test(title))) return null;
+  const tool = openKnowledgeToolName(identity);
+  if (tool === null || tool === 'delete') return null;
+  const args = unwrapMcpInput(rawInput)?.args;
+  if (args === undefined) return null;
   const document =
     typeof args.document === 'object' && args.document !== null
       ? (args.document as Record<string, unknown>)
@@ -68,31 +103,31 @@ function mcpDocTarget(
     (lastBatchEntry !== null ? stringField(lastBatchEntry, 'path') : null) ??
     stringField(args, 'to');
   if (structural !== null) {
-    return sanitizeDocName(structural.replace(/\.(md|mdx)$/, ''));
+    return sanitizePath(structural);
   }
   const flat = stringField(args, 'docName');
   if (flat === null) return null;
-  const isKnownWrite = tool !== null && OK_MCP_WRITE_TOOLS.has(tool);
+  const isKnownWrite = OK_MCP_WRITE_TOOLS.has(tool);
   const isWriteToolKind = toolKind === 'edit' || toolKind === 'move';
   if (!isKnownWrite && !isWriteToolKind) return null;
-  return sanitizeDocName(flat.replace(/\.(md|mdx)$/, ''));
+  return sanitizePath(flat);
 }
 
 export function followTargetFromToolCall(
-  call: Pick<RenderedToolCall, 'toolKind' | 'title' | 'locations' | 'rawInput'>,
-  workspace: Workspace | null,
+  call: Pick<RenderedToolCall, 'toolKind' | 'locations' | 'rawInput' | 'identity'>,
+  workspace: Brain | null,
 ): string | null {
   if (call.toolKind === 'delete') return null;
-  const mcp = mcpDocTarget(call.rawInput, call.title, call.toolKind);
+  const mcp = mcpDocTarget(call.rawInput, call.identity, call.toolKind);
   if (mcp !== null) return mcp;
   if (workspace === null) return null;
   if (call.toolKind !== 'edit' && call.toolKind !== 'move') return null;
   for (let i = call.locations.length - 1; i >= 0; i--) {
     const location = call.locations[i];
     if (location === undefined) continue;
-    const docName = docNameFromAbsolutePath(location.path, workspace);
-    if (docName === null) continue;
-    return docName;
+    const documentPath = documentPathFromAbsolutePath(location.path, workspace);
+    if (documentPath === null) continue;
+    return documentPath;
   }
   return null;
 }
@@ -131,11 +166,15 @@ export function decideFollowNavigation(
 }
 
 export function latestFollowTarget(
-  items: ReadonlyArray<{ kind: string }>,
-  workspace: Workspace | null,
+  items: ReadonlyArray<{ kind: string; role?: string }>,
+  workspace: Brain | null,
 ): string | null {
   let target: string | null = null;
   for (const item of items) {
+    if (item.kind === 'message' && item.role === 'user') {
+      target = null;
+      continue;
+    }
     if (item.kind !== 'tool_call') continue;
     const resolved = followTargetFromToolCall(item as RenderedToolCall, workspace);
     if (resolved !== null) target = resolved;

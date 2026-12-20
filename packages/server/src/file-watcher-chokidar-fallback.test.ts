@@ -219,20 +219,22 @@ describe('chokidar backend — live subfolder watching (forceBackend)', () => {
     try {
       writeFileSync(resolve(contentDir, 'root.md'), '# Root edited\n');
       await waitWithinTestBudget(
-        "an update DiskEvent for 'root'",
-        () => events.some((e) => e.kind === 'update' && e.docName === 'root'),
+        "an update DiskEvent for 'root.md'",
+        () => events.some((e) => e.kind === 'update' && e.documentPath === 'root.md'),
         { timeoutMs: 15_000, pollMs: 40 },
       );
 
       writeFileSync(resolve(contentDir, 'sub', 'note.md'), '# Note edited\n\n[Gone](./gone)\n');
       await waitWithinTestBudget(
-        "an update DiskEvent for 'sub/note'",
-        () => events.some((e) => e.kind === 'update' && e.docName === 'sub/note'),
+        "an update DiskEvent for 'sub/note.md'",
+        () => events.some((e) => e.kind === 'update' && e.documentPath === 'sub/note.md'),
         { timeoutMs: 15_000, pollMs: 40 },
       );
-      expect(events).toContainEqual(expect.objectContaining({ kind: 'update', docName: 'root' }));
       expect(events).toContainEqual(
-        expect.objectContaining({ kind: 'update', docName: 'sub/note' }),
+        expect.objectContaining({ kind: 'update', documentPath: 'root.md' }),
+      );
+      expect(events).toContainEqual(
+        expect.objectContaining({ kind: 'update', documentPath: 'sub/note.md' }),
       );
     } finally {
       await handle.unsubscribe();
@@ -254,10 +256,11 @@ describe('chokidar backend — live subfolder watching (forceBackend)', () => {
       );
       writeFileSync(resolve(contentDir, 'fresh', 'child.md'), '# Child\n');
       await waitWithinTestBudget(
-        "a create or update DiskEvent for 'fresh/child'",
+        "a create or update DiskEvent for 'fresh/child.md'",
         () =>
           events.some(
-            (e) => (e.kind === 'create' || e.kind === 'update') && e.docName === 'fresh/child',
+            (e) =>
+              (e.kind === 'create' || e.kind === 'update') && e.documentPath === 'fresh/child.md',
           ),
         { timeoutMs: 15_000, pollMs: 40 },
       );
@@ -266,7 +269,8 @@ describe('chokidar backend — live subfolder watching (forceBackend)', () => {
       );
       expect(
         events.some(
-          (e) => (e.kind === 'create' || e.kind === 'update') && e.docName === 'fresh/child',
+          (e) =>
+            (e.kind === 'create' || e.kind === 'update') && e.documentPath === 'fresh/child.md',
         ),
       ).toBe(true);
     } finally {
@@ -285,88 +289,15 @@ describe('chokidar backend — live subfolder watching (forceBackend)', () => {
       writeFileSync(resolve(contentDir, 'node_modules', 'dep', 'readme.md'), '# Dep\n');
       writeFileSync(resolve(contentDir, 'root.md'), '# Root sentinel\n');
       await waitWithinTestBudget(
-        "the 'root' sentinel update DiskEvent that proves the watcher is live",
-        () => events.some((e) => e.kind === 'update' && e.docName === 'root'),
+        "the 'root.md' sentinel update DiskEvent that proves the watcher is live",
+        () => events.some((e) => e.kind === 'update' && e.documentPath === 'root.md'),
         { timeoutMs: 15_000, pollMs: 40 },
       );
       expect(
-        events.some((e) => 'docName' in e && String(e.docName).startsWith('node_modules')),
-      ).toBe(false);
-    } finally {
-      await handle.unsubscribe();
-    }
-  });
-});
-
-describe('chokidar backend — templates-as-content watching (forceBackend)', () => {
-  let tmpDir: string;
-  let contentDir: string;
-
-  beforeEach(async () => {
-    tmpDir = await mkdtemp(resolve(tmpdir(), 'ok-chokidar-template-'));
-    contentDir = resolve(tmpDir, 'content');
-    mkdirSync(contentDir, { recursive: true });
-    lastKnownHash.clear();
-    writeTracker.clear();
-  });
-
-  afterEach(async () => {
-    await rm(tmpDir, { recursive: true, force: true });
-  });
-
-  test('a template created in a brand-new .ok/templates folder dispatches a DiskEvent', async () => {
-    const filter = createContentFilter({ projectDir: tmpDir, contentDir });
-    const events: DiskEvent[] = [];
-    const handle = await startWatcher(contentDir, async (e) => void events.push(e), filter, {
-      forceBackend: 'chokidar',
-    });
-    try {
-      const target = resolve(contentDir, 'notes', '.ok', 'templates', 'standup.md');
-      mkdirSync(resolve(target, '..'), { recursive: true });
-      const src = '---\ntitle: Standup\ndescription: a standup template\n---\n\n# {{date}}\n';
-      await waitWithinTestBudget(
-        "a create or update DiskEvent for 'notes/.ok/templates/standup'",
-        () => {
-          writeFileSync(target, src);
-          return events.some(
-            (e) =>
-              (e.kind === 'create' || e.kind === 'update') &&
-              e.docName === 'notes/.ok/templates/standup',
-          );
-        },
-        { timeoutMs: 6_000, pollMs: 40 },
-      );
-      expect(
         events.some(
-          (e) =>
-            (e.kind === 'create' || e.kind === 'update') &&
-            e.docName === 'notes/.ok/templates/standup',
+          (e) => 'documentPath' in e && String(e.documentPath).startsWith('node_modules'),
         ),
-      ).toBe(true);
-    } finally {
-      await handle.unsubscribe();
-    }
-  });
-
-  test('conflict markers in a template file dispatch a conflict DiskEvent', async () => {
-    mkdirSync(resolve(contentDir, '.ok', 'templates'), { recursive: true });
-    const filter = createContentFilter({ projectDir: tmpDir, contentDir });
-    const events: DiskEvent[] = [];
-    const handle = await startWatcher(contentDir, async (e) => void events.push(e), filter, {
-      forceBackend: 'chokidar',
-    });
-    try {
-      const target = resolve(contentDir, '.ok', 'templates', 'daily.md');
-      const conflicted = '# Daily\n\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> branch\n';
-      writeFileSync(target, conflicted);
-      await waitWithinTestBudget(
-        "a conflict DiskEvent for '.ok/templates/daily'",
-        () => events.some((e) => e.kind === 'conflict' && e.docName === '.ok/templates/daily'),
-        { timeoutMs: 6_000, pollMs: 40 },
-      );
-      expect(events).toContainEqual(
-        expect.objectContaining({ kind: 'conflict', docName: '.ok/templates/daily' }),
-      );
+      ).toBe(false);
     } finally {
       await handle.unsubscribe();
     }
@@ -411,7 +342,7 @@ describe('chokidar backend — deletion roles with overlapping indexes', () => {
     await runNativeDeleteCase(contentDir, events, batches, terminal, async (handle) => {
       expect(nativeTap.watcher).not.toBeNull();
       expect(handle.getFolderIndex().has('entry.md')).toBe(true);
-      expect(handle.getFileIndex().has('entry')).toBe(false);
+      expect(handle.getFileIndex().has('entry.md')).toBe(false);
 
       rmdirSync(entry);
       await folderDelete.seen.promise;
@@ -420,11 +351,11 @@ describe('chokidar backend — deletion roles with overlapping indexes', () => {
       handle.mutateFileIndex({
         kind: 'create',
         path: entry,
-        docName: 'entry',
+        documentPath: 'entry.md',
         content: '# Replacement\n',
       });
       expect(handle.getFolderIndex().has('entry.md')).toBe(true);
-      expect(handle.getFileIndex().get('entry')?.canonicalPath).toBe(entry);
+      expect(handle.getFileIndex().get('entry.md')?.canonicalPath).toBe(entry);
       expect(readFileSync(entry, 'utf8')).toBe('# Replacement\n');
 
       unlinkSync(tail);
@@ -445,10 +376,10 @@ describe('chokidar backend — deletion roles with overlapping indexes', () => {
         expect.objectContaining({ kind: 'file-delete', relativePath: 'tail.png' }),
       );
       expect
-        .soft(events.some((event) => event.kind === 'delete' && event.docName === 'entry'))
+        .soft(events.some((event) => event.kind === 'delete' && event.documentPath === 'entry.md'))
         .toBe(false);
       expect(handle.getFolderIndex().has('entry.md')).toBe(false);
-      expect.soft(new Map(handle.getAllFilesIndex()).get('entry')?.canonicalPath).toBe(entry);
+      expect.soft(new Map(handle.getAllFilesIndex()).get('entry.md')?.canonicalPath).toBe(entry);
       expect(readFileSync(entry, 'utf8')).toBe('# Replacement\n');
     });
   });
@@ -467,7 +398,7 @@ describe('chokidar backend — deletion roles with overlapping indexes', () => {
 
     await runNativeDeleteCase(contentDir, events, batches, terminal, async (handle) => {
       expect(nativeTap.watcher).not.toBeNull();
-      expect(handle.getFileIndex().get('entry')?.canonicalPath).toBe(entry);
+      expect(handle.getFileIndex().get('entry.md')?.canonicalPath).toBe(entry);
       expect(handle.getFolderIndex().has('entry.md')).toBe(false);
 
       unlinkSync(entry);
@@ -476,9 +407,9 @@ describe('chokidar backend — deletion roles with overlapping indexes', () => {
       mkdirSync(entry);
       writeFileSync(child, '# Live child\n');
       await handle.rescanFromDisk();
-      expect(handle.getFileIndex().get('entry')?.canonicalPath).toBe(entry);
+      expect(handle.getFileIndex().get('entry.md')?.canonicalPath).toBe(entry);
       expect(handle.getFolderIndex().has('entry.md')).toBe(true);
-      expect(handle.getFileIndex().get('entry.md/child')?.canonicalPath).toBe(child);
+      expect(handle.getFileIndex().get('entry.md/child.md')?.canonicalPath).toBe(child);
       expect(readFileSync(child, 'utf8')).toBe('# Live child\n');
 
       unlinkSync(tail);
@@ -492,7 +423,9 @@ describe('chokidar backend — deletion roles with overlapping indexes', () => {
       ]);
 
       expect(batches.some((batch) => batch.includes(entry) && batch.includes(tail))).toBe(true);
-      expect(events).toContainEqual(expect.objectContaining({ kind: 'delete', docName: 'entry' }));
+      expect(events).toContainEqual(
+        expect.objectContaining({ kind: 'delete', documentPath: 'entry.md' }),
+      );
       expect(events).toContainEqual(
         expect.objectContaining({ kind: 'file-delete', relativePath: 'tail.png' }),
       );
@@ -504,12 +437,16 @@ describe('chokidar backend — deletion roles with overlapping indexes', () => {
         )
         .toBe(false);
       expect
-        .soft(events.some((event) => event.kind === 'delete' && event.docName === 'entry.md/child'))
+        .soft(
+          events.some(
+            (event) => event.kind === 'delete' && event.documentPath === 'entry.md/child.md',
+          ),
+        )
         .toBe(false);
-      expect(new Map(handle.getAllFilesIndex()).has('entry')).toBe(false);
+      expect(new Map(handle.getAllFilesIndex()).has('entry.md')).toBe(false);
       expect.soft(handle.getFolderIndex().has('entry.md')).toBe(true);
       expect
-        .soft(new Map(handle.getAllFilesIndex()).get('entry.md/child')?.canonicalPath)
+        .soft(new Map(handle.getAllFilesIndex()).get('entry.md/child.md')?.canonicalPath)
         .toBe(child);
       expect(readFileSync(child, 'utf8')).toBe('# Live child\n');
     });

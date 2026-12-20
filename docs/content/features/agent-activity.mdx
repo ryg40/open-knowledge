@@ -1,32 +1,35 @@
 ---
 title: Agent activity
 icon: LuActivity
-description: See every file an agent edits in a session, with per-edit diffs and selective rollback.
+description: Follow an agent as it edits pages and see who made each change.
 ---
 
-Agent activity shows all edits made by an agent during its current editing session. It is built for quick review: see which files changed, inspect each edit, and undo any agent work you do not want to keep.
+Click an agent's avatar to watch its edits. To review earlier changes or restore a page, open the [timeline](./timeline-and-recovery.mdx).
 
-## Open agent activity
+## Find an agent
 
-Avatar icons will appear on the right of the header at the top of the window (in its [**More actions**](/docs/features/editor#when-the-header-runs-out-of-room) menu when the header is full) whenever an agent or a human has the document open. Agents working in other documents appear in an adjacent group. You can click on any agent's avatar icon to open the activity panel for that agent.
+Look on the right of the header. People and agents with the current page open appear first. If you don't see the agent, check the **+N** button or [**More actions**](./editor.mdx#when-the-header-runs-out-of-room). A file shared on its own has no agent avatars.
 
-The activity panel displays the list of files that the agent has edited in the current session.
+An avatar represents a session. An agent using MCP and the CLI in the same session has one avatar. Without a session ID, OpenKnowledge groups edits by person and agent name.
 
-## What you can see
+In a local brain, an MCP agent disappears ten minutes after the last tool call to that brain. A new call brings it back.
 
-The activity panel groups edits by file. Each file row shows the total additions and deletions made by the agent.
+## Follow an agent
 
-Expand a file to see individual edits. Each edit has its own additions, deletions, timestamp, and diff.
+While **Following** shows the agent's name, OpenKnowledge opens each page the agent edits and scrolls to the change.
 
-## Undo agent edits
+To stop, click **Following** or the avatar again. Clicking, scrolling or pressing a key outside the chat also stops following.
 
-While an agent's session is still active, you can undo:
+### Automatic following
 
-- The agent's latest edit in a file
-- All edits made by an agent in a file at once
+By default, sending a message follows that agent until it finishes replying. An agent editing the page you're reading can also start a follow if your cursor is outside the page and you're following nobody else.
 
-Activity history lives only as long as the agent's session: shortly after the agent disconnects, the panel and the agent's avatar clear. Use the [timeline](/docs/features/timeline-and-recovery) to review and roll back changes from a closed session.
+After you stop, click the avatar or send a message to follow again.
+
+To change this behavior, turn off **Follow the agent's edits** at the top of a chat. On desktop and the hosted web app, you can also find it under **Appearance and editing** in **Settings**. The desktop setting applies across windows. Each browser remembers its own choice.
 
 ## How attribution works
 
-Every edit is attributed to its author — a specific agent, you, an upstream Git sync, or the file system — and recorded in a local edit history. The activity panel is a live view of a single agent session; the timeline is the durable record of who changed what.
+The timeline shows the person or agent responsible for an edit. **OpenKnowledge** marks changes the app made. **Unknown** means the edit has no recorded author.
+
+In a local brain, edits made on disk while the brain is open can appear under your name or as **Outside change**. This includes Git operations and an agent's shell commands. When an in-app agent uses its edit, move or delete tools, the timeline credits the agent.

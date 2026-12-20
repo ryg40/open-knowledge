@@ -1,0 +1,232 @@
+diff --git a/dev/lib/initialize/text.js b/dev/lib/initialize/text.js
+index 7192e70a0972e808d779999e57153bf3ed7bfc3a..39ff02ac628a735cd63416eb323669b52f15267f 100644
+--- a/dev/lib/initialize/text.js
++++ b/dev/lib/initialize/text.js
+@@ -113,30 +113,34 @@ function createResolver(extraResolver) {
+ 
+   /** @type {Resolver} */
+   function resolveAllText(events, context) {
+-    let index = -1
+-    /** @type {number | undefined} */
+-    let enter
+-
+-    // A rather boring computation (to merge adjacent `data` events) which
+-    // improves mm performance by 29%.
+-    while (++index <= events.length) {
+-      if (enter === undefined) {
+-        if (events[index] && events[index][1].type === types.data) {
+-          enter = index
+-          index++
++    let read = 0
++    let write = 0
++
++    while (read < events.length) {
++      const event = events[read]
++
++      if (event[1].type === types.data) {
++        let next = read + 2
++
++        while (next < events.length && events[next][1].type === types.data) {
++          next++
+         }
+-      } else if (!events[index] || events[index][1].type !== types.data) {
+-        // Don’t do anything if there is one data token.
+-        if (index !== enter + 2) {
+-          events[enter][1].end = events[index - 1][1].end
+-          events.splice(enter + 2, index - enter - 2)
+-          index = enter + 2
++
++        if (next !== read + 2) {
++          event[1].end = events[next - 1][1].end
+         }
+ 
+-        enter = undefined
++        events[write++] = event
++        events[write++] = events[read + 1]
++        read = next
++      } else {
++        events[write++] = event
++        read++
+       }
+     }
+ 
++    events.length = write
++
+     return extraResolver ? extraResolver(events, context) : events
+   }
+ }
+diff --git a/lib/initialize/text.js b/lib/initialize/text.js
+index b9383cb721b95c68bd0e684da6cbf441ed82b8eb..a1b685def49d53cf987ab3f5fea158121c37073b 100644
+--- a/lib/initialize/text.js
++++ b/lib/initialize/text.js
+@@ -104,28 +104,23 @@ function createResolver(extraResolver) {
+ 
+   /** @type {Resolver} */
+   function resolveAllText(events, context) {
+-    let index = -1;
+-    /** @type {number | undefined} */
+-    let enter;
+-
+-    // A rather boring computation (to merge adjacent `data` events) which
+-    // improves mm performance by 29%.
+-    while (++index <= events.length) {
+-      if (enter === undefined) {
+-        if (events[index] && events[index][1].type === "data") {
+-          enter = index;
+-          index++;
+-        }
+-      } else if (!events[index] || events[index][1].type !== "data") {
+-        // Don’t do anything if there is one data token.
+-        if (index !== enter + 2) {
+-          events[enter][1].end = events[index - 1][1].end;
+-          events.splice(enter + 2, index - enter - 2);
+-          index = enter + 2;
+-        }
+-        enter = undefined;
++    let read = 0;
++    let write = 0;
++    while (read < events.length) {
++      const event = events[read];
++      if (event[1].type === "data") {
++        let next = read + 2;
++        while (next < events.length && events[next][1].type === "data") next++;
++        if (next !== read + 2) event[1].end = events[next - 1][1].end;
++        events[write++] = event;
++        events[write++] = events[read + 1];
++        read = next;
++      } else {
++        events[write++] = event;
++        read++;
+       }
+     }
++    events.length = write;
+     return extraResolver ? extraResolver(events, context) : events;
+   }
+ }
+diff --git a/dev/lib/create-tokenizer.js b/dev/lib/create-tokenizer.js
+index abd242f2cdd975ab0081394299b3e9194384ce8e..2c648d9267ca9ca4140f56cb219c1bb302e12182 100644
+--- a/dev/lib/create-tokenizer.js
++++ b/dev/lib/create-tokenizer.js
+@@ -76,5 +76,5 @@
+   /** @type {Record<string, number>} */
+-  const columnStart = {}
++  let columnStart = {}
+   /** @type {Array<Construct>} */
+-  const resolveAllConstructs = []
++  let resolveAllConstructs = []
+   /** @type {Array<Chunk>} */
+@@ -91,3 +91,3 @@
+    */
+-  const effects = {
++  let effects = {
+     attempt: constructFactory(onsuccessfulconstruct),
+@@ -153,4 +153,25 @@
+     context.events = resolveAll(resolveAllConstructs, context.events, context)
+-
+-    return context.events
++    const frozen = makeFrozenContext(chunks, parser)
++    const evs = context.events
++
++    for (let i = 0; i < evs.length; i++) {
++      if (evs[i][2] === context) evs[i][2] = frozen
++    }
++
++    context.sliceStream = frozen.sliceStream
++    context.sliceSerialize = frozen.sliceSerialize
++    context.write = undefined
++    context.defineSkip = undefined
++    context.now = undefined
++    context.containerState = undefined
++    context.currentConstruct = undefined
++    state = undefined
++    effects = undefined
++    stack = undefined
++    columnStart = undefined
++    resolveAllConstructs = undefined
++    point = undefined
++    chunks = undefined
++
++    return evs
+   }
+@@ -599,5 +620,17 @@
+   }
+ }
+-
++
++function makeFrozenContext(frozenChunks, parser) {
++  return {parser, sliceStream, sliceSerialize}
++
++  function sliceStream(token) {
++    return sliceChunks(frozenChunks, token)
++  }
++
++  function sliceSerialize(token, expandTabs) {
++    return serializeChunks(sliceStream(token), expandTabs)
++  }
++}
++
+ /**
+  * Get the chunks from a slice of chunks in the range of a token.
+diff --git a/lib/create-tokenizer.js b/lib/create-tokenizer.js
+index 50aded8a5da95a3a2dad07427ba60b8ffcf836f1..8b307997ad67bd4aa7145a6e8bd0d98b18e0864f 100644
+--- a/lib/create-tokenizer.js
++++ b/lib/create-tokenizer.js
+@@ -70,5 +70,5 @@
+   /** @type {Record<string, number>} */
+-  const columnStart = {};
++  let columnStart = {};
+   /** @type {Array<Construct>} */
+-  const resolveAllConstructs = [];
++  let resolveAllConstructs = [];
+   /** @type {Array<Chunk>} */
+@@ -85,3 +85,3 @@
+    */
+-  const effects = {
++  let effects = {
+     attempt: constructFactory(onsuccessfulconstruct),
+@@ -145,3 +145,25 @@
+     context.events = resolveAll(resolveAllConstructs, context.events, context);
+-    return context.events;
++    const frozen = makeFrozenContext(chunks, parser);
++    const evs = context.events;
++
++    for (let i = 0; i < evs.length; i++) {
++      if (evs[i][2] === context) evs[i][2] = frozen;
++    }
++
++    context.sliceStream = frozen.sliceStream;
++    context.sliceSerialize = frozen.sliceSerialize;
++    context.write = undefined;
++    context.defineSkip = undefined;
++    context.now = undefined;
++    context.containerState = undefined;
++    context.currentConstruct = undefined;
++    state = undefined;
++    effects = undefined;
++    stack = undefined;
++    columnStart = undefined;
++    resolveAllConstructs = undefined;
++    point = undefined;
++    chunks = undefined;
++
++    return evs;
+   }
+@@ -510,5 +532,17 @@
+   }
+ }
+-
++
++function makeFrozenContext(frozenChunks, parser) {
++  return { parser, sliceStream, sliceSerialize };
++
++  function sliceStream(token) {
++    return sliceChunks(frozenChunks, token);
++  }
++
++  function sliceSerialize(token, expandTabs) {
++    return serializeChunks(sliceStream(token), expandTabs);
++  }
++}
++
+ /**
+  * Get the chunks from a slice of chunks in the range of a token.

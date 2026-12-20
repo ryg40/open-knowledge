@@ -1,0 +1,153 @@
+import type { beforeSyncPayload } from '@hocuspocus/server';
+import { isManagedArtifactRoom, isReservedBrainStatePath } from '@inkeep/openknowledge-core';
+import type { DocumentPath } from '@inkeep/openknowledge-core/document-path';
+import type { BrainActionAuthority } from '../brain-action-authority.ts';
+import { isManagedArtifactDoc, isSystemDoc } from '../cc1-broadcast.ts';
+import type { ContentFilter } from '../content-filter.ts';
+import { isSupportedDocFile } from '../doc-extensions.ts';
+import { namesDocumentLineage } from '../doc-lineage-guard.ts';
+import type { RuntimeLogger } from '../runtime-logger.ts';
+import {
+  type DocCreateRefusal,
+  type SocketEditWriter,
+  UnregisteredDocumentEditError,
+} from './providers.ts';
+
+export interface FirstEdit {
+  readonly documentName: DocumentPath;
+  readonly writer: SocketEditWriter;
+  readonly connection?: object;
+  readonly authority?: BrainActionAuthority;
+}
+
+type FirstEditPageRefusal =
+  | 'invalid-path'
+  | 'outside-content'
+  | 'reserved-name'
+  | 'reserved-path'
+  | 'outside-scope';
+
+type FirstEditCreateRefusal =
+  | 'unavailable'
+  | FirstEditPageRefusal
+  | Exclude<DocCreateRefusal, 'duplicate'>
+  | 'case-clash';
+
+type FirstEditRefusal =
+  | FirstEditCreateRefusal
+  | 'read-only'
+  | 'foreign-lineage'
+  | 'still-unregistered';
+
+export type FirstEditCreateResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: FirstEditCreateRefusal };
+
+const foreignLineageRefusals = new WeakSet<UnregisteredDocumentEditError>();
+
+export function isForeignLineageRefusal(error: unknown): boolean {
+  return error instanceof UnregisteredDocumentEditError && foreignLineageRefusals.has(error);
+}
+
+const FIRST_EDIT_VIEW_CONTEXT_KEY = 'okFirstEditView';
+
+export function firstEditViewContext(): Record<string, true> {
+  return { [FIRST_EDIT_VIEW_CONTEXT_KEY]: true };
+}
+
+export function isFirstEditView(context: unknown): boolean {
+  return (
+    typeof context === 'object' &&
+    context !== null &&
+    (context as Record<string, unknown>)[FIRST_EDIT_VIEW_CONTEXT_KEY] === true
+  );
+}
+
+export function reservedPageNameRefusal(
+  path: string,
+): 'reserved-name' | 'reserved-path' | undefined {
+  if (isSystemDoc(path)) return 'reserved-name';
+  if (isReservedBrainStatePath(path) || isManagedArtifactRoom(path)) return 'reserved-path';
+  return undefined;
+}
+
+export function pageInScope(
+  filter: Pick<ContentFilter, 'isExcluded' | 'isDirExcluded'>,
+  path: DocumentPath,
+): boolean {
+  if (filter.isExcluded(path)) return false;
+  const segments = path.split('/');
+  for (let depth = 1; depth < segments.length; depth++)
+    if (filter.isDirExcluded(segments.slice(0, depth).join('/'))) return false;
+  return true;
+}
+
+export function isPageDocumentName(name: string): boolean {
+  return isSupportedDocFile(name) && !isManagedArtifactDoc(name);
+}
+
+export function createPagesOnFirstEdit(
+  beforeSync: (payload: beforeSyncPayload) => Promise<unknown> | undefined,
+  createOnFirstEdit: (edit: FirstEdit) => Promise<FirstEditCreateResult>,
+  log: Pick<RuntimeLogger, 'error' | 'warn'>,
+): (payload: beforeSyncPayload) => Promise<unknown> {
+  const creating = new Map<DocumentPath, Promise<FirstEditCreateResult>>();
+  const createOnce = (edit: FirstEdit): Promise<FirstEditCreateResult> => {
+    let pending = creating.get(edit.documentName);
+    if (!pending) {
+      pending = createOnFirstEdit(edit)
+        .catch((err: unknown) => {
+          log.error(
+            { err, documentName: edit.documentName },
+            'creating a page on its first edit failed',
+          );
+          throw err;
+        })
+        .finally(() => creating.delete(edit.documentName));
+      creating.set(edit.documentName, pending);
+    }
+    return pending;
+  };
+  const refuse = (
+    documentName: DocumentPath,
+    reason: FirstEditRefusal,
+    error: UnregisteredDocumentEditError,
+  ): never => {
+    log.warn({ documentName, reason }, 'refused to create a page on its first edit');
+    throw error;
+  };
+  return async (payload) => {
+    try {
+      return await beforeSync(payload);
+    } catch (error) {
+      if (
+        !(error instanceof UnregisteredDocumentEditError) ||
+        error.documentName !== payload.documentName
+      )
+        throw error;
+      const { documentName } = error;
+      if (payload.connection.readOnly) return refuse(documentName, 'read-only', error);
+      if (namesDocumentLineage(payload.payload)) {
+        foreignLineageRefusals.add(error);
+        return refuse(documentName, 'foreign-lineage', error);
+      }
+      const created = await createOnce({
+        documentName,
+        writer: error.writer,
+        connection: payload.connection,
+        authority: error.authority,
+      });
+      if (!created.ok) return refuse(documentName, created.reason, error);
+      try {
+        return await beforeSync(payload);
+      } catch (retryError) {
+        if (
+          retryError instanceof UnregisteredDocumentEditError &&
+          retryError.documentName === documentName
+        )
+          return refuse(documentName, 'still-unregistered', retryError);
+        throw retryError;
+      }
+    }
+  };
+}

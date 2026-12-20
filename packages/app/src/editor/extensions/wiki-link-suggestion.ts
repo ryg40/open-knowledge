@@ -1,29 +1,31 @@
+import { wikiLinkStem } from '@inkeep/openknowledge-core/constants/doc-extensions';
 import {
-  BacklinksSuccessSchema,
-  ForwardLinksSuccessSchema,
-  PageHeadingsSuccessSchema,
-  PagesSuccessSchema,
-  ProblemDetailsSchema,
-} from '@inkeep/open-knowledge-core/schemas/api';
-import {
-  createWorkspaceSearchCorpus,
-  createWorkspaceSearchDocument,
-  MAX_WORKSPACE_SEARCH_LIMIT,
-  searchWorkspaceCorpus,
-  type WorkspaceSearchCorpus,
-  type WorkspaceSearchKind,
-} from '@inkeep/open-knowledge-core/search/workspace-search';
-import { isHiddenDocName } from '@inkeep/open-knowledge-core/util/doc-name';
-import type { HeadingEntry } from '@inkeep/open-knowledge-core/utils/slug';
+  type BrainSearchCorpus,
+  type BrainSearchDocument,
+  type BrainSearchKind,
+  createBrainSearchCorpus,
+  createBrainSearchDocument,
+  MAX_BRAIN_SEARCH_LIMIT,
+  searchBrainCorpus,
+} from '@inkeep/openknowledge-core/search/brain-search';
+import { isHiddenPath } from '@inkeep/openknowledge-core/util/doc-name';
+import type { HeadingEntry } from '@inkeep/openknowledge-core/utils/slug';
+import { wikiLinkTargetForPage } from '@inkeep/openknowledge-core/utils/wiki-link-resolve';
+import { t } from '@lingui/core/macro';
 import type { Editor } from '@tiptap/core';
 import type { ResolvedPos } from '@tiptap/pm/model';
 import { PluginKey } from '@tiptap/pm/state';
 import { ReactRenderer } from '@tiptap/react';
 import Suggestion, { type SuggestionKeyDownProps, type SuggestionProps } from '@tiptap/suggestion';
-import { fetchDocumentListShared } from '@/lib/documents-fetch';
-import { HttpResponseParseError } from '../http-client';
+import { BrainApiUnavailableError } from '@/lib/brain-api-support';
+import { hasLinkGraph } from '@/lib/brain-capabilities';
+import { brainSetupUnavailableCopy } from '@/lib/cloud-connection-copy';
+import { listWikiLinkTargetHeadings } from '@/lib/document-versions-client';
+import { type DocumentListing, fetchDocumentListShared } from '@/lib/documents-fetch';
+import { listBacklinks, listForwardLinks } from '@/lib/link-graph-client';
+import { readLocalSingleFileHost } from '@/lib/local-single-file-host';
 import { WikiLinkSuggestionMenu } from '../wiki-link-suggestion/WikiLinkSuggestionMenu';
-import { getEditorDocName } from './doc-context';
+import { getEditorPath } from './doc-context';
 import { suggestionAllow } from './suggestion-allow';
 import {
   createSuggestionPopup,
@@ -36,15 +38,17 @@ export const wikiLinkSuggestionKey = new PluginKey('wikiLinkSuggestion');
 
 export interface PageItem {
   kind?: 'page' | 'asset' | 'folder';
-  docName: string;
+  documentPath: string;
   title: string;
 }
 
 export type WikiLinkSuggestionItem =
-  | { kind: 'page'; docName: string; title: string }
+  | { kind: 'page'; documentPath: string; title: string }
   | { kind: 'asset'; target: string; path: string; title: string }
-  | { kind: 'create'; docName: string; title: string; actionLabel: string }
-  | { kind: 'anchor'; docName: string; level: number; text: string; slug: string };
+  | { kind: FallbackRowKind; documentPath: string; title: string; actionLabel: string }
+  | { kind: 'anchor'; documentPath: string; level: number; text: string; slug: string };
+
+export type FallbackRowKind = 'create' | 'link';
 
 interface ParsedQuery {
   mode: 'page' | 'anchor';
@@ -55,13 +59,13 @@ interface ParsedQuery {
 const MAX_ITEMS = 8;
 
 export interface WikiLinkContext {
-  currentDocName: string | null;
-  connectedDocNames: ReadonlySet<string>;
+  currentPath: string | null;
+  connectedPaths: ReadonlySet<string>;
 }
 
 const EMPTY_WIKI_LINK_CONTEXT: WikiLinkContext = {
-  currentDocName: null,
-  connectedDocNames: new Set(),
+  currentPath: null,
+  connectedPaths: new Set(),
 };
 
 const SKILL_FOLDER_SEGMENTS: ReadonlySet<string> = new Set(['.agents', '.claude', '.cursor']);
@@ -70,16 +74,16 @@ const SKILL_FOLDER_PENALTY = 200;
 const LINK_GRAPH_BOOST = 100;
 const CURRENT_PAGE_BOOST = 50;
 
-export function isSkillFolderDoc(docName: string): boolean {
-  return docName.split('/').some((segment) => SKILL_FOLDER_SEGMENTS.has(segment));
+export function isSkillFolderDoc(documentPath: string): boolean {
+  return documentPath.split('/').some((segment) => SKILL_FOLDER_SEGMENTS.has(segment));
 }
 
-export function autocompleteBoost(docName: string, context: WikiLinkContext): number {
+export function autocompleteBoost(documentPath: string, context: WikiLinkContext): number {
   let boost = 0;
-  if (isSkillFolderDoc(docName)) boost -= SKILL_FOLDER_PENALTY;
-  if (context.currentDocName !== null && docName === context.currentDocName) {
+  if (isSkillFolderDoc(documentPath)) boost -= SKILL_FOLDER_PENALTY;
+  if (context.currentPath !== null && documentPath === context.currentPath) {
     boost += CURRENT_PAGE_BOOST;
-  } else if (context.connectedDocNames.has(docName)) {
+  } else if (context.connectedPaths.has(documentPath)) {
     boost += LINK_GRAPH_BOOST;
   }
   return boost;
@@ -88,7 +92,7 @@ export function autocompleteBoost(docName: string, context: WikiLinkContext): nu
 interface SuggestionSearchCorpus<T> {
   fingerprint: string;
   byId: ReadonlyMap<string, T>;
-  corpus: WorkspaceSearchCorpus;
+  corpus: BrainSearchCorpus;
 }
 
 const PAGE_SEARCH_CORPUS_CACHE_SLOTS = 2;
@@ -111,42 +115,64 @@ export function filterPages(
   pages: PageItem[],
   query: string,
   context: WikiLinkContext = EMPTY_WIKI_LINK_CONTEXT,
+  limit: number = MAX_ITEMS,
 ): PageItem[] {
   if (!query) {
     return pages
-      .map((page, index) => ({ page, index, boost: autocompleteBoost(page.docName, context) }))
+      .map((page, index) => ({ page, index, boost: autocompleteBoost(page.documentPath, context) }))
       .sort((a, b) => b.boost - a.boost || a.index - b.index)
-      .slice(0, MAX_ITEMS)
+      .slice(0, limit)
       .map((entry) => entry.page);
   }
   const searchCorpus = getCachedPageSearchCorpus(pages);
-  return searchWorkspaceCorpus(searchCorpus.corpus, query, {
+  return searchBrainCorpus(searchCorpus.corpus, query, {
     intent: 'autocomplete',
     scopes: ['page', 'folder', 'file'],
-    limit: MAX_WORKSPACE_SEARCH_LIMIT,
+    limit: MAX_BRAIN_SEARCH_LIMIT,
   })
-    .map((result) => ({
-      result,
-      adjusted: result.score + autocompleteBoost(result.document.path, context),
-    }))
+    .flatMap((result) => {
+      const page = searchCorpus.byId.get(result.document.id);
+      return page === undefined
+        ? []
+        : [
+            {
+              page,
+              result,
+              adjusted: result.score + autocompleteBoost(page.documentPath, context),
+            },
+          ];
+    })
     .sort(
       (a, b) =>
         b.adjusted - a.adjusted || a.result.document.path.localeCompare(b.result.document.path),
     )
-    .slice(0, MAX_ITEMS)
-    .map((entry) => searchCorpus.byId.get(entry.result.document.id))
-    .filter((page) => !!page);
+    .slice(0, limit)
+    .map((entry) => entry.page);
 }
 
-function pageSearchKind(item: PageItem): WorkspaceSearchKind {
+function pageSearchKind(item: PageItem): BrainSearchKind {
   if (item.kind === 'folder') return 'folder';
   if (item.kind === 'asset') return 'file';
   return 'page';
 }
 
+function pageSearchId(item: PageItem): string {
+  return `${pageSearchKind(item)}:${item.documentPath}`;
+}
+
+function pageSearchDocument(item: PageItem): BrainSearchDocument {
+  const kind = pageSearchKind(item);
+  const document = createBrainSearchDocument({
+    kind,
+    path: kind === 'page' ? wikiLinkStem(item.documentPath) : item.documentPath,
+    title: item.title,
+  });
+  return { ...document, id: pageSearchId(item) };
+}
+
 function getCachedPageSearchCorpus(pages: readonly PageItem[]): SuggestionSearchCorpus<PageItem> {
   const fingerprint = pages
-    .map((page) => `${page.kind ?? 'page'}\u0000${page.docName}\u0000${page.title}`)
+    .map((page) => `${page.kind ?? 'page'}\u0000${page.documentPath}\u0000${page.title}`)
     .join('\u0001');
   const cached = cachedPageSearchCorpora.get(fingerprint);
   if (cached) {
@@ -156,16 +182,8 @@ function getCachedPageSearchCorpus(pages: readonly PageItem[]): SuggestionSearch
   }
   const built: SuggestionSearchCorpus<PageItem> = {
     fingerprint,
-    byId: new Map(pages.map((page) => [`${pageSearchKind(page)}:${page.docName}`, page])),
-    corpus: createWorkspaceSearchCorpus(
-      pages.map((page) =>
-        createWorkspaceSearchDocument({
-          kind: pageSearchKind(page),
-          path: page.docName,
-          title: page.title,
-        }),
-      ),
-    ),
+    byId: new Map(pages.map((page) => [pageSearchId(page), page])),
+    corpus: createBrainSearchCorpus(pages.map(pageSearchDocument)),
   };
   cachedPageSearchCorpora.set(fingerprint, built);
   while (cachedPageSearchCorpora.size > PAGE_SEARCH_CORPUS_CACHE_SLOTS) {
@@ -186,9 +204,9 @@ function getCachedHeadingSearchCorpus(
   cachedHeadingSearchCorpus = {
     fingerprint,
     byId: new Map(headings.map((heading) => [`page:${heading.slug}`, heading])),
-    corpus: createWorkspaceSearchCorpus(
+    corpus: createBrainSearchCorpus(
       headings.map((heading) =>
-        createWorkspaceSearchDocument({
+        createBrainSearchDocument({
           kind: 'page',
           path: heading.slug,
           title: heading.text,
@@ -202,7 +220,7 @@ function getCachedHeadingSearchCorpus(
 export function filterHeadings(headings: HeadingEntry[], anchorQuery: string): HeadingEntry[] {
   if (!anchorQuery) return headings.slice(0, MAX_ITEMS);
   const searchCorpus = getCachedHeadingSearchCorpus(headings);
-  return searchWorkspaceCorpus(searchCorpus.corpus, anchorQuery, {
+  return searchBrainCorpus(searchCorpus.corpus, anchorQuery, {
     intent: 'autocomplete',
     limit: MAX_ITEMS,
   })
@@ -214,6 +232,7 @@ export function buildSuggestionItems(
   pages: PageItem[],
   query: string,
   context: WikiLinkContext = EMPTY_WIKI_LINK_CONTEXT,
+  fallbackRow: FallbackRowKind = 'create',
 ): WikiLinkSuggestionItem[] {
   const filtered = filterPages(pages, query, context).filter((item) => item.kind !== 'folder');
   if (filtered.length > 0) {
@@ -221,35 +240,39 @@ export function buildSuggestionItems(
       item.kind === 'asset'
         ? {
             kind: 'asset',
-            target: item.docName,
-            path: item.docName.replace(/^\//, ''),
+            target: item.documentPath,
+            path: item.documentPath.replace(/^\//, ''),
             title: item.title,
           }
-        : { kind: 'page', docName: item.docName, title: item.title },
+        : { kind: 'page', documentPath: item.documentPath, title: item.title },
     );
   }
 
   const attrs = buildUnresolvedWikiLinkAttrs(query);
   if (!attrs) return [];
 
+  const title = query.trim();
   return [
     {
-      kind: 'create',
-      docName: attrs.target,
-      title: query.trim(),
-      actionLabel: `Insert unresolved link "${query.trim()}"`,
+      kind: fallbackRow,
+      documentPath: attrs.target,
+      title,
+      actionLabel:
+        fallbackRow === 'link'
+          ? t`Insert link to “${title}”`
+          : t`Insert unresolved link "${title}"`,
     },
   ];
 }
 
 export function buildAnchorItems(
-  docName: string,
+  documentPath: string,
   headings: HeadingEntry[],
   anchorQuery: string,
 ): WikiLinkSuggestionItem[] {
   return filterHeadings(headings, anchorQuery).map((h) => ({
     kind: 'anchor',
-    docName,
+    documentPath,
     level: h.level,
     text: h.text,
     slug: h.slug,
@@ -290,148 +313,71 @@ export interface FetchPagesOptions {
 }
 
 export async function fetchPages(options: FetchPagesOptions = {}): Promise<PageItem[]> {
-  const r = await fetch('/api/pages');
-  let body: unknown;
-  try {
-    body = await r.json();
-  } catch (cause) {
-    throw new HttpResponseParseError('Pages response was not JSON', {
-      cause,
-      status: r.status,
-    });
-  }
-  if (!r.ok) {
-    const problem = ProblemDetailsSchema.safeParse(body);
-    throw new Error(problem.success ? problem.data.title : `/api/pages responded with ${r.status}`);
-  }
-  const success = PagesSuccessSchema.safeParse(body);
-  if (!success.success) {
-    console.warn('[wiki-link-suggestion] /api/pages response schema drift:', success.error);
-    return [];
-  }
-  const pages: PageItem[] = success.data.pages.map((page) => ({
-    kind: 'page',
-    docName: page.docName,
-    title: page.title,
-  }));
-
-  let docData: { documents?: Array<{ kind?: string; path?: string }> };
-  try {
-    const { ok, status, body } = await fetchDocumentListShared();
-    if (!ok) {
-      console.warn('[wiki-link-suggestion] /api/documents responded with', status);
-      return pages;
-    }
-    docData = (body ?? {}) as { documents?: Array<{ kind?: string; path?: string }> };
-    if (!Array.isArray(docData.documents)) return pages;
-  } catch (err) {
-    console.warn('[wiki-link-suggestion] Failed to fetch referenced assets:', err);
-    return pages;
-  }
-
-  const assets = docData.documents
-    .filter((entry): entry is { kind: 'asset'; path: string } => {
-      return entry.kind === 'asset' && typeof entry.path === 'string' && entry.path.length > 0;
-    })
-    .map((asset): PageItem => {
-      const title = asset.path.split('/').pop() ?? asset.path;
-      return { kind: 'asset', docName: `/${asset.path}`, title };
-    });
-
-  const files = docData.documents
-    .filter((entry): entry is { kind: 'file'; path: string } => {
-      return (
-        entry.kind === 'file' &&
-        typeof entry.path === 'string' &&
-        entry.path.length > 0 &&
-        !isHiddenDocName(entry.path)
-      );
-    })
-    .map((file): PageItem => {
-      const title = file.path.split('/').pop() ?? file.path;
-      return { kind: 'asset', docName: `/${file.path}`, title };
-    });
-
-  if (!options.includeFolders) return [...pages, ...assets, ...files];
-
-  const folders = docData.documents
-    .filter((entry): entry is { kind: 'folder'; path: string } => {
-      return entry.kind === 'folder' && typeof entry.path === 'string' && entry.path.length > 0;
-    })
-    .map((folder): PageItem => {
-      const title = folder.path.split('/').pop() ?? folder.path;
-      return { kind: 'folder', docName: folder.path, title };
-    });
-
-  return [...pages, ...assets, ...files, ...folders];
+  const { entries } = await fetchDocumentListShared();
+  return pageItemsOf(entries, options);
 }
 
-export async function fetchHeadings(docName: string): Promise<HeadingEntry[]> {
-  const r = await fetch(`/api/page-headings?docName=${encodeURIComponent(docName)}`);
-  let body: unknown;
-  try {
-    body = await r.json();
-  } catch (cause) {
-    throw new HttpResponseParseError('Page headings response was not JSON', {
-      cause,
-      status: r.status,
-    });
+export function pageItemsOf(
+  entries: DocumentListing['entries'],
+  options: FetchPagesOptions,
+): PageItem[] {
+  const pages: PageItem[] = [];
+  const assets: PageItem[] = [];
+  const files: PageItem[] = [];
+  const folders: PageItem[] = [];
+  for (const entry of entries) {
+    if (entry.kind === 'document') {
+      if (entry.isSymlink === true || typeof entry.documentPath !== 'string') continue;
+      pages.push({
+        kind: 'page',
+        documentPath: entry.documentPath,
+        title: entry.title ?? entry.documentPath,
+      });
+      continue;
+    }
+    if (typeof entry.path !== 'string' || entry.path.length === 0) continue;
+    const title = entry.path.split('/').pop() ?? entry.path;
+    if (entry.kind === 'asset')
+      assets.push({ kind: 'asset', documentPath: `/${entry.path}`, title });
+    else if (entry.kind === 'file' && !isHiddenPath(entry.path))
+      files.push({ kind: 'asset', documentPath: `/${entry.path}`, title });
+    else if (entry.kind === 'folder')
+      folders.push({ kind: 'folder', documentPath: entry.path, title });
   }
-  if (!r.ok) {
-    const problem = ProblemDetailsSchema.safeParse(body);
-    throw new Error(
-      problem.success ? problem.data.title : `/api/page-headings responded with ${r.status}`,
-    );
-  }
-  const success = PageHeadingsSuccessSchema.safeParse(body);
-  if (!success.success) {
-    console.warn('[wiki-link-suggestion] /api/page-headings response schema drift:', success.error);
-    return [];
-  }
-  return success.data.headings ?? [];
+  return options.includeFolders
+    ? [...pages, ...assets, ...files, ...folders]
+    : [...pages, ...assets, ...files];
 }
 
-async function fetchForwardLinkTargets(docName: string): Promise<string[]> {
+async function fetchForwardLinkTargets(documentPath: string): Promise<string[]> {
   try {
-    const r = await fetch(`/api/forward-links?docName=${encodeURIComponent(docName)}`);
-    if (!r.ok) {
-      console.warn('[wiki-link-suggestion] /api/forward-links responded', r.status, docName);
-      return [];
-    }
-    const success = ForwardLinksSuccessSchema.safeParse(await r.json());
-    if (!success.success) return [];
-    return success.data.forwardLinks.flatMap((link) => (link.kind === 'doc' ? [link.docName] : []));
+    const { items } = await listForwardLinks(documentPath);
+    return items.flatMap((link) => (link.kind === 'document' ? [link.path] : []));
   } catch (err) {
     console.warn('[wiki-link-suggestion] Failed to fetch forward links:', err);
     return [];
   }
 }
 
-async function fetchBacklinkSources(docName: string): Promise<string[]> {
+async function fetchBacklinkSources(documentPath: string): Promise<string[]> {
   try {
-    const r = await fetch(`/api/backlinks?docName=${encodeURIComponent(docName)}`);
-    if (!r.ok) {
-      console.warn('[wiki-link-suggestion] /api/backlinks responded', r.status, docName);
-      return [];
-    }
-    const success = BacklinksSuccessSchema.safeParse(await r.json());
-    if (!success.success) return [];
-    return success.data.backlinks.map((link) => link.source);
+    const { items } = await listBacklinks(documentPath);
+    return items.map((link) => link.path);
   } catch (err) {
     console.warn('[wiki-link-suggestion] Failed to fetch backlinks:', err);
     return [];
   }
 }
 
-export async function loadWikiLinkContext(currentDocName: string | null): Promise<WikiLinkContext> {
-  if (!currentDocName) return EMPTY_WIKI_LINK_CONTEXT;
+export async function loadWikiLinkContext(currentPath: string | null): Promise<WikiLinkContext> {
+  if (!currentPath || !hasLinkGraph()) return EMPTY_WIKI_LINK_CONTEXT;
   const [outgoing, incoming] = await Promise.all([
-    fetchForwardLinkTargets(currentDocName),
-    fetchBacklinkSources(currentDocName),
+    fetchForwardLinkTargets(currentPath),
+    fetchBacklinkSources(currentPath),
   ]);
-  const connectedDocNames = new Set<string>([...outgoing, ...incoming]);
-  connectedDocNames.delete(currentDocName);
-  return { currentDocName, connectedDocNames };
+  const connectedPaths = new Set<string>([...outgoing, ...incoming]);
+  connectedPaths.delete(currentPath);
+  return { currentPath, connectedPaths };
 }
 
 export function configureWikiLinkSuggestion(editor: Editor) {
@@ -460,13 +406,17 @@ export function configureWikiLinkSuggestion(editor: Editor) {
         if (!cachedHeadings.has(pageTarget) && anchorFetchingFor !== pageTarget) {
           anchorFetchingFor = pageTarget;
           try {
-            const headings = await fetchHeadings(pageTarget);
+            const headings = await listWikiLinkTargetHeadings(pageTarget);
             cachedHeadings.set(pageTarget, headings);
             anchorFetchError = null;
           } catch (err) {
-            console.error('[wiki-link-suggestion] Failed to fetch headings:', err);
             cachedHeadings.set(pageTarget, []);
-            anchorFetchError = `Failed to load headings for ${pageTarget}. Press Escape and type [[ again to retry.`;
+            if (err instanceof BrainApiUnavailableError && err.reason === 'brain-setting-up') {
+              anchorFetchError = brainSetupUnavailableCopy();
+            } else {
+              console.error('[wiki-link-suggestion] Failed to fetch headings:', err);
+              anchorFetchError = t`Failed to load headings for ${pageTarget}. Press Escape and type [[ again to retry.`;
+            }
           } finally {
             anchorFetchingFor = null;
           }
@@ -477,7 +427,7 @@ export function configureWikiLinkSuggestion(editor: Editor) {
 
       if (!pagesLoaded) {
         pagesPromise ||= fetchPages();
-        contextPromise ||= loadWikiLinkContext(getEditorDocName(editor));
+        contextPromise ||= loadWikiLinkContext(getEditorPath(editor));
         const [pagesResult, contextResult] = await Promise.allSettled([
           pagesPromise,
           contextPromise,
@@ -488,7 +438,9 @@ export function configureWikiLinkSuggestion(editor: Editor) {
         } else {
           console.error('[wiki-link-suggestion] Failed to fetch pages:', pagesResult.reason);
           fetchError =
-            'Failed to load pages. Press Escape and type [[ again to retry, or continue typing to insert an unresolved link.';
+            readLocalSingleFileHost() === null
+              ? t`Failed to load pages. Press Escape and type [[ again to retry, or continue typing to insert an unresolved link.`
+              : t`Failed to load pages. Press Escape and type [[ again to retry, or continue typing to insert a link.`;
           cachedPages = [];
         }
         if (contextResult.status === 'fulfilled') {
@@ -501,7 +453,12 @@ export function configureWikiLinkSuggestion(editor: Editor) {
         pagesPromise = null;
         contextPromise = null;
       }
-      return buildSuggestionItems(cachedPages, query, cachedContext);
+      return buildSuggestionItems(
+        cachedPages,
+        query,
+        cachedContext,
+        readLocalSingleFileHost() === null ? 'create' : 'link',
+      );
     },
 
     command: ({ editor, range, props: item }) => {
@@ -509,12 +466,21 @@ export function configureWikiLinkSuggestion(editor: Editor) {
         let attrs: { target: string; alias: string | null; anchor: string | null } | null = null;
 
         if (item.kind === 'page') {
-          attrs = { target: item.docName, alias: null, anchor: null };
+          attrs = {
+            target: wikiLinkTargetForPage(
+              item.documentPath,
+              cachedPages
+                .filter((page) => page.kind !== 'folder' && page.kind !== 'asset')
+                .map((page) => page.documentPath),
+            ),
+            alias: null,
+            anchor: null,
+          };
         } else if (item.kind === 'asset') {
           attrs = { target: item.target, alias: item.title, anchor: null };
         } else if (item.kind === 'anchor') {
-          attrs = { target: item.docName, alias: null, anchor: item.slug };
-        } else if (item.kind === 'create') {
+          attrs = { target: item.documentPath, alias: null, anchor: item.slug };
+        } else if (item.kind === 'create' || item.kind === 'link') {
           attrs = buildUnresolvedWikiLinkAttrs(item.title);
         }
 
@@ -552,7 +518,8 @@ export function configureWikiLinkSuggestion(editor: Editor) {
               ? !cachedHeadings.has(pageTarget)
               : !pagesLoaded;
         const items = props.items ?? [];
-        const onlyCreateFallback = items.length === 1 && items[0]?.kind === 'create';
+        const onlyCreateFallback =
+          items.length === 1 && (items[0]?.kind === 'create' || items[0]?.kind === 'link');
         return {
           items,
           query: props.query ?? '',

@@ -1,12 +1,17 @@
 import type { Nodes, Root } from 'mdast';
-import { visit } from 'unist-util-visit';
 import {
   angleDestinationEscapesBackslashBefore,
   angleDestinationReproducesEscapeOf,
   isAsciiPunctuation,
 } from './angle-destination-escapes.ts';
 import { BACKSLASH_ESCAPE_PUA_MARK } from './backslash-escape-guard.ts';
-import { findFencedRegions, findInlineCodeRegions, isInsideFence } from './fence-regions.ts';
+import {
+  findFencedRegions,
+  findInlineCodeRegions,
+  isInsideFence,
+  type SortedRegions,
+} from './fence-regions.ts';
+import { visitMdastNodes } from './mdast-visit.ts';
 
 const GUARD_OPEN = '\uE000';
 const GUARD_CLOSE = '\uE001';
@@ -41,35 +46,34 @@ const HTML_COMMENT_RE = /<!--[\s\S]*?-->/g;
 
 const HTML_CLOSE_TAG_RE = /<\/([a-z][a-z0-9]*)\s*>/g;
 
-const LOWERCASE_HTML_TAG_RE = /<([a-z][a-z0-9]*)(\s[^>]*)?\/?>/g;
-
 const LOWERCASE_JSX_CANONICAL_TAGS = new Set(['img', 'video', 'audio']);
 
 const LOWERCASE_PAIRED_JSX_TAGS = new Set(['mark', 'u', 'ins']);
 
-function countOpenersBefore(
+function indexPairedOpeners(
   source: string,
   tag: string,
-  offset: number,
-  codeRegions: Array<[number, number]>,
+  fencedRegions: SortedRegions,
+  inlineCodeRegions: SortedRegions,
   destinations: AngleDestinationIndex,
-): number {
-  let count = 0;
-  let from = 0;
+): number[] {
+  const openers: number[] = [];
   const needle = `<${tag}`;
-  while (from < offset) {
-    const at = source.indexOf(needle, from);
-    if (at === -1 || at >= offset) break;
-    from = at + needle.length;
+  let gt = source.indexOf('>');
+  for (
+    let at = source.indexOf(needle);
+    at !== -1;
+    at = source.indexOf(needle, at + needle.length)
+  ) {
     if (isReservedOpen(destinations, at)) continue;
     const after = source[at + needle.length];
     if (after !== undefined && after !== '>' && after !== '/' && !/\s/.test(after)) continue;
-    if (isInsideFence(at, codeRegions)) continue;
-    const gt = source.indexOf('>', at);
+    if (isInsideFence(at, fencedRegions) || isInsideFence(at, inlineCodeRegions)) continue;
+    if (gt !== -1 && gt < at) gt = source.indexOf('>', at);
     if (gt !== -1 && source[gt - 1] === '/') continue;
-    count++;
+    openers.push(at);
   }
-  return count;
+  return openers;
 }
 
 const UPPERCASE_CLOSE_TAG_INDEX_RE = /<\/([A-Z][A-Za-z0-9.]*)>/g;
@@ -142,7 +146,8 @@ const DEFINITION_LABEL_SIZE_MAX = 999;
 
 const DEFINITION_LINE_START_RE = /(?<![^\n\r]) {0,3}\[/g;
 
-const TABLE_DELIMITER_ROW_RE = /^[ \t]*\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/;
+const TABLE_DELIMITER_ROW_RE =
+  /^[ \t]*(?:\|[ \t]*)?:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*(?:\|[ \t]*)?$/;
 
 interface AngleDestinationIndex {
   readonly opens: ReadonlySet<number>;
@@ -183,9 +188,7 @@ function lineEndingEnd(offset: number, source: string): number {
 }
 
 function inlineLabelStart(labelEnd: number, result: string): number {
-  let bs = 0;
-  for (let j = labelEnd - 1; j >= 0 && result[j] === '\\'; j--) bs++;
-  if (bs % 2 === 1) return -1;
+  if (isBackslashEscaped(labelEnd, result)) return -1;
 
   const scanFloor = Math.max(0, labelEnd - ANGLE_DEST_SCAN_CAP);
   for (let j = labelEnd - 1; j >= scanFloor; j--) {
@@ -389,19 +392,46 @@ function indexAngleDestinations(source: string): AngleDestinationIndex {
   return { opens, closes, forced };
 }
 
-function hasLiveCloserAfter(
-  source: string,
-  tag: string,
-  offset: number,
-  destinations: AngleDestinationIndex,
-): boolean {
+function lastLiveCloser(source: string, tag: string, destinations: AngleDestinationIndex): number {
   const needle = `</${tag}>`;
-  let at = source.indexOf(needle, offset);
-  while (at !== -1) {
-    if (!isReservedOpen(destinations, at)) return true;
-    at = source.indexOf(needle, at + 1);
+  let last = -1;
+  for (let at = source.indexOf(needle); at !== -1; at = source.indexOf(needle, at + 1)) {
+    if (!isReservedOpen(destinations, at)) last = at;
   }
-  return false;
+  return last;
+}
+
+const LOWERCASE_TAG_NAME_RE = /[a-z][a-z0-9]*/y;
+
+function replaceLowercaseHtmlTags(
+  source: string,
+  replace: (match: string, tag: string, offset: number) => string,
+): string {
+  let result = '';
+  let copied = 0;
+  let closingAngle = source.indexOf('>');
+  const tagEnd = (nameEnd: number): number => {
+    const next = source[nameEnd];
+    if (next === '>') return nameEnd + 1;
+    if (next === '/') return source[nameEnd + 1] === '>' ? nameEnd + 2 : -1;
+    if (next === undefined || !/\s/.test(next)) return -1;
+    if (closingAngle !== -1 && closingAngle < nameEnd) closingAngle = source.indexOf('>', nameEnd);
+    return closingAngle === -1 ? -1 : closingAngle + 1;
+  };
+  let at = source.indexOf('<');
+  while (at !== -1) {
+    LOWERCASE_TAG_NAME_RE.lastIndex = at + 1;
+    const tag = LOWERCASE_TAG_NAME_RE.exec(source)?.[0];
+    const end = tag === undefined ? -1 : tagEnd(at + 1 + tag.length);
+    if (tag === undefined || end === -1) {
+      at = source.indexOf('<', at + 1);
+      continue;
+    }
+    result += source.slice(copied, at) + replace(source.slice(at, end), tag, at);
+    copied = end;
+    at = source.indexOf('<', end);
+  }
+  return result + source.slice(copied);
 }
 
 function guardAngleBrackets(
@@ -527,6 +557,7 @@ export function scanBraceSpans(
   source: string,
   options: { readonly escapeAware: boolean },
 ): { readonly matched: readonly BraceSpan[]; readonly unmatched: readonly number[] } {
+  if (!source.includes('{')) return { matched: [], unmatched: [] };
   const unmatched = unmatchedBraceOpeners(source, options.escapeAware);
   const skip = new Set<number>(unmatched);
   const matched: BraceSpan[] = [];
@@ -615,13 +646,19 @@ export function protectFromMdx(source: string): string {
   });
 
   const exemptedClosers = new Map<string, number>();
-  const codeRegions = [...findFencedRegions(result), ...findInlineCodeRegions(result)];
+  const pairedOpeners = new Map<string, number[]>();
+  const fencedRegions = findFencedRegions(result);
+  const inlineCodeRegions = findInlineCodeRegions(result);
   result = result.replace(HTML_CLOSE_TAG_RE, (match, tag: string, offset: number) => {
     if (angleDestinations.opens.has(offset)) return match;
     if (angleDestinations.forced.has(offset)) return `${GUARD_OPEN}${match.slice(1)}`;
     if (LOWERCASE_PAIRED_JSX_TAGS.has(tag)) {
       const used = exemptedClosers.get(tag) ?? 0;
-      if (used < countOpenersBefore(result, tag, offset, codeRegions, angleDestinations)) {
+      const openers =
+        pairedOpeners.get(tag) ??
+        indexPairedOpeners(result, tag, fencedRegions, inlineCodeRegions, angleDestinations);
+      pairedOpeners.set(tag, openers);
+      if (used < lowerBound(openers, offset)) {
         exemptedClosers.set(tag, used + 1);
         return match;
       }
@@ -629,25 +666,22 @@ export function protectFromMdx(source: string): string {
     return match.replace(/</g, GUARD_OPEN).replace(/>/g, GUARD_CLOSE);
   });
 
-  result = result.replace(
-    LOWERCASE_HTML_TAG_RE,
-    (match, tag: string, _attributes: string | undefined, offset: number) => {
-      if (angleDestinations.opens.has(offset)) return match;
-      if (angleDestinations.forced.has(offset)) {
-        return guardAngleBrackets(match, offset, angleDestinations);
-      }
-      if (LOWERCASE_JSX_CANONICAL_TAGS.has(tag) && match.endsWith('/>')) {
-        return match;
-      }
-      if (LOWERCASE_PAIRED_JSX_TAGS.has(tag)) {
-        return match;
-      }
-      if (tag[0] === tag[0].toLowerCase() && tag[0] !== tag[0].toUpperCase()) {
-        return guardAngleBrackets(match, offset, angleDestinations);
-      }
+  result = replaceLowercaseHtmlTags(result, (match, tag, offset) => {
+    if (angleDestinations.opens.has(offset)) return match;
+    if (angleDestinations.forced.has(offset)) {
+      return guardAngleBrackets(match, offset, angleDestinations);
+    }
+    if (LOWERCASE_JSX_CANONICAL_TAGS.has(tag) && match.endsWith('/>')) {
       return match;
-    },
-  );
+    }
+    if (LOWERCASE_PAIRED_JSX_TAGS.has(tag)) {
+      return match;
+    }
+    if (tag[0] === tag[0].toLowerCase() && tag[0] !== tag[0].toUpperCase()) {
+      return guardAngleBrackets(match, offset, angleDestinations);
+    }
+    return match;
+  });
 
   result = result.replace(/<>/g, (match, offset: number) =>
     angleDestinations.opens.has(offset)
@@ -660,6 +694,7 @@ export function protectFromMdx(source: string): string {
   const greaterThanOffsets = indexGreaterThan(result);
   const uppercaseTagSpans = indexUppercaseTagSpans(result, greaterThanOffsets);
   let uppercaseSelfClosingTagEnds: Int32Array | undefined;
+  const lastLiveClosers = new Map<string, number>();
 
   result = result.replace(/</g, (match, offset) => {
     if (angleDestinations.opens.has(offset)) return match;
@@ -689,7 +724,11 @@ export function protectFromMdx(source: string): string {
       if (lookahead.startsWith(`<${pairedTagName}/>`)) {
         return match;
       }
-      if (hasLiveCloserAfter(result, pairedTagName, offset, angleDestinations)) {
+      const lastLive =
+        lastLiveClosers.get(pairedTagName) ??
+        lastLiveCloser(result, pairedTagName, angleDestinations);
+      lastLiveClosers.set(pairedTagName, lastLive);
+      if (lastLive >= offset) {
         return match;
       }
       return GUARD_OPEN;
@@ -751,26 +790,26 @@ function hasSentinels(s: string): boolean {
 
 export function restoreFromMdx() {
   return (tree: Root) => {
-    visit(tree, (node: Nodes) => {
+    visitMdastNodes(tree, (node: Nodes) => {
       const rec = node as unknown as Record<string, unknown>;
       if (typeof rec.value === 'string' && hasSentinels(rec.value)) {
-        rec.value = restoreString(rec.value);
+        rec.value = restoreFromMdxString(rec.value);
       }
       if (typeof rec.url === 'string' && hasSentinels(rec.url)) {
         if (rec.url.startsWith(GUARD_OPEN)) recordGuardedDestinationOpen(node);
-        rec.url = restoreString(rec.url);
+        rec.url = restoreFromMdxString(rec.url);
       }
       if (typeof rec.title === 'string' && hasSentinels(rec.title)) {
-        rec.title = restoreString(rec.title);
+        rec.title = restoreFromMdxString(rec.title);
       }
       if (typeof rec.alt === 'string' && hasSentinels(rec.alt)) {
-        rec.alt = restoreString(rec.alt);
+        rec.alt = restoreFromMdxString(rec.alt);
       }
       if (typeof rec.lang === 'string' && hasSentinels(rec.lang)) {
-        rec.lang = restoreString(rec.lang);
+        rec.lang = restoreFromMdxString(rec.lang);
       }
       if (typeof rec.meta === 'string' && hasSentinels(rec.meta)) {
-        rec.meta = restoreString(rec.meta);
+        rec.meta = restoreFromMdxString(rec.meta);
       }
     });
   };
@@ -782,7 +821,7 @@ function recordGuardedDestinationOpen(node: Nodes): void {
   node.data.sourceGuardedDestinationOpen = true;
 }
 
-function restoreString(s: string): string {
+export function restoreFromMdxString(s: string): string {
   let out = s
     .replaceAll(GUARD_OPEN, '<')
     .replaceAll(GUARD_CLOSE, '>')

@@ -1,15 +1,20 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { LOCAL_DIR, OK_DIR, skillLiveDocName } from '@inkeep/open-knowledge-core';
+import { skillLivePath } from '@inkeep/openknowledge-core';
 import { afterEach, describe, expect, test } from 'vitest';
 import { BacklinkIndex } from './backlink-index.ts';
+import { getLocalDir } from './config/paths.ts';
+import { SNAPSHOT_VERSION } from './link-graph-index.ts';
 
 const roots: string[] = [];
 function createIndex(): { index: BacklinkIndex; projectDir: string } {
-  const projectDir = mkdtempSync(join(tmpdir(), 'ok-resolved-links-'));
-  roots.push(projectDir);
-  return { index: new BacklinkIndex({ projectDir, contentDir: projectDir }), projectDir };
+  const brainDir = mkdtempSync(join(tmpdir(), 'ok-resolved-links-'));
+  roots.push(brainDir);
+  return {
+    index: new BacklinkIndex({ projectDir: brainDir, contentDir: brainDir }),
+    projectDir: brainDir,
+  };
 }
 
 afterEach(() => {
@@ -33,75 +38,80 @@ describe('resolved document relationships', () => {
 
   test('all graph views merge spelling variants and retain the representative source metadata', () => {
     const { index } = createIndex();
-    index.updateDocumentFromMarkdown('notes/beta', '# Beta');
+    index.updateDocumentFromMarkdown('notes/beta.md', '# Beta');
     index.updateDocumentFromMarkdown('source', 'See [[beta#intro]] and [[NOTES/BETA.md|Beta]].');
-    index.updateDocumentFromMarkdown('second', 'See [[beta.mdx]].');
-    expect(index.getBacklinks('notes/beta')).toEqual([
-      { source: 'second', anchor: null, snippet: 'See beta.mdx.' },
+    index.updateDocumentFromMarkdown('second', 'See [[beta.md]].');
+    expect(index.getBacklinks('notes/beta.md')).toEqual([
+      { source: 'second', anchor: null, snippet: 'See beta.md.' },
       { source: 'source', anchor: 'intro', snippet: 'See beta#intro and Beta.' },
     ]);
-    expect(index.getBacklinkCount('notes/beta')).toBe(2);
-    expect(index.getBacklinks('beta')).toEqual([]);
-    expect(index.getForwardLinks('source')).toEqual(['notes/beta']);
+    expect(index.getBacklinkCount('notes/beta.md')).toBe(2);
+    expect(index.getBacklinks('beta.md')).toEqual([]);
+    expect(index.getForwardLinks('source')).toEqual(['notes/beta.md']);
     expect(index.getForwardLinkEntries('source')).toEqual([
-      { kind: 'doc', target: 'notes/beta', anchor: 'intro', snippet: 'See beta#intro and Beta.' },
+      {
+        kind: 'doc',
+        target: 'notes/beta.md',
+        resolved: true,
+        anchor: 'intro',
+        snippet: 'See beta#intro and Beta.',
+      },
     ]);
-    expect(index.getOrphans(['notes/beta', 'source', 'second'], 'incoming')).toEqual([
+    expect(index.getOrphans(['notes/beta.md', 'source', 'second'], 'incoming')).toEqual([
       'second',
       'source',
     ]);
-    expect(index.getOrphans(['notes/beta', 'source', 'second'], 'outgoing')).toEqual([
-      'notes/beta',
+    expect(index.getOrphans(['notes/beta.md', 'source', 'second'], 'outgoing')).toEqual([
+      'notes/beta.md',
     ]);
-    expect(index.getHubs()).toEqual([{ docName: 'notes/beta', count: 2 }]);
+    expect(index.getHubs()).toEqual([{ documentPath: 'notes/beta.md', count: 2 }]);
     expect(index.getLinkGraph().links).toEqual([
-      { source: 'source', target: 'notes/beta' },
-      { source: 'second', target: 'notes/beta' },
+      { source: 'source', target: 'notes/beta.md' },
+      { source: 'second', target: 'notes/beta.md' },
     ]);
-    expect(index.getLinkGraphNeighborhood('notes/beta', 1).nodes.map((node) => node.id)).toEqual([
-      'notes/beta',
-      'second',
-      'source',
-    ]);
+    expect(index.getLinkGraphNeighborhood('notes/beta.md', 1).nodes.map((node) => node.id)).toEqual(
+      ['notes/beta.md', 'second', 'source'],
+    );
   });
 
   test('literal Markdown and JSX targets remain literal while wiki assets stay out of the graph', () => {
     const { index } = createIndex();
-    index.updateDocumentFromMarkdown('notes/beta', '# Beta');
-    index.updateDocumentFromMarkdown('wiki', '[[beta]] [[logo.png]]');
-    index.updateDocumentFromMarkdown('markdown', '[Beta](/beta.md)');
-    index.updateDocumentFromMarkdown('jsx', '<Mirror src="beta" anchor="intro" />');
-    expect(index.getForwardLinks('wiki')).toEqual(['notes/beta']);
-    expect(index.getForwardLinks('markdown')).toEqual(['beta']);
-    expect(index.getForwardLinks('jsx')).toEqual(['beta']);
-    expect(index.getBacklinks('notes/beta').map((entry) => entry.source)).toEqual(['wiki']);
-    expect(index.getBacklinks('beta').map((entry) => entry.source)).toEqual(['jsx', 'markdown']);
+    index.updateDocumentFromMarkdown('notes/beta.md', '# Beta');
+    index.updateDocumentFromMarkdown('wiki.md', '[[beta]] [[logo.png]]');
+    index.updateDocumentFromMarkdown('markdown.md', '[Beta](/beta.md)');
+    index.updateDocumentFromMarkdown('jsx.md', '<Mirror src="beta" anchor="intro" />');
+    expect(index.getForwardLinks('wiki.md')).toEqual(['notes/beta.md']);
+    expect(index.getForwardLinks('markdown.md')).toEqual(['beta.md']);
+    expect(index.getForwardLinks('jsx.md')).toEqual(['beta']);
+    expect(index.getBacklinks('notes/beta.md').map((entry) => entry.source)).toEqual(['wiki.md']);
+    expect(index.getBacklinks('beta').map((entry) => entry.source)).toEqual(['jsx.md']);
+    expect(index.getBacklinks('beta.md').map((entry) => entry.source)).toEqual(['markdown.md']);
     expect(index.getLinkGraph().nodes.map((node) => node.id)).not.toContain('logo.png');
   });
 
   test('same-source wiki and literal keys keep separate identities before and after warm snapshot reconciliation', async () => {
-    const { index, projectDir } = createIndex();
-    mkdirSync(join(projectDir, 'notes'));
-    writeFileSync(join(projectDir, 'notes/beta.md'), '# Beta');
-    writeFileSync(join(projectDir, 'source.md'), '[[beta#intro]] and [literal](/beta.md#literal)');
+    const { index, projectDir: brainDir } = createIndex();
+    mkdirSync(join(brainDir, 'notes'));
+    writeFileSync(join(brainDir, 'notes/beta.md'), '# Beta');
+    writeFileSync(join(brainDir, 'source.md'), '[[beta#intro]] and [literal](/beta.md#literal)');
     await index.rebuildFromDisk();
     const verify = (current: BacklinkIndex) => {
-      expect(current.getForwardLinkEntries('source')).toEqual([
-        expect.objectContaining({ kind: 'doc', target: 'beta', anchor: 'literal' }),
-        expect.objectContaining({ kind: 'doc', target: 'notes/beta', anchor: 'intro' }),
+      expect(current.getForwardLinkEntries('source.md')).toEqual([
+        expect.objectContaining({ kind: 'doc', target: 'beta.md', anchor: 'literal' }),
+        expect.objectContaining({ kind: 'doc', target: 'notes/beta.md', anchor: 'intro' }),
       ]);
-      expect(current.getBacklinkCount('notes/beta')).toBe(1);
-      expect(current.getBacklinkCount('beta')).toBe(1);
-      expect(current.getDeadLinks(['source', 'notes/beta'])).toEqual([
+      expect(current.getBacklinkCount('notes/beta.md')).toBe(1);
+      expect(current.getBacklinkCount('beta.md')).toBe(1);
+      expect(current.getDeadLinks(['source.md', 'notes/beta.md'])).toEqual([
         {
-          target: 'beta',
-          sources: [expect.objectContaining({ source: 'source', sourceForm: 'markdown' })],
+          target: 'beta.md',
+          sources: [expect.objectContaining({ source: 'source.md', sourceForm: 'markdown' })],
         },
       ]);
     };
     verify(index);
     await index.saveToDisk();
-    const reloaded = new BacklinkIndex({ projectDir, contentDir: projectDir });
+    const reloaded = new BacklinkIndex({ projectDir: brainDir, contentDir: brainDir });
     expect(await reloaded.loadFromDisk()).toBe(true);
     const diff = await reloaded.reconcileWithDisk();
     expect(diff).toMatchObject({
@@ -110,34 +120,33 @@ describe('resolved document relationships', () => {
       deleted: 0,
       changedDocs: [],
     });
-    expect(reloaded.getRenameSourceInventory().find((entry) => entry.docName === 'source')).toEqual(
-      expect.objectContaining({ wikiTargets: ['beta'] }),
-    );
+    expect(
+      reloaded.getRenameSourceInventory().find((entry) => entry.documentPath === 'source.md'),
+    ).toEqual(expect.objectContaining({ wikiTargets: ['beta'] }));
     verify(reloaded);
-    reloaded.updateDocumentFromMarkdown('source', '[literal](/beta.md#literal)');
-    expect(reloaded.getForwardLinks('source')).toEqual(['beta']);
-    expect(reloaded.getBacklinkCount('notes/beta')).toBe(0);
+    reloaded.updateDocumentFromMarkdown('source.md', '[literal](/beta.md#literal)');
+    expect(reloaded.getForwardLinks('source.md')).toEqual(['beta.md']);
+    expect(reloaded.getBacklinkCount('notes/beta.md')).toBe(0);
   });
 
   test('warm snapshot reconciliation preserves forward links, dead links and later fuzzy winners', async () => {
-    const { index, projectDir } = createIndex();
-    mkdirSync(join(projectDir, 'notes'));
+    const { index, projectDir: brainDir } = createIndex();
+    mkdirSync(join(brainDir, 'notes'));
     const docs = {
-      'notes/beta': '# Beta',
-      jsx: '<Mirror src="beta" anchor="intro" />',
-      complete: '[Beta](/beta.md#intro)\n<Mirror src="beta" />',
-      incomplete: '[](/beta.md)\n<Mirror src="beta" />',
-      mixed: '[[beta#intro]] and [literal](/beta.md#literal)',
+      'notes/beta.md': '# Beta',
+      'jsx.md': '<Mirror src="beta" anchor="intro" />',
+      'complete.md': '[Beta](/beta.md#intro)\n<Mirror src="beta" />',
+      'incomplete.md': '[](/beta.md)\n<Mirror src="beta" />',
+      'mixed.md': '[[beta#intro]] and [literal](/beta.md#literal)',
     };
-    for (const [name, body] of Object.entries(docs))
-      writeFileSync(join(projectDir, `${name}.md`), body);
+    for (const [name, body] of Object.entries(docs)) writeFileSync(join(brainDir, name), body);
     await index.rebuildFromDisk();
     const expected = Object.fromEntries(
       Object.keys(docs).map((name) => [name, index.getForwardLinkEntries(name)]),
     );
     const expectedDead = index.getDeadLinks(Object.keys(docs));
     await index.saveToDisk();
-    const reloaded = new BacklinkIndex({ projectDir, contentDir: projectDir });
+    const reloaded = new BacklinkIndex({ projectDir: brainDir, contentDir: brainDir });
     expect(await reloaded.loadFromDisk()).toBe(true);
     expect(await reloaded.reconcileWithDisk()).toMatchObject({
       added: 0,
@@ -148,14 +157,15 @@ describe('resolved document relationships', () => {
     for (const name of Object.keys(docs))
       expect(reloaded.getForwardLinkEntries(name)).toEqual(expected[name]);
     expect(reloaded.getDeadLinks(Object.keys(docs))).toEqual(expectedDead);
-    expect(reloaded.getForwardLinkEntries('incomplete')).toEqual([
+    expect(reloaded.getForwardLinkEntries('incomplete.md')).toEqual([
       expect.objectContaining({ target: 'beta', anchor: null, snippet: '<Mirror src="beta" />' }),
+      expect.objectContaining({ target: 'beta.md', anchor: null, snippet: null }),
     ]);
-    expect(reloaded.getForwardLinks('mixed')).toEqual(['beta', 'notes/beta']);
-    reloaded.updateDocumentFromMarkdown('archive/beta', '# New fuzzy winner');
-    expect(reloaded.getForwardLinks('mixed')).toEqual(['archive/beta', 'beta']);
-    expect(reloaded.getForwardLinks('jsx')).toEqual(['beta']);
-    expect(reloaded.getForwardLinks('complete')).toEqual(['beta']);
+    expect(reloaded.getForwardLinks('mixed.md')).toEqual(['beta.md', 'notes/beta.md']);
+    reloaded.updateDocumentFromMarkdown('archive/beta.md', '# New fuzzy winner');
+    expect(reloaded.getForwardLinks('mixed.md')).toEqual(['archive/beta.md', 'beta.md']);
+    expect(reloaded.getForwardLinks('jsx.md')).toEqual(['beta']);
+    expect(reloaded.getForwardLinks('complete.md')).toEqual(['beta', 'beta.md']);
   });
 
   test('graph retains the lexically first incoming anchor under repeated fan-in', () => {
@@ -168,14 +178,14 @@ describe('resolved document relationships', () => {
       );
     const graph = index.getLinkGraph();
     expect(graph.nodes.filter((node) => node.id === 'target')).toEqual([
-      { kind: 'doc', id: 'target', docName: 'target', anchor: 'anchor-0' },
+      { kind: 'doc', id: 'target', documentPath: 'target', anchor: 'anchor-0' },
     ]);
     expect(graph.links).toHaveLength(100);
     index.deleteDocument('sources/000');
     expect(index.getLinkGraph().nodes.find((node) => node.id === 'target')).toEqual({
       kind: 'doc',
       id: 'target',
-      docName: 'target',
+      documentPath: 'target',
       anchor: 'anchor-1',
     });
   });
@@ -183,19 +193,16 @@ describe('resolved document relationships', () => {
   test('snapshot v4 distinguishes wiki-only sources from colliding literal links', async () => {
     const snapshots: string[] = [];
     for (const [body, expectedTargets] of [
-      ['[[beta]]', ['notes/beta']],
-      ['[[beta]]\n[literal](/beta.md)', ['beta', 'notes/beta']],
+      ['[[beta]]', ['notes/beta.md']],
+      ['[[beta]]\n[literal](/beta.md)', ['beta.md', 'notes/beta.md']],
     ] as const) {
-      const { index, projectDir } = createIndex();
-      index.updateDocumentFromMarkdown('notes/beta', '# Beta');
-      index.updateDocumentFromMarkdown('source', body);
-      expect(index.getForwardLinks('source')).toEqual(expectedTargets);
+      const { index, projectDir: brainDir } = createIndex();
+      index.updateDocumentFromMarkdown('notes/beta.md', '# Beta');
+      index.updateDocumentFromMarkdown('source.md', body);
+      expect(index.getForwardLinks('source.md')).toEqual(expectedTargets);
       await index.saveToDisk();
       snapshots.push(
-        readFileSync(
-          join(projectDir, OK_DIR, LOCAL_DIR, 'cache', 'main', 'backlinks.json'),
-          'utf8',
-        ),
+        readFileSync(join(getLocalDir(brainDir), 'cache', 'main', 'backlinks.json'), 'utf8'),
       );
     }
     expect(snapshots[0]).not.toBe(snapshots[1]);
@@ -203,44 +210,52 @@ describe('resolved document relationships', () => {
 
   test('a body-only update replaces edges without an inventory change', () => {
     const { index } = createIndex();
-    for (const doc of ['notes/beta', 'notes/gamma'])
+    for (const doc of ['notes/beta.md', 'notes/gamma.md'])
       index.updateDocumentFromMarkdown(doc, '# Target');
     index.updateDocumentFromMarkdown('source', '[[beta]]');
-    expect(index.getBacklinkCount('notes/beta')).toBe(1);
+    expect(index.getBacklinkCount('notes/beta.md')).toBe(1);
     index.updateDocumentFromMarkdown('source', '[[GAMMA.md#next]]');
-    expect(index.getBacklinks('notes/beta')).toEqual([]);
-    expect(index.getBacklinkCount('notes/gamma')).toBe(1);
+    expect(index.getBacklinks('notes/beta.md')).toEqual([]);
+    expect(index.getBacklinkCount('notes/gamma.md')).toBe(1);
     expect(index.getForwardLinkEntries('source')).toEqual([
-      { kind: 'doc', target: 'notes/gamma', anchor: 'next', snippet: 'GAMMA.md#next' },
+      {
+        kind: 'doc',
+        target: 'notes/gamma.md',
+        resolved: true,
+        anchor: 'next',
+        snippet: 'GAMMA.md#next',
+      },
     ]);
-    expect(index.getOrphans(['notes/beta', 'notes/gamma'], 'incoming')).toEqual(['notes/beta']);
-    expect(index.getHubs()).toEqual([{ docName: 'notes/gamma', count: 1 }]);
-    expect(index.getLinkGraph().links).toEqual([{ source: 'source', target: 'notes/gamma' }]);
-    expect(index.getLinkGraphNeighborhood('notes/beta', 1).nodes.map((node) => node.id)).toEqual([
-      'notes/beta',
+    expect(index.getOrphans(['notes/beta.md', 'notes/gamma.md'], 'incoming')).toEqual([
+      'notes/beta.md',
     ]);
+    expect(index.getHubs()).toEqual([{ documentPath: 'notes/gamma.md', count: 1 }]);
+    expect(index.getLinkGraph().links).toEqual([{ source: 'source', target: 'notes/gamma.md' }]);
+    expect(index.getLinkGraphNeighborhood('notes/beta.md', 1).nodes.map((node) => node.id)).toEqual(
+      ['notes/beta.md'],
+    );
   });
 
   test('incrementally maintained relationships equal a fresh rebuild after create, delete and edit walks', () => {
-    const docNames = [
-      'x',
+    const documentPaths = [
       'x.md',
       'x.md.md',
-      'x-md',
-      'notes/x',
+      'x.md.md.md',
+      'x-md.md',
       'notes/x.md',
-      'hub/index',
-      'hub/hub',
-      'hub.md/index',
-      'hub.md/hub.md',
-      'a/b',
-      'a-b',
-      'z/beta',
-      'a/beta',
-      'beta',
+      'notes/x.md.md',
+      'hub/index.md',
+      'hub/hub.md',
+      'hub.md/index.md',
+      'hub.md/hub.md.md',
+      'a/b.md',
+      'a-b.md',
+      'z/beta.md',
+      'a/beta.md',
       'beta.md',
-      'q/beta.md',
-      '!!!',
+      'beta.md.md',
+      'q/beta.md.md',
+      '!!!.md',
     ];
     const targets = [
       'x',
@@ -266,12 +281,12 @@ describe('resolved document relationships', () => {
       seed = (seed * 1103515245 + 12345) & 0x7fffffff;
       return seed % bound;
     };
-    const names = [...new Set([...docNames, ...targets])];
+    const names = [...new Set([...documentPaths, ...targets])];
     for (let walk = 0; walk < 40; walk++) {
       const { index } = createIndex();
       const docs = new Map<string, string>();
       for (let step = 0; step < 30; step++) {
-        const name = docNames[next(docNames.length)] as string;
+        const name = documentPaths[next(documentPaths.length)] as string;
         if (docs.has(name) && next(4) === 0) {
           docs.delete(name);
           index.deleteDocument(name);
@@ -314,14 +329,14 @@ describe('resolved document relationships', () => {
 
   test('global skills cannot steal fuzzy targets while explicit and structural skill links survive', () => {
     const { index } = createIndex();
-    const global = skillLiveDocName('global', 'guide');
+    const global = skillLivePath('global', 'guide');
     const globalReference = `${global}/references/beta`;
     index.registerGlobalSkillBundleNode(global);
     index.registerGlobalSkillBundleNode(globalReference);
     index.updateDocumentFromMarkdown('z/beta', '# Beta');
     index.updateDocumentFromMarkdown('source', `[[beta]] [[${global}]]`);
-    index.updateDocumentFromMarkdown('.agents/skills/project/SKILL', '# Project');
-    index.updateDocumentFromMarkdown('.agents/skills/project/references/gamma', '# Gamma');
+    index.updateDocumentFromMarkdown('.agents/skills/project/SKILL.md', '# Project');
+    index.updateDocumentFromMarkdown('.agents/skills/project/references/gamma.md', '# Gamma');
     index.updateDocumentFromMarkdown('project-ref', '[[gamma]]');
     expect(index.getForwardLinks('source')).toEqual(
       [global, 'z/beta'].sort((a, b) => a.localeCompare(b)),
@@ -334,46 +349,48 @@ describe('resolved document relationships', () => {
       snippet: null,
     });
     expect(index.getForwardLinks('project-ref')).toEqual([
-      '.agents/skills/project/references/gamma',
+      '.agents/skills/project/references/gamma.md',
     ]);
-    expect(index.getForwardLinks('.agents/skills/project/SKILL')).toContain(
-      '.agents/skills/project/references/gamma',
+    expect(index.getForwardLinks('.agents/skills/project/SKILL.md')).toContain(
+      '.agents/skills/project/references/gamma.md',
     );
   });
 
   test('versioned raw-key snapshots query and reconcile without changing their persisted keys', async () => {
-    const { index, projectDir } = createIndex();
-    const cache = join(projectDir, OK_DIR, LOCAL_DIR, 'cache/main/backlinks.json');
+    const { index, projectDir: brainDir } = createIndex();
+    const cache = join(getLocalDir(brainDir), 'cache/main/backlinks.json');
     mkdirSync(dirname(cache), { recursive: true });
     writeFileSync(
       cache,
       JSON.stringify({
-        version: 4,
+        version: SNAPSHOT_VERSION,
         backward: {
-          beta: [{ source: 'source', anchor: 'intro', snippet: 'See Beta', sourceForm: 'wiki' }],
+          beta: [{ source: 'source.md', anchor: 'intro', snippet: 'See Beta', sourceForm: 'wiki' }],
         },
-        forward: { source: ['beta'], 'notes/beta': [] },
+        forward: { 'source.md': ['beta'], 'notes/beta.md': [] },
         externalForward: {},
         sourceLinks: {
-          source: [{ target: 'beta', anchor: 'intro', snippet: 'See Beta', sourceForm: 'wiki' }],
-          'notes/beta': [],
+          'source.md': [
+            { target: 'beta', anchor: 'intro', snippet: 'See Beta', sourceForm: 'wiki' },
+          ],
+          'notes/beta.md': [],
         },
       }),
     );
     expect(await index.loadFromDisk()).toBe(true);
-    expect(index.getBacklinkCount('notes/beta')).toBe(1);
-    expect(index.getForwardLinks('source')).toEqual(['notes/beta']);
+    expect(index.getBacklinkCount('notes/beta.md')).toBe(1);
+    expect(index.getForwardLinks('source.md')).toEqual(['notes/beta.md']);
     await index.saveToDisk();
     const saved = JSON.parse(readFileSync(cache, 'utf8'));
-    expect(saved.version).toBe(4);
-    expect(saved.forward.source).toEqual(['beta']);
+    expect(saved.version).toBe(SNAPSHOT_VERSION);
+    expect(saved.forward['source.md']).toEqual(['beta']);
     expect(Object.keys(saved.backward)).toEqual(['beta']);
-    mkdirSync(join(projectDir, 'notes'));
-    writeFileSync(join(projectDir, 'notes/beta.md'), '# Beta');
-    writeFileSync(join(projectDir, 'source.md'), '[[BETA.md#changed]]');
+    mkdirSync(join(brainDir, 'notes'));
+    writeFileSync(join(brainDir, 'notes/beta.md'), '# Beta');
+    writeFileSync(join(brainDir, 'source.md'), '[[BETA.md#changed]]');
     await index.reconcileWithDisk();
-    expect(index.getBacklinks('notes/beta')).toEqual([
-      { source: 'source', anchor: 'changed', snippet: 'BETA.md#changed' },
+    expect(index.getBacklinks('notes/beta.md')).toEqual([
+      { source: 'source.md', anchor: 'changed', snippet: 'BETA.md#changed' },
     ]);
   });
 });

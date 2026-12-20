@@ -1,54 +1,75 @@
 ---
 title: Comments
+sidebarTitle: Comments in depth
 icon: LuMessageSquare
-description: Annotate your knowledge base with comments and resolve them with your agent
+description: Control who can read a thread, move a comment to new text, or ask an agent to respond.
 ---
 
-<Callout type="info">
-For comments you want to keep *inside* a markdown file using `<!-- … -->` or `%%…%%`, see [markdown comments](/docs/features/editor#markdown-comments).
-</Callout>
+For the basics, see [Start a thread](../app/comments.mdx#start-a-thread). To keep a note inside the file, use a [Markdown comment](./editor.mdx#markdown-comments).
 
 ## Write a comment
 
-Select text, a code block, or a diagram, then press `Cmd+Shift+M` on macOS or `Ctrl+Shift+M` on Windows and Linux, or click **Comment** in the selection toolbar.
+Select text, a code block or a diagram and choose **Comment**. The shortcut is `Cmd+Shift+M` on macOS or `Ctrl+Shift+M` on Windows and Linux.
 
-![Writing a comment on selected text in the OpenKnowledge editor](/screenshots/write-comment.gif)
+Local comments are private to this computer. In a cloud brain, you need edit access to read or write comments, including access granted through the workspace.
 
-## Review and send
+| Visibility | Who can read the thread |
+| --- | --- |
+| **Everyone** | People with comment access |
+| **Only me** | Only you |
 
-Comments are highlighted in the document, and each open comment gets a <InlineIcon name="MessageSquare" /> marker in the right-hand margin. Click either one to open the comment in the document panel (`Cmd+Option+B` on macOS or `Ctrl+Alt+B` on Windows and Linux).
+Drafts save on this device. If you see "Unfinished text could not be saved on this device", choose **Stay** and copy the text before leaving. **Leave anyway** loses the draft. See [Sync status](./cloud-brains.mdx#sync-status).
 
-![Comments panel](/screenshots/comments.png)
+[Offline comments](./cloud-brains.mdx#comments-waiting-to-post) wait on this device until you reconnect. Before signing out, copy any unsent text you want to keep.
 
-You can control which comments are sent to your agent by checking or unchecking them. Then click the send button or use `Cmd+Shift+Enter` on macOS or `Ctrl+Shift+Enter` on Windows and Linux while the Comments tab is open.
+## Review comments
 
-<Callout type="info">
-If the text a comment points to is deleted or rewritten enough that OpenKnowledge can no longer find it, the comment becomes orphaned. The comment is still there, but it is no longer attached to live text in the document. If you send it to your agent, it includes the original quote for context. To reattach it, select the new text in your document and click **Re-place on selected text**.
-</Callout>
+Click a highlighted passage or its <InlineIcon name="MessageSquare" /> marker to open the thread. Reply in the card. Click the highlight again to close it.
+
+If the passage changes or disappears, the thread and replies stay. The card shows the original quote struck through when available. If several passages match, the card tells you.
+
+To reattach a comment, open its page in the visual editor, select the right passage and choose **Re-place on selected text**. You need edit access.
+
+## Comment text
+
+Comments support bold, italic, strikethrough, lists, quotes, code blocks and inline code. You can include web, email and phone links. Use `<br>` for a line break. Other markup can appear as plain text. Comments don't execute HTML or MDX.
+
+Type `@` to mention someone in a shared thread. A person without comment access won't get a notification. Mentions inside code stay literal. **Deactivated** marks someone who left or whose account is inactive. **Unknown user** means the brain can't identify the person.
+
+## Ask your agent about a comment
+
+In the desktop app, open a cloud brain. Type `@` in a comment or reply and choose an in-app agent.
+
+The agent receives the comment, earlier replies and selected passage in a new chat. Later replies that mention nobody else go to the same agent.
 
 ## Resolve and reopen
 
-After comments are sent to an agent, they are marked as resolved. To see resolved comments again, use the **Show resolved** control in the Comments tab.
-
-![Show resolved comments control in the Comments tab](/screenshots/show-resolved-comments.png)
-
-If you are unhappy with the way the agent made edits, or just want to reopen a comment, **Reopen** puts it back in the unresolved state so you can send it to an agent again.
+Choose **Resolve** to close a thread. To continue the discussion, open **Comments** in the document panel, select **Show resolved** and choose **Reopen**.
 
 ## Agent access to comments
 
-Agents can view unresolved comments when they read a file via MCP. Each comment includes the note along with the passage it refers to.
+In the cloud, agents need `can_comment` and access to the page. File-only guests can't use the brain's comment tools. Viewers without edit access can't read comments, counts or notifications. A synced document can still reveal thread IDs and the passages under discussion.
 
-When an agent lists files, it can also see how many unresolved comments each file has.
+An MCP `exec` read can include `commentCount`, the number of visible open threads. Use the [`comments` tool](../reference/mcp.mdx) to read messages or manage threads.
 
-## Comments are local
+| Task | How it works |
+| --- | --- |
+| Start a thread | Choose `shared` or `private`. Target the page, an exact quote or a property. |
+| Reply | Use `create_message`. A message can have up to 10,000 characters. |
+| Resolve or reopen | Use `update` with status `resolved` or `open`. |
+| Edit or delete | Agents can change the person's own messages or delete a thread they own. A thread must keep at least one message. |
 
-Comments stay local to the machine that created them. They are not committed and not pushed, so they are not visible to your team members.
+Messages belong to the requesting person. The app can credit the software too, for example, "Alex's Claude". See [connection types](../reference/mcp.mdx#connection-type).
 
-<Callout type="info">
-Comments are stored in `.ok/local/comments/`. Read more on [what OpenKnowledge writes to your system](/docs/reference/what-open-knowledge-writes).
-</Callout>
+Use `members` to find a person for a shared comment. Write a mention like `<@usr_7km2xp9qa4ls>`. Private threads can't mention teammates. Posting an agent mention through the CLI, MCP or API doesn't start a chat. Use the desktop app for that.
+
+## Where comments are kept
+
+[Local comments](../reference/what-openknowledge-writes.mdx) stay in the brain database on this computer. Git doesn't transfer them.
+
+When you [move a brain to the cloud](./cloud-brains.mdx), comments go with the pages you move. Excluded pages and pages converted to attachments leave their threads behind. Local comments become **Only me** for the account that moved the brain. Shared threads stay shared.
 
 ## See also
 
-- [Editor](/docs/features/editor) — the selection toolbar, the Properties panel, and the rest of the editing surface.
-- [Agent activity](/docs/features/agent-activity) — reviewing what the agent changed after it acts on your comments.
+- [Editor](./editor.mdx)
+- [Review changes in the timeline](./timeline-and-recovery.mdx#review-changes)

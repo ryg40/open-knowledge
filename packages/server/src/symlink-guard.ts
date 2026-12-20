@@ -1,10 +1,12 @@
 import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, relative, resolve } from 'node:path';
+import { isReservedConfigSegment, OPENKNOWLEDGE_DIR } from '@inkeep/openknowledge-core';
 import { SymlinkEscapeError } from './apply-managed-rename.ts';
+import { SymlinkLoopError } from './fs-safety.ts';
 import { isWithinDir, toPosix } from './path-utils.ts';
 
 export interface RealpathGuardOptions {
-  allowShareableOkArtifact?: (projectRelPosixPath: string) => boolean;
+  allowShareableOpenKnowledgeArtifact?: (brainRelPosixPath: string) => boolean;
 }
 
 export function assertRealpathWithinDir(
@@ -25,7 +27,7 @@ export function assertRealpathWithinDir(
   let cur = resolve(targetAbsPath);
   const pendingSuffix: string[] = [];
   for (let steps = 0; ; steps++) {
-    if (steps > 256) throw new SymlinkEscapeError('too many symlink resolutions in path');
+    if (steps > 256) throw new SymlinkLoopError('too many symlink resolutions in path');
     try {
       const canonical = realpathSync(cur);
       if (!isWithinDir(canonical, canonicalRoot)) {
@@ -38,18 +40,20 @@ export function assertRealpathWithinDir(
           : [canonicalRel, ...pendingSuffix].filter((seg) => seg !== '').join('/');
       if (resolvesIntoInternalStateDir(effectiveRel)) {
         const exemptable =
-          effectiveRel.split('/')[0] === '.ok' &&
-          opts.allowShareableOkArtifact !== undefined &&
-          opts.allowShareableOkArtifact(effectiveRel);
+          effectiveRel.split('/')[0] === OPENKNOWLEDGE_DIR &&
+          opts.allowShareableOpenKnowledgeArtifact !== undefined &&
+          opts.allowShareableOpenKnowledgeArtifact(effectiveRel);
         if (!exemptable) {
-          throw new SymlinkEscapeError('path resolves into the .git/.ok state tree');
+          throw new SymlinkEscapeError(
+            `path resolves into the .git or ${OPENKNOWLEDGE_DIR} state tree`,
+          );
         }
       }
       return resolve(canonical, ...pendingSuffix);
     } catch (err) {
       if (err instanceof SymlinkEscapeError) throw err;
       const code = (err as NodeJS.ErrnoException).code;
-      if (code === 'ELOOP') throw new SymlinkEscapeError('symlink cycle in path');
+      if (code === 'ELOOP') throw new SymlinkLoopError();
       if (code !== 'ENOENT') throw err;
       let linkTarget: string | null = null;
       try {
@@ -72,6 +76,6 @@ export function assertRealpathWithinDir(
 
 function resolvesIntoInternalStateDir(effectiveRel: string): boolean {
   if (effectiveRel === '' || effectiveRel.startsWith('..')) return false;
-  const first = (effectiveRel.split('/')[0] ?? '').toLowerCase();
-  return first === '.git' || first === '.ok';
+  const first = effectiveRel.split('/')[0] ?? '';
+  return first.toLowerCase() === '.git' || isReservedConfigSegment(first);
 }

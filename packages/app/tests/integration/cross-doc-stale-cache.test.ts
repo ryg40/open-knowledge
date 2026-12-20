@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import * as clientPersistence from '../../src/editor/client-persistence';
-import { ProviderPool } from '../../src/editor/provider-pool';
+import { ProviderPool } from '../../src/editor/provider-pool.test-helper';
 import {
   createRestartableServer,
   pollDiskContentStable,
@@ -12,8 +12,8 @@ import {
   seedPoolServerInstanceId,
 } from './test-harness';
 
-const DOC_A_NAME = 'doc-a';
-const DOC_B_NAME = 'doc-b';
+const DOC_A_NAME = 'doc-a.md';
+const DOC_B_NAME = 'doc-b.md';
 
 const DOC_A_FIXTURE = `# Doc A
 
@@ -41,11 +41,13 @@ afterEach(async () => {
   }
 }, 45_000);
 
-async function syncOpenDoc(pool: ProviderPool, docName: string): Promise<void> {
-  pool.open(docName);
-  pool.setActive(docName);
+async function syncOpenDoc(pool: ProviderPool, documentPath: string): Promise<void> {
+  pool.open(documentPath);
+  pool.setActive(documentPath);
   await pollUntil(
-    () => pool.getActive()?.docName === docName && pool.getActive()?.provider.isSynced === true,
+    () =>
+      pool.getActive()?.documentPath === documentPath &&
+      pool.getActive()?.provider.isSynced === true,
     10_000,
     50,
   );
@@ -58,8 +60,8 @@ describe('Cross-document stale cache (epoch-scoped IDB)', () => {
     let server = await createRestartableServer();
     cleanups.push(() => server.shutdown());
 
-    writeFileSync(join(server.contentDir, `${DOC_A_NAME}.md`), DOC_A_FIXTURE, 'utf-8');
-    writeFileSync(join(server.contentDir, `${DOC_B_NAME}.md`), DOC_B_FIXTURE, 'utf-8');
+    writeFileSync(join(server.contentDir, DOC_A_NAME), DOC_A_FIXTURE, 'utf-8');
+    writeFileSync(join(server.contentDir, DOC_B_NAME), DOC_B_FIXTURE, 'utf-8');
 
     const firstPool = new ProviderPool(3, `ws://127.0.0.1:${server.port}/collab`);
     cleanups.push(() => firstPool.dispose());
@@ -69,7 +71,7 @@ describe('Cross-document stale cache (epoch-scoped IDB)', () => {
     await syncOpenDoc(firstPool, DOC_B_NAME);
     await wait(300);
 
-    const baselineB = readFileSync(join(server.contentDir, `${DOC_B_NAME}.md`), 'utf-8');
+    const baselineB = readFileSync(join(server.contentDir, DOC_B_NAME), 'utf-8');
     expect((baselineB.match(/BB-CROSS-STALE-VVt4/g) ?? []).length).toBe(1);
     expect((baselineB.match(/BB-TAIL-VVt4/g) ?? []).length).toBe(1);
     expect((baselineB.match(/# Doc B/g) ?? []).length).toBe(1);
@@ -103,7 +105,7 @@ describe('Cross-document stale cache (epoch-scoped IDB)', () => {
     await syncOpenDoc(secondPool, DOC_B_NAME);
     await wait(250);
 
-    const docBPath = join(server.contentDir, `${DOC_B_NAME}.md`);
+    const docBPath = join(server.contentDir, DOC_B_NAME);
     const settledB = await pollDiskContentStable(
       docBPath,
       (c) =>
@@ -115,12 +117,16 @@ describe('Cross-document stale cache (epoch-scoped IDB)', () => {
     expect((settledB.match(/BB-TAIL-VVt4/g) ?? []).length).toBe(1);
     expect((settledB.match(/# Doc B/g) ?? []).length).toBe(1);
 
-    const docBPersistenceCalls = persistenceCreateCalls.filter((a) => a.docName === DOC_B_NAME);
+    const docBPersistenceCalls = persistenceCreateCalls.filter(
+      (a) => a.documentPath === DOC_B_NAME,
+    );
     expect(docBPersistenceCalls.length).toBeGreaterThan(0);
     for (const args of docBPersistenceCalls) {
       expect(args.serverInstanceId).toBe(secondServerId);
       expect(
-        args.serverInstanceId.length > 0 && args.branch.length > 0 && args.docName === DOC_B_NAME,
+        args.serverInstanceId.length > 0 &&
+          args.branch.length > 0 &&
+          args.documentPath === DOC_B_NAME,
       ).toBe(true);
     }
   }, 35_000);

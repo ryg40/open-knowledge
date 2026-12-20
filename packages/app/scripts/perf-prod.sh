@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Follows the shell-script conventions of precedent #22.
 
 set -euo pipefail
 
@@ -38,7 +37,7 @@ What it does:
   1. Runs `pnpm run build` from the repo root (turbo-cached; a no-op when clean).
   2. Starts ONE CLI process on a kernel-assigned port —
      `node packages/cli/dist/cli.mjs start --port 0`, the project server (React
-     shell + Hocuspocus + /api/* on one listener) — and polls .ok/local/server.lock
+     shell + Hocuspocus + /api/* on one listener) — and polls the folder's server.lock
      for up to 30s for the bound port. perf:profile targets that same port.
   3. Runs `pnpm run perf:profile --scenario=<name> --target=http://localhost:<port>
      --headless` N times. Results land at
@@ -60,15 +59,12 @@ Exit codes:
   1   usage error: unknown argument, missing --scenario, or --runs < 1
   2   --runs is not a non-negative integer, `pnpm run build` failed, or the CLI
       binary is missing after the build
-  3   jq is not installed, or the server never populated .ok/local/server.lock
+  3   jq is not installed, or the server never populated the folder's server.lock
       with a bound port
   4   the workspace-root markers are missing, or all N perf:profile runs failed
   5   no result files found for the scenario
 
-Not a replacement for the CI-based baseline-capture protocol — see
-packages/app/tests/stress/perf-baseline-update.md §"Local prod-fidelity dry-run",
-which lives in Inkeep's internal tree and is absent from the open-source
-repository. Runner hardware differs; local medians are directional signal only.
+Use CI measurements for the baseline. Local medians are estimates.
 EOF
 }
 
@@ -105,7 +101,6 @@ require_jq
 REPO_ROOT="$(resolve_repo_root)"
 
 CLI_BIN="$REPO_ROOT/packages/cli/dist/cli.mjs"
-SERVER_LOCK="$REPO_ROOT/.ok/local/server.lock"
 RESULTS_DIR="$REPO_ROOT/packages/app/tests/perf/results"
 
 echo "[perf-prod] Building app + cli (turbo cache-friendly; no-op when clean)…"
@@ -121,16 +116,11 @@ if [[ ! -x "$CLI_BIN" && ! -f "$CLI_BIN" ]]; then
   exit 2
 fi
 
-for lock in "$SERVER_LOCK"; do
-  if [[ -f "$lock" ]]; then
-    STALE_PID="$(jq -r '.pid // "0"' "$lock" 2>/dev/null || echo "0")"
-    if [[ "$STALE_PID" != "0" ]] && ! kill -0 "$STALE_PID" 2>/dev/null; then
-      echo "[perf-prod] Removing stale $(basename "$lock") from dead pid $STALE_PID"
-      rm -f "$lock"
-    fi
-  fi
-done
-
+SERVER_LOCK="$(cd "$REPO_ROOT/packages/app" && node --input-type=module -e '
+  import { join } from "node:path";
+  import { brainLockDir } from "@inkeep/openknowledge-core/brain-discovery";
+  console.log(join(brainLockDir(process.argv[1]), "server.lock"));
+' -- "$REPO_ROOT")"
 SERVER_LOG="$(mktemp -t perf-prod-server.XXXXXX.log)"
 
 if [[ -d "$REPO_ROOT/tmp" ]]; then
@@ -149,7 +139,7 @@ if [[ -d "$REPO_ROOT/tmp" ]]; then
   fi
 fi
 
-echo "[perf-prod] Starting open-knowledge (project server) on kernel-assigned port…"
+echo "[perf-prod] Starting openknowledge (project server) on kernel-assigned port…"
 node "$CLI_BIN" start --port 0 >"$SERVER_LOG" 2>&1 &
 SERVER_PID=$!
 
@@ -160,7 +150,7 @@ cleanup() {
     kill -TERM %1 2>/dev/null || true
   fi
   for _ in 1 2 3 4 5 6 7 8 9 10; do
-    if ! kill -0 "$SERVER_PID" 2>/dev/null && [[ ! -f "$SERVER_LOCK" ]]; then break; fi
+    if ! kill -0 "$SERVER_PID" 2>/dev/null; then break; fi
     sleep 0.5
   done
   if [[ -n "${SERVER_PID:-}" ]] && kill -0 "$SERVER_PID" 2>/dev/null; then
@@ -185,7 +175,7 @@ wait_for_lock() {
   local port=""
   for i in $(seq 1 60); do
     if [[ -f "$lock" ]]; then
-      port="$(jq -r '.port // 0' "$lock" 2>/dev/null || echo "0")"
+      port="$(jq -r --argjson pid "$pid" 'select(.pid == $pid) | .port // 0' "$lock" 2>/dev/null || echo "0")"
       if [[ "$port" =~ ^[0-9]+$ ]] && (( port > 0 )); then
         echo "[perf-prod] $label listening on port $port (after ${i} * 0.5s = $((i*500))ms)" >&2
         printf '%s\n' "$port"
@@ -273,7 +263,6 @@ else
     values+="$v"$'\n'
   done <<< "$latest_files"
 
-  # The median uses a POSIX awk insertion sort rather than GNU asort() (precedent #22(d)).
   median="$(printf '%s' "$values" | LC_ALL=C awk '
     /^-?[0-9]+(\.[0-9]+)?$/ && $1 >= 0 { a[c++] = $1 + 0 }
     END {
@@ -300,8 +289,4 @@ else
   fi
 fi
 echo ""
-echo "[perf-prod] NOTE: For the canonical baseline capture, follow the CI-based"
-echo "[perf-prod]       protocol in packages/app/tests/stress/perf-baseline-update.md"
-echo "[perf-prod]       (Inkeep-internal; absent from the open-source repository)."
-echo "[perf-prod]       Local medians are directional signal, not the authority."
-
+echo "[perf-prod] NOTE: Use CI measurements for the baseline. Local medians are estimates."

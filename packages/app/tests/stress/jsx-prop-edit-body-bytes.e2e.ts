@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
-import { expect, test, waitForActiveProviderSynced } from './_helpers';
+import { expect, openPropPanel, test, waitForActiveProviderSynced } from './_helpers';
 
 const CALLOUT = '.jsx-component-wrapper[data-component-type="callout"]';
 
@@ -30,6 +30,10 @@ const CASES = [
     seed: '<Callout type="note" title="a > b">\nFirst line.\n</Callout>\n\nAfter.\n',
   },
   {
+    name: 'a Callout that holds an unknown component',
+    seed: '<Callout type="note">\nFirst line.\n\n<UnknownWidget foo="bar" />\n</Callout>\n\nAfter.\n',
+  },
+  {
     name: 'a Callout that holds another Callout',
     seed: '<Callout type="note">\nOuter.\n\n<Callout type="tip">\nInner.\n</Callout>\n</Callout>\n\nAfter.\n',
   },
@@ -53,11 +57,11 @@ async function setCalloutType(page: Page, value: string): Promise<void> {
 
 for (const { name, seed } of CASES) {
   test(`a Properties edit on ${name} changes only the opening tag`, async ({ page, api }) => {
-    const docName = `jsx-prop-edit-bytes-${randomUUID().slice(0, 8)}`;
-    await api.createPage(`${docName}.md`);
-    await api.testReset(docName);
-    await api.replaceDoc(docName, seed);
-    await page.goto(`/#/${docName}`);
+    const documentPath = `jsx-prop-edit-bytes-${randomUUID().slice(0, 8)}`;
+    await api.createPage(`${documentPath}.md`);
+    await api.testReset(documentPath);
+    await api.replaceDoc(documentPath, seed);
+    await page.goto(`/#/${documentPath}.md`);
     await waitForActiveProviderSynced(page);
     await expect(page.locator(CALLOUT).first()).toBeVisible();
     expect(await readSource(page), 'opening the document changed its bytes').toBe(seed);
@@ -80,11 +84,11 @@ for (const { name, seed } of CASES) {
 
 test('a body edit before a Properties edit survives the prop edit', async ({ page, api }) => {
   const seed = '<Callout type="note">\nFirst line.\n</Callout>\n\nAfter.\n';
-  const docName = `jsx-prop-edit-bytes-${randomUUID().slice(0, 8)}`;
-  await api.createPage(`${docName}.md`);
-  await api.testReset(docName);
-  await api.replaceDoc(docName, seed);
-  await page.goto(`/#/${docName}`);
+  const documentPath = `jsx-prop-edit-bytes-${randomUUID().slice(0, 8)}`;
+  await api.createPage(`${documentPath}.md`);
+  await api.testReset(documentPath);
+  await api.replaceDoc(documentPath, seed);
+  await page.goto(`/#/${documentPath}.md`);
   await waitForActiveProviderSynced(page);
 
   await page.locator(CALLOUT).locator('p', { hasText: 'First line.' }).click();
@@ -96,5 +100,30 @@ test('a body edit before a Properties edit survives the prop edit', async ({ pag
   await expect.poll(() => readSource(page)).toContain('type="warning"');
   expect(await readSource(page), 'the prop edit dropped the body edit').toContain(
     'First line. Added.',
+  );
+});
+
+test('a Properties edit on a Math block keeps an attribute that Math does not declare', async ({
+  page,
+  api,
+}) => {
+  const seed = '<Math formula="E = mc^2" language="latex" />\n\nAfter.\n';
+  const documentPath = `jsx-prop-edit-bytes-${randomUUID().slice(0, 8)}`;
+  await api.createPage(`${documentPath}.md`);
+  await api.testReset(documentPath);
+  await api.replaceDoc(documentPath, seed);
+  await page.goto(`/#/${documentPath}.md`);
+  await waitForActiveProviderSynced(page);
+
+  const panel = await openPropPanel(page);
+  await panel.getByRole('button', { name: /advanced/i }).click();
+  await panel.locator('#prop-id').fill('eq-1');
+  await panel.locator('#prop-id').press('Tab');
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(panel).toHaveCount(0);
+
+  await expect.poll(() => readSource(page)).toContain('id="eq-1"');
+  expect(await readSource(page), 'the prop edit dropped the undeclared language attribute').toBe(
+    '<Math formula="E = mc^2" language="latex" id="eq-1" />\n\nAfter.\n',
   );
 });

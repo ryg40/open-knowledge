@@ -7,13 +7,8 @@ import {
 } from './startup-toast-dispatch.ts';
 
 const PAYLOAD: StartupToastPayload = {
-  kind: 'startup-reclaim',
-  mcp: {
-    status: 'failed',
-    failures: [{ editor: 'cursor', reason: 'EACCES' }],
-    repaired: ['claude'],
-  },
-  path: { status: 'none' },
+  kind: 'retired-env-vars',
+  renames: [{ kind: 'renamed', retired: 'OK_LOG_LEVEL', replacement: 'OPENKNOWLEDGE_LOG_LEVEL' }],
 };
 
 function fakeWindow(opts: { loading?: boolean } = {}) {
@@ -137,6 +132,23 @@ describe('dispatchStartupToastAcrossLoads', () => {
     expect(late.send).not.toHaveBeenCalled();
   });
 
+  test('only successful sends count as deliveries', () => {
+    const broken = fakeWindow();
+    broken.send.mockImplementation(() => {
+      throw new Error('channel closed');
+    });
+    const loading = fakeWindow({ loading: true });
+    const h = harness([broken.win, loading.win]);
+    const handle = dispatchStartupToastAcrossLoads(PAYLOAD, h.deps);
+
+    expect(handle.deliveries()).toBe(0);
+
+    loading.finishLoad();
+
+    expect(loading.send).toHaveBeenCalledWith('ok:onboarding:toast', PAYLOAD);
+    expect(handle.deliveries()).toBe(1);
+  });
+
   test('a send that throws is warned about and does not block other windows', () => {
     const broken = fakeWindow();
     broken.send.mockImplementation(() => {
@@ -145,7 +157,7 @@ describe('dispatchStartupToastAcrossLoads', () => {
     const healthy = fakeWindow();
     const h = harness([broken.win, healthy.win]);
     const handle = dispatchStartupToastAcrossLoads(PAYLOAD, h.deps);
-    expect(h.warn).toHaveBeenCalledWith('[main] startup reclaim toast send failed', {
+    expect(h.warn).toHaveBeenCalledWith('[main] startup toast send failed', {
       err: expect.objectContaining({ message: 'channel closed' }),
     });
     expect(healthy.send).toHaveBeenCalledTimes(1);

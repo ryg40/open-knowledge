@@ -6,6 +6,9 @@ import { JSDOM } from 'jsdom';
 import { Awareness } from 'y-protocols/awareness';
 import * as Y from 'yjs';
 import type { buildPatternDConstructorOptions } from './TiptapEditor';
+import { seedFragmentParagraph } from './y-fragment-seed.test-helper.ts';
+
+export { insertParagraphAt, seedFragmentParagraph } from './y-fragment-seed.test-helper.ts';
 
 export function installDomGlobals(): () => void {
   const dom = new JSDOM('<!DOCTYPE html><html><head></head><body></body></html>', {
@@ -15,6 +18,7 @@ export function installDomGlobals(): () => void {
   const win = dom.window as unknown as Window & typeof globalThis;
   const installed: Record<string, unknown> = {
     window: win,
+    Window: win.Window,
     document: win.document,
     HTMLElement: win.HTMLElement,
     Element: win.Element,
@@ -25,6 +29,11 @@ export function installDomGlobals(): () => void {
     Range: win.Range,
     DOMParser: win.DOMParser,
     MutationObserver: win.MutationObserver,
+    ResizeObserver: class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
     Event: win.Event,
     CustomEvent: win.CustomEvent,
     KeyboardEvent: win.KeyboardEvent,
@@ -57,20 +66,15 @@ export function installDomGlobals(): () => void {
 type ClipboardArg = Parameters<typeof buildPatternDConstructorOptions>[0]['clipboard'];
 
 export const fakeClipboard = {
-  mdManager: {},
-  text: () => '',
-  html: { serializer: {}, setView: () => {} },
-  paste: () => false,
-  drop: () => false,
-  copy: () => false,
+  attach: () => {},
+  editorProps: {
+    clipboardTextSerializer: () => '',
+    clipboardSerializer: {},
+    handlePaste: () => false,
+    handleDrop: () => false,
+    handleDOMEvents: { copy: () => false, cut: () => false },
+  },
 } as unknown as ClipboardArg;
-
-export function seedFragmentParagraph(ydoc: Y.Doc, text: string): void {
-  const fragment = ydoc.getXmlFragment('default');
-  const paragraph = new Y.XmlElement('paragraph');
-  paragraph.insert(0, [new Y.XmlText(text)]);
-  fragment.insert(0, [paragraph]);
-}
 
 export function dispatchSelectionOnly(editor: Editor): void {
   const { state } = editor.view;
@@ -78,7 +82,7 @@ export function dispatchSelectionOnly(editor: Editor): void {
 }
 
 export interface SeededPatternDProvider {
-  docName: string;
+  documentPath: string;
   ydoc: Y.Doc;
   fragment: Y.XmlFragment;
   awareness: Awareness;
@@ -87,24 +91,24 @@ export interface SeededPatternDProvider {
 }
 
 export function buildSeededPatternDProvider(
-  docNamePrefix: string,
+  documentPathPrefix: string,
   seed: (ydoc: Y.Doc) => void = (ydoc) => seedFragmentParagraph(ydoc, 'hello world'),
 ): SeededPatternDProvider {
-  const docName = `${docNamePrefix}-${randomUUID()}`;
+  const documentPath = `${documentPathPrefix}-${randomUUID()}`;
   const ydoc = new Y.Doc();
   seed(ydoc);
   const fragment = ydoc.getXmlFragment('default');
   const awareness = new Awareness(ydoc);
   const provider = {
     document: ydoc,
-    configuration: { name: docName },
+    configuration: { name: documentPath },
     awareness,
   } as unknown as HocuspocusProvider;
   const cleanup = () => {
     awareness.destroy();
     ydoc.destroy();
   };
-  return { docName, ydoc, fragment, awareness, provider, cleanup };
+  return { documentPath, ydoc, fragment, awareness, provider, cleanup };
 }
 
 const REMOTE_PROVIDER_ORIGIN = Object.freeze({ kind: 'remote-provider-stand-in' });
@@ -124,12 +128,6 @@ export function appendToFirstParagraph(fragment: Y.XmlFragment, text: string): v
   const paragraph = fragment.get(0) as Y.XmlElement;
   const xmlText = paragraph.get(0) as Y.XmlText;
   xmlText.insert(xmlText.length, text);
-}
-
-export function insertParagraphAt(fragment: Y.XmlFragment, index: number, text: string): void {
-  const paragraph = new Y.XmlElement('paragraph');
-  paragraph.insert(0, [new Y.XmlText(text)]);
-  fragment.insert(index, [paragraph]);
 }
 
 export async function flushMicrotasksAndTimers(): Promise<void> {

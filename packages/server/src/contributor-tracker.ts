@@ -1,6 +1,5 @@
 interface ActorMetadata {
   principalId?: string;
-  agentType?: string;
   clientName?: string;
   clientVersion?: string;
   label?: string;
@@ -20,7 +19,7 @@ export interface ContributorEntry {
 let pendingContributors = new Map<string, ContributorEntry>();
 
 export function recordContributor(
-  docName: string,
+  documentPath: string,
   writerId: string,
   displayName: string,
   colorSeed?: string,
@@ -43,14 +42,13 @@ export function recordContributor(
     };
     pendingContributors.set(writerId, entry);
   }
-  entry.docs.add(docName);
+  entry.docs.add(documentPath);
   if (subjectOverride !== undefined) {
     entry.subjectOverride = subjectOverride;
   }
   if (actor !== undefined) {
     const merged: ActorMetadata = entry.actor ?? {};
     if (actor.principalId !== undefined) merged.principalId = actor.principalId;
-    if (actor.agentType !== undefined) merged.agentType = actor.agentType;
     if (actor.clientName !== undefined) merged.clientName = actor.clientName;
     if (actor.clientVersion !== undefined) merged.clientVersion = actor.clientVersion;
     if (actor.label !== undefined) merged.label = actor.label;
@@ -61,15 +59,6 @@ export function recordContributor(
   }
   if (previousPaths && previousPaths.length > 0) {
     for (const pair of previousPaths) entry.previousPaths.push(pair);
-  }
-}
-
-export function dropPendingDocs(docNames: Iterable<string>): void {
-  const names = docNames instanceof Set ? docNames : new Set(docNames);
-  if (names.size === 0) return;
-  for (const [writerId, entry] of pendingContributors) {
-    for (const name of names) entry.docs.delete(name);
-    if (entry.docs.size === 0) pendingContributors.delete(writerId);
   }
 }
 
@@ -139,33 +128,6 @@ export function __formatContributorsForTests(): string {
   return formatted;
 }
 
-export function restoreContributorEntry(writerId: string, entry: ContributorEntry): void {
-  let live = pendingContributors.get(writerId);
-  if (!live) {
-    live = {
-      writerId,
-      displayName: entry.displayName,
-      colorSeed: entry.colorSeed,
-      docs: new Set(),
-      actor: entry.actor,
-      summaries: [],
-      previousPaths: [],
-    };
-    pendingContributors.set(writerId, live);
-  }
-  for (const doc of entry.docs) live.docs.add(doc);
-  if (entry.summaries.length > 0) {
-    live.summaries = [...entry.summaries, ...live.summaries];
-  }
-  if (entry.previousPaths.length > 0) {
-    live.previousPaths = [...entry.previousPaths, ...live.previousPaths];
-  }
-}
-
 export function contributorCount(): number {
   return pendingContributors.size;
-}
-
-export function hasContributor(writerId: string): boolean {
-  return pendingContributors.has(writerId);
 }

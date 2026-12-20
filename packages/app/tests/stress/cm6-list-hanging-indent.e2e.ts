@@ -49,12 +49,12 @@ const FIXTURE: readonly ListLineSample[] = [
 
 const FIXTURE_MARKDOWN = FIXTURE.map((s) => s.marker).join('\n\n');
 
-async function seedMarkdown(api: ApiHelpers, docName: string, markdown: string) {
-  await api.replaceDoc(docName, markdown);
+async function seedMarkdown(api: ApiHelpers, documentPath: string, markdown: string) {
+  await api.replaceDoc(documentPath, markdown);
 }
 
 async function switchToSourceAndWaitForLists(page: Page, expectedListCount: number) {
-  await page.getByRole('radio', { name: 'Markdown source' }).click();
+  await page.getByRole('button', { name: 'Markdown editor', pressed: false }).click();
   await page.waitForSelector('.cm-content', { timeout: 10_000 });
   await page.waitForFunction(
     (n) => document.querySelectorAll('.cm-line.cm-list-item').length >= n,
@@ -117,13 +117,13 @@ test.describe('CM6 source-mode padding contract', () => {
     page,
     api,
   }) => {
-    const docName = `cm6-hang-${randomUUID().slice(0, 8)}`;
-    await api.createPage(`${docName}.md`);
-    await page.goto(`/#/${docName}`);
+    const documentPath = `cm6-hang-${randomUUID().slice(0, 8)}`;
+    await api.createPage(`${documentPath}.md`);
+    await page.goto(`/#/${documentPath}.md`);
     await waitForProvider(page);
     await page.waitForSelector('.ProseMirror:not(.composer-prosemirror)');
 
-    await seedMarkdown(api, docName, FIXTURE_MARKDOWN);
+    await seedMarkdown(api, documentPath, FIXTURE_MARKDOWN);
     await switchToSourceAndWaitForLists(page, FIXTURE.length);
 
     const measured = await measureListLines(page);
@@ -157,9 +157,9 @@ test.describe('CM6 source-mode padding contract', () => {
     page,
     api,
   }) => {
-    const docName = `cm6-fenced-${randomUUID().slice(0, 8)}`;
-    await api.createPage(`${docName}.md`);
-    await page.goto(`/#/${docName}`);
+    const documentPath = `cm6-fenced-${randomUUID().slice(0, 8)}`;
+    await api.createPage(`${documentPath}.md`);
+    await page.goto(`/#/${documentPath}.md`);
     await waitForProvider(page);
     await page.waitForSelector('.ProseMirror:not(.composer-prosemirror)');
 
@@ -172,9 +172,9 @@ test.describe('CM6 source-mode padding contract', () => {
       '```',
       '',
     ].join('\n');
-    await seedMarkdown(api, docName, fencedFixture);
+    await seedMarkdown(api, documentPath, fencedFixture);
 
-    await page.getByRole('radio', { name: 'Markdown source' }).click();
+    await page.getByRole('button', { name: 'Markdown editor', pressed: false }).click();
     await page.waitForSelector('.cm-content', { timeout: 10_000 });
     await page.waitForFunction(
       () => document.querySelectorAll('.cm-line.cm-fenced-code-line').length >= 4,
@@ -254,9 +254,9 @@ test.describe('CM6 source-mode padding contract', () => {
   });
 
   test('table lines align with prose (not pulled left of the baseline)', async ({ page, api }) => {
-    const docName = `cm6-table-${randomUUID().slice(0, 8)}`;
-    await api.createPage(`${docName}.md`);
-    await page.goto(`/#/${docName}`);
+    const documentPath = `cm6-table-${randomUUID().slice(0, 8)}`;
+    await api.createPage(`${documentPath}.md`);
+    await page.goto(`/#/${documentPath}.md`);
     await waitForProvider(page);
     await page.waitForSelector('.ProseMirror:not(.composer-prosemirror)');
 
@@ -268,9 +268,9 @@ test.describe('CM6 source-mode padding contract', () => {
       '| Flounder | 4 |',
       '',
     ].join('\n');
-    await seedMarkdown(api, docName, tableFixture);
+    await seedMarkdown(api, documentPath, tableFixture);
 
-    await page.getByRole('radio', { name: 'Markdown source' }).click();
+    await page.getByRole('button', { name: 'Markdown editor', pressed: false }).click();
     await page.waitForSelector('.cm-content', { timeout: 10_000 });
     await page.waitForFunction(
       () =>

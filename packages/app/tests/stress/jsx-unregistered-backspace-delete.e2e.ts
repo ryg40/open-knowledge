@@ -20,16 +20,16 @@ interface PmSelectionView {
 }
 
 async function setupDoc(page: Page, api: ApiHelpers, markdown: string): Promise<string> {
-  const docName = `unreg-del-${randomUUID().slice(0, 8)}`;
-  await api.createPage(`${docName}.md`);
-  await api.testReset(docName);
-  await api.replaceDoc(docName, markdown);
-  await page.goto(`/#/${docName}`);
+  const documentPath = `unreg-del-${randomUUID().slice(0, 8)}`;
+  await api.createPage(`${documentPath}.md`);
+  await api.testReset(documentPath);
+  await api.replaceDoc(documentPath, markdown);
+  await page.goto(`/#/${documentPath}.md`);
   await page.waitForFunction(() => Boolean(window.__activeProvider?.isSynced), null, {
     timeout: 15_000,
   });
   await page.waitForSelector('.ProseMirror:not(.composer-prosemirror)');
-  return docName;
+  return documentPath;
 }
 
 async function waitForFallback(page: Page, componentName: string): Promise<void> {
@@ -50,6 +50,7 @@ async function waitForFallback(page: Page, componentName: string): Promise<void>
     componentName,
     { timeout: 8_000 },
   );
+  await page.locator('.raw-mdx-fallback-wrapper .cm-content').first().waitFor();
 }
 
 async function fallbackState(page: Page): Promise<FallbackState> {

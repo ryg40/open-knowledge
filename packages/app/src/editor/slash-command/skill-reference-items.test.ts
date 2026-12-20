@@ -10,10 +10,10 @@ const SHORT_FIRST =
   'Then help build AI-powered features across the whole application surface and beyond.';
 
 const ABBREVIATED =
-  'Use the CLI (e.g. ok start) before anything else. Then open the editor and begin.';
+  'Use the CLI (e.g. open-knowledge start) before anything else. Then open the editor and begin.';
 
 const STRADDLING =
-  'Use when triaging a ticket in Linear that arrives as a linear.app/inkeep/issue/PRD-8017 URL. ' +
+  'Use when triaging a ticket submitted with a link like issues.example.com/team/TASK-123 URL. ' +
   'More follows.';
 
 const TRAILING_COMMA =
@@ -49,7 +49,7 @@ const { getSkillReferenceItems } = await import('./skill-reference-items');
 const editor = {
   extensionManager: {
     extensions: [
-      { name: 'skillPathLinks', options: { docName: '.agents/skills/bug-triage/SKILL' } },
+      { name: 'skillPathLinks', options: { documentPath: '.agents/skills/bug-triage/SKILL.md' } },
     ],
   },
 } as unknown as Editor;
@@ -82,7 +82,9 @@ describe('getSkillReferenceItems', () => {
   });
 
   test('an abbreviation period does not end the sentence', () => {
-    expect(blurbOf('abbreviated')).toBe('Use the CLI (e.g. ok start) before anything else…');
+    expect(blurbOf('abbreviated')).toBe(
+      'Use the CLI (e.g. open-knowledge start) before anything else…',
+    );
   });
 
   test('a sentence with no terminator is cut on a word boundary', () => {
@@ -97,7 +99,7 @@ describe('getSkillReferenceItems', () => {
 
   test('a token straddling the cap is kept whole rather than dropped', () => {
     expect(blurbOf('straddling')).toBe(
-      'Use when triaging a ticket in Linear that arrives as a linear.app/inkeep/issue/PRD-8017…',
+      'Use when triaging a ticket submitted with a link like issues.example.com/team/TASK-123…',
     );
   });
 
@@ -126,7 +128,7 @@ describe('getSkillReferenceItems', () => {
   test('a doc that is not a skill bundle offers no skill references', () => {
     const plain = {
       extensionManager: {
-        extensions: [{ name: 'skillPathLinks', options: { docName: 'notes/today' } }],
+        extensions: [{ name: 'skillPathLinks', options: { documentPath: 'notes/today.md' } }],
       },
     } as unknown as Editor;
 

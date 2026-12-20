@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Locator, Page } from '@playwright/test';
-import { expect, test, waitForActiveProviderSynced } from './_helpers';
+import { documentContentUrl, expect, test, waitForActiveProviderSynced } from './_helpers';
 
 const labels = ['alpha', 'bravo', 'charlie', 'delta'];
 
@@ -8,14 +8,14 @@ function paneTabs(page: Page): Locator {
   return page.locator('[data-editor-header-tabs] [data-editor-pane-tabs]');
 }
 
-async function openDocFromSidebar(page: Page, docName: string): Promise<void> {
+async function openDocFromSidebar(page: Page, documentPath: string): Promise<void> {
   await page
     .locator('[data-slot="sidebar-container"]')
-    .getByRole('treeitem', { name: `${docName}.md`, exact: true })
+    .getByRole('treeitem', { name: documentPath, exact: true })
     .click();
   await waitForActiveProviderSynced(page);
   const tab = page.locator(
-    `[data-editor-pane-focused] [data-editor-tab-sortable][data-editor-tab-id="${docName}"]`,
+    `[data-editor-pane-focused] [data-editor-tab-sortable][data-editor-tab-id="${documentPath}"]`,
   );
   if ((await tab.getAttribute('data-preview-tab')) === 'true') {
     await tab.click({ button: 'right' });
@@ -50,7 +50,7 @@ test('dismissed information covers do not accumulate while four live editors sur
 }) => {
   const runId = randomUUID().slice(0, 8);
   const docs = labels.map((label) => ({
-    name: `cover-retention-${label}-${runId}`,
+    name: `cover-retention-${label}-${runId}.md`,
     markdown: `# ${label}-${runId}\n\n${label} retained body\n`,
   }));
   const pageErrors: string[] = [];
@@ -106,9 +106,9 @@ test('dismissed information covers do not accumulate while four live editors sur
     }
 
     for (const doc of docs) {
-      const response = await page.request.get(
-        `/api/document?docName=${encodeURIComponent(doc.name)}`,
-      );
+      const response = await page.request.get(documentContentUrl(doc.name), {
+        headers: { 'openknowledge-connection-type': 'browser' },
+      });
       expect(response.ok()).toBe(true);
       expect((await response.json()) as { content: string }).toMatchObject({
         content: expect.stringContaining(`${doc.name.split('-')[2]} retained body`),

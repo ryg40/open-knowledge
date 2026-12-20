@@ -30,7 +30,6 @@ function buildHumans(provider: HocuspocusProvider): HumanParticipant[] {
       kind: 'human',
       clientId,
       user,
-      mode: (s.mode as HumanParticipant['mode']) ?? 'wysiwyg',
       tabCount: 1,
     });
   }
@@ -50,9 +49,9 @@ function getAwarenessUser(
 
 describe('presence dedupe — same principalId', () => {
   test('two clients with same principalId collapse to one HumanParticipant with tabCount === 2', async () => {
-    const docName = `presence-dedupe-${crypto.randomUUID()}`;
-    const clientA = await createTestClient(server.port, docName);
-    const clientB = await createTestClient(server.port, docName);
+    const documentPath = `presence-dedupe-${crypto.randomUUID()}.md`;
+    const clientA = await createTestClient(server.port, documentPath);
+    const clientB = await createTestClient(server.port, documentPath);
     try {
       const PID = 'principal-test-same';
 
@@ -89,14 +88,14 @@ describe('presence dedupe — same principalId', () => {
   });
 
   test('when one of two deduped clients disconnects, tabCount transitions from 2 to 1', async () => {
-    const docName = `presence-disconnect-${crypto.randomUUID()}`;
-    const clientA = await createTestClient(server.port, docName);
-    const clientB = await createTestClient(server.port, docName);
+    const documentPath = `presence-disconnect-${crypto.randomUUID()}.md`;
+    const clientA = await createTestClient(server.port, documentPath);
+    const clientB = await createTestClient(server.port, documentPath);
     const PID = 'principal-test-disconnect';
 
     clientA.provider.awareness?.setLocalStateField('user', {
       type: 'human' as const,
-      name: 'Miles KT',
+      name: 'Trial AB',
       color: '#f0ece3',
       coeditor: 'standalone',
       tabId: 'tab-a',
@@ -104,7 +103,7 @@ describe('presence dedupe — same principalId', () => {
     });
     clientB.provider.awareness?.setLocalStateField('user', {
       type: 'human' as const,
-      name: 'Miles KT',
+      name: 'Trial AB',
       color: '#f0ece3',
       coeditor: 'standalone',
       tabId: 'tab-b',
@@ -140,15 +139,15 @@ describe('presence dedupe — same principalId', () => {
 
 describe('presence dedupe — tab navigates away (clears local awareness without disconnecting)', () => {
   test('when one tab calls setLocalState(null) without disconnecting, peers see the entry vanish and tabCount drops', async () => {
-    const docName = `presence-navigate-away-${crypto.randomUUID()}`;
-    const clientA = await createTestClient(server.port, docName);
-    const clientB = await createTestClient(server.port, docName);
+    const documentPath = `presence-navigate-away-${crypto.randomUUID()}.md`;
+    const clientA = await createTestClient(server.port, documentPath);
+    const clientB = await createTestClient(server.port, documentPath);
     const PID = 'principal-test-navigate-away';
 
     try {
       clientA.provider.awareness?.setLocalStateField('user', {
         type: 'human' as const,
-        name: 'Miles KT',
+        name: 'Trial AB',
         color: '#f0ece3',
         coeditor: 'standalone',
         tabId: 'tab-a',
@@ -156,7 +155,7 @@ describe('presence dedupe — tab navigates away (clears local awareness without
       });
       clientB.provider.awareness?.setLocalStateField('user', {
         type: 'human' as const,
-        name: 'Miles KT',
+        name: 'Trial AB',
         color: '#f0ece3',
         coeditor: 'standalone',
         tabId: 'tab-b',
@@ -179,13 +178,12 @@ describe('presence dedupe — tab navigates away (clears local awareness without
       clientA.provider.awareness?.setLocalState({
         user: {
           type: 'human' as const,
-          name: 'Miles KT',
+          name: 'Trial AB',
           color: '#f0ece3',
           coeditor: 'standalone',
           tabId: 'tab-a',
           principalId: PID,
         },
-        mode: 'wysiwyg',
       });
       await pollUntil(() => clientB.provider.awareness?.getStates().has(clientAId) === true, 2000);
       expect(dedupeHumansByPrincipalId(buildHumans(clientB.provider))[0].tabCount).toBe(2);
@@ -198,13 +196,13 @@ describe('presence dedupe — tab navigates away (clears local awareness without
 
 describe('presence dedupe — different principalIds', () => {
   test('two clients with different principalIds produce two distinct HumanParticipants', async () => {
-    const docName = `presence-distinct-${crypto.randomUUID()}`;
-    const clientA = await createTestClient(server.port, docName);
-    const clientB = await createTestClient(server.port, docName);
+    const documentPath = `presence-distinct-${crypto.randomUUID()}.md`;
+    const clientA = await createTestClient(server.port, documentPath);
+    const clientB = await createTestClient(server.port, documentPath);
     try {
       clientA.provider.awareness?.setLocalStateField('user', {
         type: 'human' as const,
-        name: 'Miles KT',
+        name: 'Trial AB',
         color: '#f0ece3',
         coeditor: 'standalone',
         tabId: 'tab-a',
@@ -234,9 +232,9 @@ describe('presence dedupe — different principalIds', () => {
 
 describe('awareness payload shape under each principal-resolution state', () => {
   test('boot race — principal not yet resolved: no principalId in payload, type===human', async () => {
-    const docName = `presence-fr3-a-${crypto.randomUUID()}`;
-    const clientA = await createTestClient(server.port, docName);
-    const clientB = await createTestClient(server.port, docName);
+    const documentPath = `presence-fr3-a-${crypto.randomUUID()}.md`;
+    const clientA = await createTestClient(server.port, documentPath);
+    const clientB = await createTestClient(server.port, documentPath);
     try {
       clientA.provider.awareness?.setLocalStateField('user', {
         type: 'human' as const,
@@ -260,9 +258,9 @@ describe('awareness payload shape under each principal-resolution state', () => 
   });
 
   test('git-config principal: principalId present, type===human, coeditor preserved', async () => {
-    const docName = `presence-fr3-b-${crypto.randomUUID()}`;
-    const clientA = await createTestClient(server.port, docName);
-    const clientB = await createTestClient(server.port, docName);
+    const documentPath = `presence-fr3-b-${crypto.randomUUID()}.md`;
+    const clientA = await createTestClient(server.port, documentPath);
+    const clientB = await createTestClient(server.port, documentPath);
     try {
       clientA.provider.awareness?.setLocalStateField('user', {
         type: 'human' as const,
@@ -287,9 +285,9 @@ describe('awareness payload shape under each principal-resolution state', () => 
   });
 
   test('synthesized principal: no principalId in payload, type===human, coeditor preserved', async () => {
-    const docName = `presence-fr3-c-${crypto.randomUUID()}`;
-    const clientA = await createTestClient(server.port, docName);
-    const clientB = await createTestClient(server.port, docName);
+    const documentPath = `presence-fr3-c-${crypto.randomUUID()}.md`;
+    const clientA = await createTestClient(server.port, documentPath);
+    const clientB = await createTestClient(server.port, documentPath);
     try {
       clientA.provider.awareness?.setLocalStateField('user', {
         type: 'human' as const,
@@ -315,9 +313,9 @@ describe('awareness payload shape under each principal-resolution state', () => 
 
 describe('synthesized principals never publish principalId — no false dedupe', () => {
   test('two synthesized users without principalId render as two separate participants', async () => {
-    const docName = `presence-synthesized-${crypto.randomUUID()}`;
-    const clientA = await createTestClient(server.port, docName);
-    const clientB = await createTestClient(server.port, docName);
+    const documentPath = `presence-synthesized-${crypto.randomUUID()}.md`;
+    const clientA = await createTestClient(server.port, documentPath);
+    const clientB = await createTestClient(server.port, documentPath);
     try {
       clientA.provider.awareness?.setLocalStateField('user', {
         type: 'human' as const,

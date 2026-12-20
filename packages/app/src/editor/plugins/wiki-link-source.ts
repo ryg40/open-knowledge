@@ -8,21 +8,25 @@ import {
   ViewPlugin,
   type ViewUpdate,
 } from '@codemirror/view';
-import type { HeadingEntry } from '@inkeep/open-knowledge-core/utils/slug';
+import type { HeadingEntry } from '@inkeep/openknowledge-core/utils/slug';
+import { createTargetNamespace } from '@inkeep/openknowledge-core/utils/target-namespace';
 import {
   buildPagesByBasenameIndex,
   buildPagesBySlugIndex,
   buildWikiLinkAssetTargetKeys,
   isResolvedWikiLinkTarget,
   resolveWikiLinkTarget,
-  resolveWikiLinkTargetDocName,
+  resolveWikiLinkTargetPath,
   type WikiLinkLookupIndex,
-} from '@inkeep/open-knowledge-core/utils/wiki-link-resolve';
+} from '@inkeep/openknowledge-core/utils/wiki-link-resolve';
+import { pushRoute } from '@/lib/app-route';
+import { getBrainScopeGeneration, registerBrainScopeReset } from '@/lib/brain-scope';
+import { listWikiLinkTargetHeadings } from '@/lib/document-versions-client';
 import { openExternalUrl } from '@/lib/external-link';
-import { hashFromAssetPath, hashFromDocName } from '../../lib/doc-hash';
+import { hashFromAssetPath, hashFromListedDocOrNewPage } from '../../lib/doc-hash';
+import type { DocumentIndex } from '../document-index';
 import { resolveWikiLinkAssetTarget, toWikiLinkSlug } from '../extensions/wiki-link-helpers';
 import {
-  fetchHeadings,
   fetchPages,
   filterHeadings,
   filterPages,
@@ -30,11 +34,17 @@ import {
   type PageItem,
   type WikiLinkContext,
 } from '../extensions/wiki-link-suggestion';
-import { openHashHrefInNewTab, shouldOpenInNewTab } from '../internal-link-helpers';
+import {
+  currentLinkSourcePath,
+  openHashHrefInNewTab,
+  shouldOpenInNewTab,
+} from '../internal-link-helpers';
 import {
   isLinkValidationVisible,
   subscribeToLinkValidationPolicy,
 } from '../link-validation-policy';
+import { currentDocumentIndex } from '../page-list-cache';
+import { claimSingleFileLinkClick } from '../single-file-link-click';
 
 const PAGES_CACHE_TTL_MS = 5_000;
 
@@ -53,40 +63,59 @@ const EMPTY_WIKI_LINK_LOOKUP: WikiLinkLookupIndex = {
 const headingsCache = new Map<string, { headings: HeadingEntry[]; time: number }>();
 const contextCache = new Map<string, { context: WikiLinkContext; time: number }>();
 
-async function getWikiLinkContext(docName: string | null): Promise<WikiLinkContext> {
-  if (!docName) return loadWikiLinkContext(null);
+registerBrainScopeReset(() => {
+  pagesCache = null;
+  pagesCacheTime = 0;
+  knownTargetSet = null;
+  wikiLinkLookup = null;
+  headingsCache.clear();
+  contextCache.clear();
+});
+
+async function getWikiLinkContext(documentPath: string | null): Promise<WikiLinkContext> {
+  if (!documentPath) return loadWikiLinkContext(null);
   const now = Date.now();
-  const cached = contextCache.get(docName);
+  const cached = contextCache.get(documentPath);
   if (cached !== undefined && now - cached.time < PAGES_CACHE_TTL_MS) return cached.context;
-  const context = await loadWikiLinkContext(docName);
-  contextCache.set(docName, { context, time: now });
+  const scopeGeneration = getBrainScopeGeneration();
+  const context = await loadWikiLinkContext(documentPath);
+  if (scopeGeneration === getBrainScopeGeneration()) {
+    contextCache.set(documentPath, { context, time: now });
+  }
   return context;
 }
 
 async function getPages(): Promise<PageItem[]> {
   const now = Date.now();
   if (pagesCache && now - pagesCacheTime < PAGES_CACHE_TTL_MS) return pagesCache;
-  pagesCache = await fetchPages({ includeFolders: true });
+  const scopeGeneration = getBrainScopeGeneration();
+  const pages = await fetchPages({ includeFolders: true });
+  if (scopeGeneration !== getBrainScopeGeneration()) return pages;
+  pagesCache = pages;
   pagesCacheTime = now;
-  knownTargetSet = buildKnownWikilinkTargetSet(pagesCache);
-  wikiLinkLookup = buildSourceWikiLinkLookup(pagesCache);
-  return pagesCache;
+  knownTargetSet = buildKnownWikilinkTargetSet(pages);
+  wikiLinkLookup = buildSourceWikiLinkLookup(pages);
+  return pages;
 }
 
-async function getHeadings(docName: string): Promise<HeadingEntry[]> {
+async function getHeadings(target: string): Promise<HeadingEntry[]> {
   const now = Date.now();
-  const cached = headingsCache.get(docName);
+  const cached = headingsCache.get(target);
   if (cached !== undefined && now - cached.time < PAGES_CACHE_TTL_MS) {
     return cached.headings;
   }
+  const scopeGeneration = getBrainScopeGeneration();
+  const cacheHeadings = (headings: HeadingEntry[]): HeadingEntry[] => {
+    if (scopeGeneration === getBrainScopeGeneration()) {
+      headingsCache.set(target, { headings, time: now });
+    }
+    return headings;
+  };
   try {
-    const h = await fetchHeadings(docName);
-    headingsCache.set(docName, { headings: h, time: now });
-    return h;
+    return cacheHeadings(await listWikiLinkTargetHeadings(target));
   } catch (err) {
-    console.warn('[wiki-link-source] /api/page-headings fetch failed:', err);
-    headingsCache.set(docName, { headings: [], time: now });
-    return [];
+    console.warn('[wiki-link-source] heading fetch failed:', err);
+    return cacheHeadings([]);
   }
 }
 
@@ -100,8 +129,8 @@ export function buildKnownWikilinkTargetSet(pages: PageItem[]): Set<string> {
   const s = new Set<string>();
   for (const page of pages) {
     if (page.kind === 'asset') continue;
-    if (page.kind === 'folder') s.add(page.docName.toLowerCase());
-    const segments = page.docName.split('/');
+    if (page.kind === 'folder') s.add(page.documentPath.toLowerCase());
+    const segments = page.documentPath.split('/');
     segments.pop();
     let folderPath = '';
     for (const segment of segments) {
@@ -113,18 +142,18 @@ export function buildKnownWikilinkTargetSet(pages: PageItem[]): Set<string> {
 }
 
 export function buildSourceWikiLinkLookup(pages: PageItem[]): WikiLinkLookupIndex {
-  const docNames = new Set<string>();
-  const assetPaths = new Set<string>();
+  const documentPaths = createTargetNamespace('document');
+  const assetPaths = createTargetNamespace('file');
   for (const page of pages) {
-    if (page.kind === 'asset') assetPaths.add(page.docName.replace(/^\//, ''));
-    else if (page.kind !== 'folder') docNames.add(page.docName);
+    if (page.kind === 'asset') assetPaths.add(page.documentPath.replace(/^\//, ''));
+    else if (page.kind !== 'folder') documentPaths.add(page.documentPath);
   }
   return {
-    pages: docNames,
+    pages: documentPaths,
     assetPaths,
     assetTargetKeys: buildWikiLinkAssetTargetKeys(assetPaths),
-    pagesBySlug: buildPagesBySlugIndex(docNames, toWikiLinkSlug),
-    pagesByBasename: buildPagesByBasenameIndex(docNames, toWikiLinkSlug),
+    pagesBySlug: buildPagesBySlugIndex(documentPaths, toWikiLinkSlug),
+    pagesByBasename: buildPagesByBasenameIndex(documentPaths, toWikiLinkSlug),
   };
 }
 
@@ -136,6 +165,7 @@ export function resolveSourceWikiLinkDestination(
   target: string,
   anchor: string | null,
   lookup: WikiLinkLookupIndex,
+  index: DocumentIndex,
 ): SourceWikiLinkDestination | null {
   const classified = resolveWikiLinkTarget(target, anchor, lookup);
   if (!classified) return null;
@@ -146,8 +176,10 @@ export function resolveSourceWikiLinkDestination(
       classified.url.replace(/^\//, '');
     return { kind: 'hash', href: hashFromAssetPath(assetPath) };
   }
-  const docName = resolveWikiLinkTargetDocName(classified.docName, lookup) ?? classified.docName;
-  return { kind: 'hash', href: hashFromDocName(docName, classified.anchor) };
+  const documentPath =
+    resolveWikiLinkTargetPath(classified.documentPath, lookup) ?? classified.documentPath;
+  const href = hashFromListedDocOrNewPage(index, lookup.pages, documentPath, classified.anchor);
+  return href === null ? null : { kind: 'hash', href };
 }
 
 export function wikiLinkSourceClass(
@@ -264,19 +296,29 @@ const wikiLinkClickHandler = EditorView.domEventHandlers({
         const target = m[1]?.trim();
         const anchor = m[2]?.trim() || null;
         if (target) {
+          const claimed = claimSingleFileLinkClick(
+            { text: target, kind: 'wiki' },
+            currentLinkSourcePath(),
+            { repeat: event.detail > 1 },
+          );
+          if (claimed !== null) {
+            if (claimed) event.preventDefault();
+            return claimed;
+          }
           const destination = resolveSourceWikiLinkDestination(
             target,
             anchor,
             wikiLinkLookup ?? EMPTY_WIKI_LINK_LOOKUP,
+            currentDocumentIndex(),
           );
           if (!destination) return false;
           event.preventDefault();
           if (destination.kind === 'external') {
-            openExternalUrl(destination.url);
+            openExternalUrl(destination.url, { newWindow: shouldOpenInNewTab(event) });
           } else if (shouldOpenInNewTab(event)) {
             openHashHrefInNewTab(destination.href);
           } else {
-            window.location.hash = destination.href;
+            pushRoute(destination.href);
           }
         }
         return true;
@@ -289,7 +331,7 @@ const wikiLinkClickHandler = EditorView.domEventHandlers({
 
 async function wikiLinkCompletionSource(
   context: CompletionContext,
-  currentDocName: string | null,
+  currentPath: string | null,
 ): Promise<CompletionResult | null> {
   const textBefore = context.state.doc.sliceString(0, context.pos);
 
@@ -333,7 +375,7 @@ async function wikiLinkCompletionSource(
       console.warn('[wiki-link-source] Failed to fetch pages:', err);
       return [] as PageItem[];
     }),
-    getWikiLinkContext(currentDocName),
+    getWikiLinkContext(currentPath),
   ]);
   const filtered = filterPages(
     pages.filter((p) => p.kind !== 'folder'),
@@ -346,10 +388,11 @@ async function wikiLinkCompletionSource(
     filter: false,
     options: filtered.map((p) => ({
       label: p.title,
-      detail: p.title !== p.docName ? p.docName : undefined,
+      detail: p.title !== p.documentPath ? p.documentPath : undefined,
       apply(view: EditorView, _c: unknown, from: number, to: number) {
         const suffix = view.state.doc.sliceString(to, to + 2) === ']]' ? '' : ']]';
-        const insert = p.kind === 'asset' ? `${p.docName}|${p.title}${suffix}` : p.docName + suffix;
+        const insert =
+          p.kind === 'asset' ? `${p.documentPath}|${p.title}${suffix}` : p.documentPath + suffix;
         view.dispatch({
           changes: { from, to, insert },
           selection: { anchor: from + insert.length },
@@ -370,14 +413,13 @@ const wikiLinkTheme = EditorView.theme({
   },
 });
 
-export function createWikiLinkSourceExtension(currentDocName: string | null = null): Extension {
+export function createWikiLinkSourceExtension(currentPath: string | null = null): Extension {
   return [
     wikiLinkDecorations,
     wikiLinkClickHandler,
     wikiLinkTheme,
     markdownLanguage.data.of({
-      autocomplete: (context: CompletionContext) =>
-        wikiLinkCompletionSource(context, currentDocName),
+      autocomplete: (context: CompletionContext) => wikiLinkCompletionSource(context, currentPath),
     }),
   ];
 }

@@ -1,4 +1,3 @@
-import { setTimeout as wait } from 'node:timers/promises';
 import { EditorState, NodeSelection, Plugin, TextSelection } from '@tiptap/pm/state';
 import { yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
@@ -12,6 +11,7 @@ import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
 import {
   agentWriteMd,
   assertBridgeInvariant,
+  awaitConvergedServerText,
   createTestClient,
   createTestServer,
   schema,
@@ -78,9 +78,9 @@ describe('SelectionStatePlugin integration', () => {
     try {
       await agentWriteMd(server.port, '<Callout type="note" title="Hello" />\n', {
         position: 'replace',
-        docName: client.docName,
+        documentPath: client.documentPath,
       });
-      await wait(300);
+      await awaitConvergedServerText(server, client);
 
       const editorState = fragmentToEditorState(client.fragment);
       const pos = findJsxComponentPos(editorState, 'Callout');
@@ -108,10 +108,10 @@ describe('SelectionStatePlugin integration', () => {
         '<Callout type="note">\n  <Accordion title="Inner" />\n</Callout>\n',
         {
           position: 'replace',
-          docName: client.docName,
+          documentPath: client.documentPath,
         },
       );
-      await wait(300);
+      await awaitConvergedServerText(server, client);
 
       const editorState = fragmentToEditorState(client.fragment);
       const innerPos = findJsxComponentPos(editorState, 'Accordion');
@@ -137,9 +137,9 @@ describe('SelectionStatePlugin integration', () => {
     try {
       await agentWriteMd(server.port, '<Callout type="note" title="Delete me" />\n', {
         position: 'replace',
-        docName: client.docName,
+        documentPath: client.documentPath,
       });
-      await wait(300);
+      await awaitConvergedServerText(server, client);
 
       const editorState = fragmentToEditorState(client.fragment);
       const cardPos = findJsxComponentPos(editorState, 'Callout');
@@ -166,9 +166,9 @@ describe('SelectionStatePlugin integration', () => {
     try {
       await agentWriteMd(server.port, '<Callout type="info">\n\nbody text\n\n</Callout>\n', {
         position: 'replace',
-        docName: client.docName,
+        documentPath: client.documentPath,
       });
-      await wait(300);
+      await awaitConvergedServerText(server, client);
 
       const editorState = fragmentToEditorState(client.fragment);
       const calloutPos = findJsxComponentPos(editorState, 'Callout');
@@ -193,9 +193,9 @@ describe('SelectionStatePlugin integration', () => {
     try {
       await agentWriteMd(server.port, '<Callout type="note" title="Meta test" />\n', {
         position: 'replace',
-        docName: client.docName,
+        documentPath: client.documentPath,
       });
-      await wait(300);
+      await awaitConvergedServerText(server, client);
 
       const editorState = fragmentToEditorState(client.fragment);
       const pos = findJsxComponentPos(editorState, 'Callout');

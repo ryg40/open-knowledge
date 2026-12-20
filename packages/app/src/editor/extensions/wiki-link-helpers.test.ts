@@ -1,12 +1,10 @@
 import { describe, expect, test } from 'vitest';
 import {
   buildUnresolvedWikiLinkAttrs,
-  canUseTargetAsPathSegment,
   isResolvedWikiLinkTarget,
   resolveWikiLinkAssetTarget,
-  resolveWikiLinkTargetDocName,
+  resolveWikiLinkTargetPath,
   toWikiLinkSlug,
-  wikiLinkSuggestedFilename,
 } from './wiki-link-helpers';
 
 describe('toWikiLinkSlug', () => {
@@ -172,7 +170,7 @@ describe('isResolvedWikiLinkTarget — case-insensitive resolution against case-
     expect(isResolvedWikiLinkTarget('somethingelse', pages)).toBe(false);
   });
 
-  test('subdirectory-preserving docName (packages/server/README) resolves case-insensitively', () => {
+  test('subdirectory-preserving documentPath (packages/server/README) resolves case-insensitively', () => {
     const pages = new Set(['packages/server/README']);
     expect(isResolvedWikiLinkTarget('packages/server/README', pages)).toBe(true);
     expect(isResolvedWikiLinkTarget('packages/server/readme', pages)).toBe(true);
@@ -185,143 +183,110 @@ describe('isResolvedWikiLinkTarget — case-insensitive resolution against case-
   });
 });
 
-describe('canUseTargetAsPathSegment', () => {
-  test('accepts plain text and spaces', () => {
-    expect(canUseTargetAsPathSegment('Y')).toBe(true);
-    expect(canUseTargetAsPathSegment('Page Name')).toBe(true);
-  });
-
-  test('rejects path separators, reserved chars, dot/dotdot, trailing dot/space', () => {
-    expect(canUseTargetAsPathSegment('Page/Name')).toBe(false);
-    expect(canUseTargetAsPathSegment('a\\b')).toBe(false);
-    expect(canUseTargetAsPathSegment('Trailing Dot.')).toBe(false);
-    expect(canUseTargetAsPathSegment('  ')).toBe(false);
-    expect(canUseTargetAsPathSegment('.')).toBe(false);
-    expect(canUseTargetAsPathSegment('..')).toBe(false);
-    expect(canUseTargetAsPathSegment('a:b')).toBe(false);
-  });
-});
-
-describe('wikiLinkSuggestedFilename', () => {
-  test('preserves a valid unresolved target as the literal filename', () => {
-    expect(wikiLinkSuggestedFilename('Y')).toBe('Y.md');
-    expect(wikiLinkSuggestedFilename('Page Name')).toBe('Page Name.md');
-  });
-
-  test('falls back to slug form for invalid path segments', () => {
-    expect(wikiLinkSuggestedFilename('Page/Name')).toBe('page-name.md');
-    expect(wikiLinkSuggestedFilename('Trailing Dot.')).toBe('trailing-dot.md');
-  });
-});
-
-describe('resolveWikiLinkTargetDocName', () => {
-  test('returns the docName on direct page-set membership', () => {
+describe('resolveWikiLinkTargetPath', () => {
+  test('returns the documentPath on direct page-set membership', () => {
     const pages = new Set(['README', 'docs/getting-started']);
-    expect(resolveWikiLinkTargetDocName('README', pages)).toBe('README');
-    expect(resolveWikiLinkTargetDocName('docs/getting-started', pages)).toBe(
-      'docs/getting-started',
-    );
+    expect(resolveWikiLinkTargetPath('README', pages)).toBe('README');
+    expect(resolveWikiLinkTargetPath('docs/getting-started', pages)).toBe('docs/getting-started');
   });
 
-  test('returns the case-preserved docName when target is a slug-form alias', () => {
+  test('returns the case-preserved documentPath when target is a slug-form alias', () => {
     const pages = new Set(['README']);
-    expect(resolveWikiLinkTargetDocName('readme', pages)).toBe('README');
+    expect(resolveWikiLinkTargetPath('readme', pages)).toBe('README');
   });
 
   test('returns undefined for absent targets', () => {
     const pages = new Set(['README']);
-    expect(resolveWikiLinkTargetDocName('does-not-exist', pages)).toBeUndefined();
-    expect(resolveWikiLinkTargetDocName('', pages)).toBeUndefined();
-    expect(resolveWikiLinkTargetDocName('   ', pages)).toBeUndefined();
+    expect(resolveWikiLinkTargetPath('does-not-exist', pages)).toBeUndefined();
+    expect(resolveWikiLinkTargetPath('', pages)).toBeUndefined();
+    expect(resolveWikiLinkTargetPath('   ', pages)).toBeUndefined();
   });
 
   test('handles human-readable targets via slug match', () => {
     const pages = new Set(['nonexistent-page']);
-    expect(resolveWikiLinkTargetDocName('Nonexistent Page', pages)).toBe('nonexistent-page');
+    expect(resolveWikiLinkTargetPath('Nonexistent Page', pages)).toBe('nonexistent-page');
   });
 });
 
 describe('basename resolution — bare-name target finds a file in a subfolder', () => {
-  test('resolveWikiLinkTargetDocName matches a same-basename file in a subfolder', () => {
-    const pages = new Set(['andrew-data/project-x/analysis']);
-    expect(resolveWikiLinkTargetDocName('analysis', pages)).toBe('andrew-data/project-x/analysis');
+  test('resolveWikiLinkTargetPath matches a same-basename file in a subfolder', () => {
+    const pages = new Set(['team-data/project-x/analysis']);
+    expect(resolveWikiLinkTargetPath('analysis', pages)).toBe('team-data/project-x/analysis');
   });
 
   test('isResolvedWikiLinkTarget reports resolved for a bare-name → subfolder match', () => {
-    const pages = new Set(['andrew-data/project-x/analysis']);
+    const pages = new Set(['team-data/project-x/analysis']);
     expect(isResolvedWikiLinkTarget('analysis', pages)).toBe(true);
   });
 
   test('alphabetical-first tie-break across colliding basenames in different folders', () => {
     const pages = new Set(['z/foo', 'a/foo', 'm/foo']);
-    expect(resolveWikiLinkTargetDocName('foo', pages)).toBe('a/foo');
+    expect(resolveWikiLinkTargetPath('foo', pages)).toBe('a/foo');
   });
 
   test('slug-normalized basename matches a Title Case subfolder file', () => {
     const pages = new Set(['subfolder/Project X']);
-    expect(resolveWikiLinkTargetDocName('project x', pages)).toBe('subfolder/Project X');
+    expect(resolveWikiLinkTargetPath('project x', pages)).toBe('subfolder/Project X');
     expect(isResolvedWikiLinkTarget('Project X', pages)).toBe(true);
   });
 
   test('basename branch ignores path-shaped targets so [[sub/foo]] does not rewrite to other/foo', () => {
     const pages = new Set(['other/foo']);
-    expect(resolveWikiLinkTargetDocName('sub/foo', pages)).toBeUndefined();
+    expect(resolveWikiLinkTargetPath('sub/foo', pages)).toBeUndefined();
     expect(isResolvedWikiLinkTarget('sub/foo', pages)).toBe(false);
   });
 
-  test('exact docName match still wins over a same-basename subfolder file', () => {
+  test('exact documentPath match still wins over a same-basename subfolder file', () => {
     const pages = new Set(['foo', 'sub/foo']);
-    expect(resolveWikiLinkTargetDocName('foo', pages)).toBe('foo');
+    expect(resolveWikiLinkTargetPath('foo', pages)).toBe('foo');
   });
 
   test('snapshot input resolves via the prebuilt pagesByBasename index', () => {
     const snapshot = {
-      pages: new Set(['andrew-data/project-x/analysis']),
+      pages: new Set(['team-data/project-x/analysis']),
       folderPaths: new Set<string>(),
       pagesBySlug: new Map<string, string>([
-        ['andrew-data-project-x-analysis', 'andrew-data/project-x/analysis'],
+        ['team-data-project-x-analysis', 'team-data/project-x/analysis'],
       ]),
-      pagesByBasename: new Map<string, string>([['analysis', 'andrew-data/project-x/analysis']]),
+      pagesByBasename: new Map<string, string>([['analysis', 'team-data/project-x/analysis']]),
     };
-    expect(resolveWikiLinkTargetDocName('analysis', snapshot)).toBe(
-      'andrew-data/project-x/analysis',
-    );
+    expect(resolveWikiLinkTargetPath('analysis', snapshot)).toBe('team-data/project-x/analysis');
     expect(isResolvedWikiLinkTarget('analysis', snapshot)).toBe(true);
   });
 
   test('snapshot input with absent pagesByBasename falls back to slug + exact match only', () => {
     const snapshot = {
-      pages: new Set(['andrew-data/project-x/analysis']),
+      pages: new Set(['team-data/project-x/analysis']),
       folderPaths: new Set<string>(),
       pagesBySlug: new Map<string, string>([
-        ['andrew-data-project-x-analysis', 'andrew-data/project-x/analysis'],
+        ['team-data-project-x-analysis', 'team-data/project-x/analysis'],
       ]),
     };
-    expect(resolveWikiLinkTargetDocName('analysis', snapshot)).toBeUndefined();
+    expect(resolveWikiLinkTargetPath('analysis', snapshot)).toBeUndefined();
     expect(isResolvedWikiLinkTarget('analysis', snapshot)).toBe(false);
   });
 
   test('canonical folder-index wins over basename in chip resolution (parity with navigation)', () => {
     const pages = new Set(['reports/index', 'other/reports']);
-    expect(resolveWikiLinkTargetDocName('reports', pages)).toBe('reports/index');
+    expect(resolveWikiLinkTargetPath('reports', pages)).toBe('reports/index');
     expect(isResolvedWikiLinkTarget('reports', pages)).toBe(true);
   });
 
   test('legacy folder note wins over basename in chip resolution', () => {
     const pages = new Set(['reports/reports', 'other/reports']);
-    expect(resolveWikiLinkTargetDocName('reports', pages)).toBe('reports/reports');
+    expect(resolveWikiLinkTargetPath('reports', pages)).toBe('reports/reports');
     expect(isResolvedWikiLinkTarget('reports', pages)).toBe(true);
   });
 
   test('canonical folder-index resolves a path-shaped target via the new branch', () => {
     const pages = new Set(['docs/api/index']);
-    expect(resolveWikiLinkTargetDocName('docs/api', pages)).toBe('docs/api/index');
+    expect(resolveWikiLinkTargetPath('docs/api', pages)).toBe('docs/api/index');
     expect(isResolvedWikiLinkTarget('docs/api', pages)).toBe(true);
   });
 
   test('legacy folder note resolves a path-shaped target (exercises leaf extraction for nested paths)', () => {
     const pages = new Set(['docs/api/api']);
-    expect(resolveWikiLinkTargetDocName('docs/api', pages)).toBe('docs/api/api');
+    expect(resolveWikiLinkTargetPath('docs/api', pages)).toBe('docs/api/api');
     expect(isResolvedWikiLinkTarget('docs/api', pages)).toBe(true);
   });
 
@@ -332,6 +297,6 @@ describe('basename resolution — bare-name target finds a file in a subfolder',
       pagesBySlug: new Map<string, string>(),
       pagesByBasename: new Map<string, string>([['foo', 'a/foo']]),
     };
-    expect(resolveWikiLinkTargetDocName('foo', snapshot)).toBe('a/foo');
+    expect(resolveWikiLinkTargetPath('foo', snapshot)).toBe('a/foo');
   });
 });

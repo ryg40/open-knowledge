@@ -2,7 +2,7 @@ import {
   MarkdownManager,
   type SerializeCallOptions,
   sharedExtensions,
-} from '@inkeep/open-knowledge-core';
+} from '@inkeep/openknowledge-core';
 import type { JSONContent } from '@tiptap/core';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { type BridgeRaceRig, createBridgeRaceRig } from './bridge-race-rig.test-helper.ts';
@@ -40,7 +40,7 @@ describe('bridge-race rig — H1 substrate', () => {
   });
 
   function driveScenario(): BridgeRaceRig {
-    const rig = createBridgeRaceRig({ docName: 'race-rig-smoke.md' });
+    const rig = createBridgeRaceRig({ documentPath: 'race-rig-smoke.md' });
     rig.seedSource('# Doc\n\nOriginal body.\n');
     rig.editFragment('# Doc\n\nOriginal body.\n\nWysiwyg paragraph.\n');
     rig.dualMutation('# Doc\n\nOriginal body.\n\nWysiwyg paragraph two.\n', (yt) =>
@@ -62,7 +62,7 @@ describe('bridge-race rig — H1 substrate', () => {
       );
       const last = rig.trace.at(-1);
       expect(last?.bytes).toContain('Original body.');
-      // Both bridge representations agree at rest (Y.Text-is-truth, precedent #38).
+      // Both bridge representations agree at rest (Y.Text-is-truth, precedent #ytext-is-truth).
       expect(rig.serializeFragment()).toBe(last?.fragmentMd);
     } finally {
       rig.cleanup();
@@ -84,7 +84,7 @@ describe('bridge-race rig — H1 substrate', () => {
   test('the freshness-suppressed Observer A arm is drivable on the rig (P2-1: DRIVABLE)', () => {
     const { manager, serializeOpts } = makeRecordingManager();
     const rig = createBridgeRaceRig({
-      docName: 'race-rig-freshness.md',
+      documentPath: 'race-rig-freshness.md',
       setupOverrides: { mdManager: manager },
     });
     try {

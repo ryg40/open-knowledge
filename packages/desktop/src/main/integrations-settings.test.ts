@@ -1,7 +1,8 @@
-import { EMPTY_DETECTION_SNAPSHOT, EMPTY_PROBE_SNAPSHOT } from '@inkeep/open-knowledge-core';
+import { join } from 'node:path';
+import { EMPTY_DETECTION_SNAPSHOT, EMPTY_PROBE_SNAPSHOT } from '@inkeep/openknowledge-core';
 import type { IpcMainInvokeEvent } from 'electron';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { writeUserMcpConfigs } from '../../../cli/src/commands/init.ts';
+import { writeUserMcpConfigs } from '../../../cli/src/commands/mcp-config-write.ts';
 import type {
   AgentIntegrationsApplyRequest,
   AgentIntegrationsApplyResult,
@@ -15,7 +16,6 @@ import {
   detectedEditorsFromProbes,
   type IntegrationsCliSurface,
   type IntegrationsPathSurface,
-  type IntegrationsSkillsSurface,
   type RegisterIntegrationsSettingsOpts,
   registerIntegrationsSettings,
   testPinnedSchemeHandlers,
@@ -23,7 +23,7 @@ import {
 import type { McpStatusMarker, McpWiringFsOps } from './mcp-wiring.ts';
 
 const HOME = '/test-home';
-const MARKER_PATH = `${HOME}/.ok/mcp-status.json`;
+const MARKER_PATH = join(HOME, '.openknowledge', 'mcp-status.json');
 
 function memFs(initial: Record<string, string> = {}): McpWiringFsOps & {
   files: Map<string, string>;
@@ -98,7 +98,7 @@ function makeCli(overrides: CliOverrides = {}): IntegrationsCliSurface & {
       overrides.classifications?.[id] ?? { kind: 'no-entry' as const },
     isOwnEntry: (entry) => entry === OWN_ENTRY,
     editorConfigPath: (id) => `~/.${id}.json`,
-    editorEntryLocator: () => 'mcpServers.open-knowledge',
+    editorEntryLocator: () => 'mcpServers.openknowledge',
     writeUserMcpConfigs: async (opts) => {
       writes.push([...opts.editors]);
       return opts.editors.map((editorId) => ({
@@ -122,7 +122,7 @@ function makePath(installed = false): IntegrationsPathSurface & { calls: string[
     computeStatus: () => ({
       shellDetected: true,
       rcFilesToTouch: ['~/.zshrc'],
-      installed: isInstalled,
+      state: isInstalled ? ('installed' as const) : ('not-installed' as const),
     }),
     install: async () => {
       calls.push('install');
@@ -137,47 +137,10 @@ function makePath(installed = false): IntegrationsPathSurface & { calls: string[
   };
 }
 
-function makeSkills(
-  installedIds: string[] = [],
-): IntegrationsSkillsSurface & { calls: Array<[string, boolean]> } {
-  const calls: Array<[string, boolean]> = [];
-  const installed = new Set(installedIds);
-  return {
-    calls,
-    computeStatuses: () => [
-      {
-        id: 'discovery',
-        name: 'open-knowledge-discovery',
-        description: 'Recognize OpenKnowledge projects.',
-        installed: installed.has('discovery'),
-        paths: ['~/.agents/skills/open-knowledge-discovery'],
-        sourceDir: '/bundles/open-knowledge-discovery',
-        resolvedHosts: [{ editor: 'claude', skillsRoot: '.claude/skills', custom: false }],
-      },
-      {
-        id: 'write-skill',
-        name: 'open-knowledge-write-skill',
-        description: 'Author new Agent Skills.',
-        installed: installed.has('write-skill'),
-        paths: ['~/.agents/skills/open-knowledge-write-skill'],
-        sourceDir: '/bundles/open-knowledge-write-skill',
-        resolvedHosts: [{ editor: 'claude', skillsRoot: '.claude/skills', custom: false }],
-      },
-    ],
-    setEnabled: async (bundleId, enabled) => {
-      calls.push([bundleId, enabled]);
-      if (enabled) installed.add(bundleId);
-      else installed.delete(bundleId);
-      return { ok: true };
-    },
-  };
-}
-
 function setup(overrides: Partial<RegisterIntegrationsSettingsOpts> = {}) {
   const ipcMain = fakeIpcMain();
   const cli = makeCli();
   const path = makePath();
-  const skills = makeSkills();
   const fs = memFs();
   const handle = registerIntegrationsSettings({
     home: HOME,
@@ -185,7 +148,6 @@ function setup(overrides: Partial<RegisterIntegrationsSettingsOpts> = {}) {
     ipcMain,
     cli,
     path,
-    skills,
     fs,
     probeEditorPresence: async () => ({ cliOnPath: { claude: true }, schemeHandler: {} }),
     now: () => new Date('2026-07-07T00:00:00.000Z'),
@@ -199,7 +161,16 @@ function setup(overrides: Partial<RegisterIntegrationsSettingsOpts> = {}) {
     dispatch(EVENT, { kind: 'set', ...request }) as Promise<IntegrationsSetResult>;
   const applyBatch = (intents: AgentIntegrationsApplyRequest['intents']) =>
     dispatch(EVENT, { kind: 'apply-batch', intents }) as Promise<AgentIntegrationsApplyResult>;
-  return { ipcMain, cli, path, skills, fs, handle, status, set, applyBatch };
+  return {
+    ipcMain,
+    cli,
+    path,
+    fs,
+    handle,
+    status,
+    set,
+    applyBatch,
+  };
 }
 
 describe('classifyEditorState', () => {
@@ -281,12 +252,11 @@ describe('detectedEditorsFromProbes', () => {
 });
 
 describe('ok:integrations:dispatch — status', () => {
-  test('returns per-editor state, detection, PATH and skill rows', async () => {
+  test('returns per-editor state, detection and PATH', async () => {
     const { status } = setup({
       cli: makeCli({
         classifications: { claude: { kind: 'present', entry: OWN_ENTRY } },
       }),
-      skills: makeSkills(['discovery']),
     });
     const snapshot = await status();
     expect(snapshot.available).toBe(true);
@@ -297,7 +267,7 @@ describe('ok:integrations:dispatch — status', () => {
         detected: true,
         state: 'installed',
         configPath: '~/.claude.json',
-        entryLocator: 'mcpServers.open-knowledge',
+        entryLocator: 'mcpServers.openknowledge',
       },
       {
         id: 'cursor',
@@ -305,34 +275,14 @@ describe('ok:integrations:dispatch — status', () => {
         detected: false,
         state: 'not-installed',
         configPath: '~/.cursor.json',
-        entryLocator: 'mcpServers.open-knowledge',
+        entryLocator: 'mcpServers.openknowledge',
       },
     ]);
     expect(snapshot.path).toEqual({
       shellDetected: true,
       rcFilesToTouch: ['~/.zshrc'],
-      installed: false,
+      state: 'not-installed',
     });
-    expect(snapshot.skills).toEqual([
-      {
-        id: 'discovery',
-        name: 'open-knowledge-discovery',
-        description: 'Recognize OpenKnowledge projects.',
-        installed: true,
-        paths: ['~/.agents/skills/open-knowledge-discovery'],
-        sourceDir: '/bundles/open-knowledge-discovery',
-        resolvedHosts: [{ editor: 'claude', skillsRoot: '.claude/skills', custom: false }],
-      },
-      {
-        id: 'write-skill',
-        name: 'open-knowledge-write-skill',
-        description: 'Author new Agent Skills.',
-        installed: false,
-        paths: ['~/.agents/skills/open-knowledge-write-skill'],
-        sourceDir: '/bundles/open-knowledge-write-skill',
-        resolvedHosts: [{ editor: 'claude', skillsRoot: '.claude/skills', custom: false }],
-      },
-    ]);
   });
 
   test('a throwing per-editor classify degrades that row to unmanageable, not the whole section', async () => {
@@ -347,19 +297,18 @@ describe('ok:integrations:dispatch — status', () => {
     expect(snapshot.editors[1]?.state).toBe('not-installed');
   });
 
-  test('throwing path/skill surfaces degrade to hidden rows', async () => {
+  test('a throwing PATH probe hides the PATH row', async () => {
     const path = makePath();
     path.computeStatus = () => {
       throw new Error('boom');
     };
-    const skills = makeSkills();
-    skills.computeStatuses = () => {
-      throw new Error('boom');
-    };
-    const { status } = setup({ path, skills });
+    const { status } = setup({ path });
     const snapshot = await status();
-    expect(snapshot.path).toEqual({ shellDetected: false, rcFilesToTouch: [], installed: false });
-    expect(snapshot.skills).toEqual([]);
+    expect(snapshot.path).toEqual({
+      shellDetected: false,
+      rcFilesToTouch: [],
+      state: 'not-installed',
+    });
   });
 
   test('a throwing presence probe degrades to undetected, not to a dead section', async () => {
@@ -373,7 +322,7 @@ describe('ok:integrations:dispatch — status', () => {
     expect(snapshot.editors.every((e) => e.detected === false)).toBe(true);
     expect(snapshot.editors.length).toBeGreaterThan(0);
     expect(snapshot.editors.map((e) => e.state)).not.toContain(undefined);
-    expect(snapshot.path.installed).toBe(false);
+    expect(snapshot.path.state).toBe('not-installed');
     expect(snapshot.available).toBe(true);
   });
 
@@ -394,7 +343,7 @@ describe('ok:integrations:dispatch — status', () => {
 
 describe('ok:integrations:dispatch — set editor', () => {
   beforeEach(() => {
-    vi.stubEnv('OK_CHANNEL', 'stable');
+    vi.stubEnv('OPENKNOWLEDGE_CHANNEL', 'stable');
   });
 
   afterEach(() => {
@@ -422,14 +371,14 @@ describe('ok:integrations:dispatch — set editor', () => {
     const { set } = setup({ cli: makeCli({ removeKind: 'left-foreign' }) });
     const disable = { component: { kind: 'editor', id: 'claude' }, enabled: false } as const;
     const stable = await set(disable);
-    vi.stubEnv('OK_CHANNEL', 'beta');
+    vi.stubEnv('OPENKNOWLEDGE_CHANNEL', 'beta');
     try {
       const beta = await set(disable);
       expect(stable.ok ? null : stable.error).toBe(
-        "The open-knowledge entry in Claude isn't one OpenKnowledge wrote — it was left unchanged. Remove it manually if you no longer want it.",
+        "The openknowledge entry in Claude isn't one OpenKnowledge wrote — it was left unchanged. Remove it manually if you no longer want it.",
       );
       expect(beta.ok ? null : beta.error).toBe(
-        "The open-knowledge-beta entry in Claude isn't one OpenKnowledge wrote — it was left unchanged. Remove it manually if you no longer want it.",
+        "The openknowledge-beta entry in Claude isn't one OpenKnowledge wrote — it was left unchanged. Remove it manually if you no longer want it.",
       );
     } finally {
       vi.unstubAllEnvs();
@@ -455,7 +404,7 @@ describe('ok:integrations:dispatch — set editor', () => {
   });
 
   test('a dev build says why it adds nothing to user-level editor config', async () => {
-    vi.stubEnv('OK_CHANNEL', 'dev');
+    vi.stubEnv('OPENKNOWLEDGE_CHANNEL', 'dev');
     try {
       const cli = {
         ...makeCli(),
@@ -467,7 +416,7 @@ describe('ok:integrations:dispatch — set editor', () => {
       expect(result.ok).toBe(false);
       if (!result.ok) {
         expect(result.error).toBe(
-          "Couldn't add OpenKnowledge to Claude (A dev build registers OpenKnowledge MCP in project config only, never in user-level editor config. Run `node <checkout>/packages/cli/dist/cli.mjs init --dev-mcp` in the project, or set OK_CHANNEL=stable.).",
+          "Couldn't add OpenKnowledge to Claude (A dev build registers no OpenKnowledge MCP entry in user-level editor config. To use this checkout, point your AI tool at `node <checkout>/packages/cli/dist/cli.mjs mcp` with OPENKNOWLEDGE_CHANNEL=dev in its environment, or set OPENKNOWLEDGE_CHANNEL=stable).",
         );
       }
     } finally {
@@ -517,31 +466,64 @@ describe('ok:integrations:dispatch — set editor', () => {
     await withoutMarker.set({ component: { kind: 'editor', id: 'claude' }, enabled: true });
     expect(withoutMarker.fs.files.has(MARKER_PATH)).toBe(false);
   });
+
+  test('the last disconnect clears connected status and an unreadable editor preserves its record', async () => {
+    const prior = {
+      configured: true,
+      configuredAt: '2026-01-01T00:00:00.000Z',
+      editors: ['claude', 'cursor'],
+      firstRunVersion: 2,
+    };
+    const fs = memFs({ [MARKER_PATH]: JSON.stringify(prior) });
+    const first = setup({ fs, cli: makeCli({ classifications: { cursor: { kind: 'decline' } } }) });
+    expect(
+      (await first.set({ component: { kind: 'editor', id: 'claude' }, enabled: false })).ok,
+    ).toBe(true);
+    expect(JSON.parse(fs.files.get(MARKER_PATH) ?? 'null')).toMatchObject({
+      configured: true,
+      editors: ['cursor'],
+    });
+    const last = setup({ fs, cli: makeCli() });
+    expect(
+      (await last.set({ component: { kind: 'editor', id: 'cursor' }, enabled: false })).ok,
+    ).toBe(true);
+    expect(JSON.parse(fs.files.get(MARKER_PATH) ?? 'null')).toMatchObject({
+      configured: false,
+      firstRunVersion: 2,
+    });
+  });
+
+  test('refreshing the marker keeps which first run it answered', async () => {
+    const priorMarker: McpStatusMarker = {
+      configured: false,
+      skippedAt: '2026-10-16T00:00:00.000Z',
+      firstRunVersion: 2,
+    };
+    const markerFs = memFs({ [MARKER_PATH]: JSON.stringify(priorMarker) });
+    const { set } = setup({
+      fs: markerFs,
+      cli: makeCli({ classifications: { cursor: { kind: 'present', entry: OWN_ENTRY } } }),
+    });
+
+    await set({ component: { kind: 'editor', id: 'cursor' }, enabled: true });
+
+    const marker = JSON.parse(markerFs.files.get(MARKER_PATH) ?? 'null');
+    expect(marker.editors).toEqual(['cursor']);
+    expect(marker.firstRunVersion).toBe(priorMarker.firstRunVersion);
+  });
 });
 
-describe('ok:integrations:dispatch — set path / skill', () => {
+describe('ok:integrations:dispatch — set path', () => {
   test('path toggles route to install/uninstall and the snapshot reflects the new state', async () => {
     const path = makePath(false);
     const { set } = setup({ path });
     const enabled = await set({ component: { kind: 'path' }, enabled: true });
     expect(enabled.ok).toBe(true);
-    expect(enabled.status.path.installed).toBe(true);
+    expect(enabled.status.path.state).toBe('installed');
     const disabled = await set({ component: { kind: 'path' }, enabled: false });
     expect(disabled.ok).toBe(true);
-    expect(disabled.status.path.installed).toBe(false);
+    expect(disabled.status.path.state).toBe('not-installed');
     expect(path.calls).toEqual(['install', 'uninstall']);
-  });
-
-  test('skill toggles route with the enabled flag; unknown ids are refused', async () => {
-    const skills = makeSkills(['discovery']);
-    const { set } = setup({ skills });
-    const off = await set({ component: { kind: 'skill', id: 'discovery' }, enabled: false });
-    expect(off.ok).toBe(true);
-    expect(off.status.skills.find((s) => s.id === 'discovery')?.installed).toBe(false);
-    expect(skills.calls).toEqual([['discovery', false]]);
-
-    const unknown = await set({ component: { kind: 'skill', id: 'nope' }, enabled: true });
-    expect(unknown.ok).toBe(false);
   });
 });
 
@@ -575,7 +557,7 @@ describe('ok:integrations:dispatch — gates and serialization', () => {
     const { set } = setup({ path });
     const first = set({ component: { kind: 'path' }, enabled: true });
     const second = set({ component: { kind: 'path' }, enabled: false });
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await vi.waitFor(() => expect(order).toContain('install-start'), { timeout: 5_000 });
     releaseFirst();
     await Promise.all([first, second]);
     expect(order).toEqual(['install-start', 'install-end', 'uninstall']);
@@ -619,7 +601,7 @@ describe('ok:integrations:dispatch — gates and serialization', () => {
 
     const toggle = set({ component: { kind: 'path' }, enabled: true });
     const batch = applyBatch([]);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await vi.waitFor(() => expect(order).toContain('toggle-start'), { timeout: 5_000 });
     releaseInstall();
     await Promise.all([toggle, batch]);
 

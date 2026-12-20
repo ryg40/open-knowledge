@@ -5,7 +5,7 @@ import {
   prependFrontmatter,
   sharedExtensions,
   stripFrontmatter,
-} from '@inkeep/open-knowledge-core';
+} from '@inkeep/openknowledge-core';
 import { getSchema } from '@tiptap/core';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
 import * as Y from 'yjs';
@@ -31,7 +31,7 @@ function canonicalOf(raw: string): string {
   return prependFrontmatter(frontmatter, mdManager.serialize(mdManager.parseWithFallback(body)));
 }
 
-function seedThenAttach(raw: string, docName: string) {
+function seedThenAttach(raw: string, documentPath: string) {
   __resetBridgeWatchdogForTests();
   resetMetrics();
   const doc = new Y.Doc();
@@ -40,7 +40,14 @@ function seedThenAttach(raw: string, docName: string) {
   doc.transact(() => {
     composeAndWriteRawBody(doc, raw, 'file-watcher');
   }, FILE_WATCHER_ORIGIN);
-  const cleanup = setupServerObservers({ doc, xmlFragment, ytext, mdManager, schema, docName });
+  const cleanup = setupServerObservers({
+    doc,
+    xmlFragment,
+    ytext,
+    mdManager,
+    schema,
+    documentPath,
+  });
   return { doc, xmlFragment, ytext, cleanup };
 }
 
@@ -196,7 +203,7 @@ describe('in-sync residual merge (sibling router branch) — byte-preservation g
   });
 });
 
-describe('Path B doc-boundary alignment: content-loss recovery arm re-projects the boundary', () => {
+describe('Path B doc-boundary alignment: content-loss recovery arm re-brains the boundary', () => {
   const ENV_KEYS = ['NODE_ENV', 'OK_RETHROW_BRIDGE_LOSS'] as const;
   let savedEnv: Partial<Record<(typeof ENV_KEYS)[number], string | undefined>>;
 
@@ -248,7 +255,7 @@ describe('Path B doc-boundary alignment: content-loss recovery arm re-projects t
       ytext,
       mdManager,
       schema,
-      docName: 'pathb-boundary-recovery',
+      documentPath: 'pathb-boundary-recovery',
       mergeThreeWay: throwingMerge,
     });
     expect(ytext.toString()).toBe(RAW_NG);
@@ -305,7 +312,7 @@ describe('Path B doc-boundary alignment: content-loss recovery arm re-projects t
       ytext,
       mdManager,
       schema,
-      docName: 'pathb-boundary-recovery-carried',
+      documentPath: 'pathb-boundary-recovery-carried',
       mergeThreeWay: throwingMerge,
     });
     expect(ytext.toString()).toBe(rawCarried);

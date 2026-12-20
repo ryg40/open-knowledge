@@ -1,7 +1,8 @@
 import type { Nodes, Paragraph, PhrasingContent, Root, RootContent, Text } from 'mdast';
-import { SKIP, visit } from 'unist-util-visit';
+import type { Position } from 'unist';
 import type { VFile } from 'vfile';
 import type { CommentBlockMdast, CommentMdast } from './mdast-augmentation.ts';
+import { SKIP, visitMdast, visitMdastNodes } from './mdast-visit.ts';
 import {
   deriveFragmentPosition,
   escapedValueOffsets,
@@ -9,16 +10,12 @@ import {
   sliceTextWithProvenance,
 } from './promoter-position.ts';
 
-const PERCENT_COMMENT_RE = /(?<!%)%%([^\n]*?[^\n%])%%(?!%)/g;
-
-const HTML_COMMENT_INLINE_RE = /<!--([\s\S]*?)-->/g;
-
 export function commentPromoterPlugin() {
   return (tree: Root, file: VFile) => {
     const source = typeof file.value === 'string' ? file.value : '';
     handleBlockCommentsAtRoot(tree, source);
 
-    visit(tree, 'text', (node: Text, index, parent) => {
+    visitMdast(tree, 'text', (node: Text, index, parent) => {
       if (parent === undefined || index === undefined || index === null) return;
 
       const value = node.value;
@@ -81,45 +78,40 @@ function collectInlineCommentMatches(
 ): InlineCommentMatch[] {
   const out: InlineCommentMatch[] = [];
 
-  PERCENT_COMMENT_RE.lastIndex = 0;
-  let pm: RegExpExecArray | null;
-  // biome-ignore lint/suspicious/noAssignInExpressions: idiomatic regex iteration
-  while ((pm = PERCENT_COMMENT_RE.exec(value)) !== null) {
-    if (
-      isEscapeDerivedRun(escaped, pm.index, 2) ||
-      isEscapeDerivedRun(escaped, pm.index + pm[0].length - 2, 2)
-    ) {
-      PERCENT_COMMENT_RE.lastIndex = pm.index + 1;
-      continue;
+  let percentCloser = -1;
+  let lineEnd = -1;
+  for (let start = value.indexOf('%%'); start !== -1; ) {
+    let next = start + 1;
+    if (value[start - 1] !== '%') {
+      if (percentCloser < start + 3) percentCloser = percentCloserFrom(value, start + 3);
+      if (lineEnd < start + 2) lineEnd = lineEndFrom(value, start + 2);
+      if (percentCloser < lineEnd) {
+        const end = percentCloser + 2;
+        const body = value.slice(start + 2, percentCloser);
+        if (
+          !isEscapeDerivedRun(escaped, start, 2) &&
+          !isEscapeDerivedRun(escaped, percentCloser, 2)
+        ) {
+          next = end;
+          if (body.trim().length > 0) out.push({ start, end, body, sourceForm: 'percent' });
+        }
+      }
     }
-    if (pm[1].trim().length === 0) continue;
-    out.push({
-      start: pm.index,
-      end: pm.index + pm[0].length,
-      body: pm[1],
-      sourceForm: 'percent',
-    });
+    start = value.indexOf('%%', next);
   }
 
-  HTML_COMMENT_INLINE_RE.lastIndex = 0;
-  let hm: RegExpExecArray | null;
-  // biome-ignore lint/suspicious/noAssignInExpressions: idiomatic regex iteration
-  while ((hm = HTML_COMMENT_INLINE_RE.exec(value)) !== null) {
-    if (
-      isEscapeDerivedRun(escaped, hm.index, 4) ||
-      isEscapeDerivedRun(escaped, hm.index + hm[0].length - 3, 3)
-    ) {
-      HTML_COMMENT_INLINE_RE.lastIndex = hm.index + 1;
-      continue;
+  let htmlCloser = -1;
+  for (let start = value.indexOf('<!--'); start !== -1; ) {
+    if (htmlCloser < start + 4) htmlCloser = value.indexOf('-->', start + 4);
+    if (htmlCloser === -1) break;
+    let next = start + 1;
+    const end = htmlCloser + 3;
+    if (!isEscapeDerivedRun(escaped, start, 4) && !isEscapeDerivedRun(escaped, htmlCloser, 3)) {
+      next = end;
+      const body = value.slice(start + 4, htmlCloser).trim();
+      if (body !== '') out.push({ start, end, body, sourceForm: 'html' });
     }
-    const body = hm[1].trim();
-    if (body === '') continue;
-    out.push({
-      start: hm.index,
-      end: hm.index + hm[0].length,
-      body,
-      sourceForm: 'html',
-    });
+    start = value.indexOf('<!--', next);
   }
 
   out.sort((a, b) => a.start - b.start);
@@ -131,6 +123,19 @@ function collectInlineCommentMatches(
     lastEnd = m.end;
   }
   return deduped;
+}
+
+function percentCloserFrom(value: string, from: number): number {
+  for (let at = value.indexOf('%%', from); at !== -1; at = value.indexOf('%%', at + 1)) {
+    const last = value[at - 1];
+    if (last !== '%' && last !== '\n' && value[at + 2] !== '%') return at;
+  }
+  return Number.POSITIVE_INFINITY;
+}
+
+function lineEndFrom(value: string, from: number): number {
+  const at = value.indexOf('\n', from);
+  return at === -1 ? Number.POSITIVE_INFINITY : at;
 }
 
 function handleBlockCommentsAtRoot(tree: Root, source: string): void {
@@ -167,7 +172,7 @@ function handleBlockCommentsAtRoot(tree: Root, source: string): void {
             ],
             data: { sourceForm: 'percent', sourceLayout: 'block' },
           };
-          children.splice(i, 1, block as unknown as RootContent);
+          children.splice(i, 1, positioned(block, child.position) as unknown as RootContent);
           i += 1;
           continue;
         }
@@ -188,7 +193,7 @@ function handleBlockCommentsAtRoot(tree: Root, source: string): void {
             ],
             data: { sourceForm: 'html', sourceLayout: 'inline' },
           };
-          children.splice(i, 1, block as unknown as RootContent);
+          children.splice(i, 1, positioned(block, child.position) as unknown as RootContent);
           i += 1;
           continue;
         }
@@ -201,7 +206,7 @@ function handleBlockCommentsAtRoot(tree: Root, source: string): void {
           children: [strippedHtml],
           data: { sourceForm: 'html', sourceLayout: 'inline' },
         };
-        children.splice(i, 1, block as unknown as RootContent);
+        children.splice(i, 1, positioned(block, child.position) as unknown as RootContent);
         i += 1;
         continue;
       }
@@ -213,7 +218,7 @@ function handleBlockCommentsAtRoot(tree: Root, source: string): void {
           children: [strippedPercent],
           data: { sourceForm: 'percent', sourceLayout: 'inline' },
         };
-        children.splice(i, 1, block as unknown as RootContent);
+        children.splice(i, 1, positioned(block, child.position) as unknown as RootContent);
         i += 1;
         continue;
       }
@@ -233,7 +238,11 @@ function handleBlockCommentsAtRoot(tree: Root, source: string): void {
           children: inner as Nodes[],
           data: { sourceForm: 'percent', sourceLayout: 'block' },
         };
-        children.splice(i, j - i + 1, block as unknown as RootContent);
+        children.splice(
+          i,
+          j - i + 1,
+          positioned(block, spanPosition(child, children[j])) as unknown as RootContent,
+        );
         i += 1;
         continue;
       }
@@ -241,6 +250,17 @@ function handleBlockCommentsAtRoot(tree: Root, source: string): void {
 
     i += 1;
   }
+}
+
+function positioned(block: CommentBlockMdast, position: Position | undefined): CommentBlockMdast {
+  if (position !== undefined) block.position = position;
+  return block;
+}
+
+function spanPosition(first: RootContent, last: RootContent): Position | undefined {
+  const start = first.position?.start;
+  const end = last.position?.end;
+  return start === undefined || end === undefined ? undefined : { start, end };
 }
 
 function runEscaped(node: Text, valueOffset: number, length: number): boolean {
@@ -396,7 +416,7 @@ function isFenceOnlyParagraph(p: Paragraph): boolean {
 function promoteSpanningInlineComments(tree: Root, source: string): void {
   if (source.indexOf('%%') === -1 && source.indexOf('<!--') === -1) return;
 
-  visit(tree, (node) => {
+  visitMdastNodes(tree, (node) => {
     if (!SPANNING_PARENT_TYPES.has(node.type)) return;
     const children = (node as { children?: PhrasingContent[] }).children;
     if (children === undefined || children.length < 2) return;

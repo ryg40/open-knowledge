@@ -1,12 +1,13 @@
-import { setTimeout as wait } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import * as Y from 'yjs';
 import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
 import {
   agentWriteMd,
   assertBridgeInvariant,
+  awaitConvergedServerText,
   createTestClients,
   createTestServer,
+  getServerState,
   pollUntil,
   type TestClient,
   type TestServer,
@@ -69,37 +70,41 @@ async function awaitAllContain(clients: TestClient[], markers: string[]): Promis
       await pollUntil(() => client.ytext.toString().includes(marker), 5000);
     }
   }
-  await wait(600);
+  for (const client of clients) await awaitConvergedServerText(server, client);
 }
 
 describe('C14: concurrent edits on a 4-Step indented-JSX doc', () => {
   test('two clients + agent write across a divergence window converge to a bounded, in-order fixed point', async () => {
-    const docName = `c14-4step-${crypto.randomUUID()}`;
+    const documentPath = `c14-4step-${crypto.randomUUID()}.md`;
     const clients = await createTestClients(server.port, {
       count: 2,
-      docName,
+      documentPath,
       perClientOptions: { skipInvariantWatcher: true, syncControl: true },
     });
     try {
-      await agentWriteMd(server.port, FOUR_STEP_SEED, { docName, position: 'replace' });
+      await agentWriteMd(server.port, FOUR_STEP_SEED, { documentPath, position: 'replace' });
       await awaitAllContain(clients, STEP_MARKERS);
 
       clients[0].pauseSync();
       appendParagraph(clients[0], 'C14-WYSIWYG-A');
       appendParagraph(clients[1], 'C14-WYSIWYG-B');
       await agentWriteMd(server.port, '\n\nC14-AGENT-EDIT trailing.\n', {
-        docName,
+        documentPath,
         position: 'append',
       });
-      await wait(300);
+      const edits = ['C14-WYSIWYG-A', 'C14-WYSIWYG-B', 'C14-AGENT-EDIT'];
+      await pollUntil(
+        () => {
+          const text = getServerState(server, documentPath)?.ytext.toString() ?? '';
+          return edits.every((marker) => text.includes(marker));
+        },
+        5000,
+        50,
+        `the server to receive ${edits.join(', ')} in ${documentPath}`,
+      );
 
       clients[0].resumeSync();
-      await awaitAllContain(clients, [
-        ...STEP_MARKERS,
-        'C14-WYSIWYG-A',
-        'C14-WYSIWYG-B',
-        'C14-AGENT-EDIT',
-      ]);
+      await awaitAllContain(clients, [...STEP_MARKERS, ...edits]);
 
       const ytexts = clients.map((c) => c.ytext.toString());
       expect(ytexts[1]).toBe(ytexts[0]);

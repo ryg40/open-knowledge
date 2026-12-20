@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { expect, test, waitForActiveProviderSynced as waitForProvider } from './_helpers';
 
-const sourceToggle = (page: Page) => page.getByRole('radio', { name: 'Markdown source' });
+const sourceToggle = (page: Page) =>
+  page.getByRole('button', { name: 'Markdown editor', pressed: false });
 
 const STORAGE_KEY = 'ok-editor-mode-v1';
 
@@ -18,9 +19,9 @@ async function expectWysiwygMounted(page: Page, timeout = 10_000): Promise<void>
 
 test.describe('editor-mode-persistence — SPEC §8.3', () => {
   test('T1: refresh preserves persisted mode', async ({ page, api }) => {
-    const docName = `test-emp-t1-${randomUUID().slice(0, 8)}`;
-    await api.createPage(`${docName}.md`);
-    await page.goto(`/#/${docName}`);
+    const documentPath = `test-emp-t1-${randomUUID().slice(0, 8)}`;
+    await api.createPage(`${documentPath}.md`);
+    await page.goto(`/#/${documentPath}.md`);
     await waitForProvider(page);
     await expectWysiwygMounted(page);
 
@@ -41,31 +42,31 @@ test.describe('editor-mode-persistence — SPEC §8.3', () => {
   });
 
   test('T2: new tab inherits persisted mode', async ({ context, page, api }) => {
-    const docName = `test-emp-t2-${randomUUID().slice(0, 8)}`;
-    await api.createPage(`${docName}.md`);
-    await page.goto(`/#/${docName}`);
+    const documentPath = `test-emp-t2-${randomUUID().slice(0, 8)}`;
+    await api.createPage(`${documentPath}.md`);
+    await page.goto(`/#/${documentPath}.md`);
     await waitForProvider(page);
     await expectWysiwygMounted(page);
     await sourceToggle(page).click();
     await expectSourceMounted(page);
 
     const pageB = await context.newPage();
-    await pageB.goto(`/#/${docName}`);
+    await pageB.goto(`/#/${documentPath}.md`);
     await waitForProvider(pageB);
 
     await expectSourceMounted(pageB);
   });
 
   test('T3: open tabs are independent until reload', async ({ context, page, api }) => {
-    const docName = `test-emp-t3-${randomUUID().slice(0, 8)}`;
-    await api.createPage(`${docName}.md`);
+    const documentPath = `test-emp-t3-${randomUUID().slice(0, 8)}`;
+    await api.createPage(`${documentPath}.md`);
 
-    await page.goto(`/#/${docName}`);
+    await page.goto(`/#/${documentPath}.md`);
     await waitForProvider(page);
     await expectWysiwygMounted(page);
 
     const pageB = await context.newPage();
-    await pageB.goto(`/#/${docName}`);
+    await pageB.goto(`/#/${documentPath}.md`);
     await waitForProvider(pageB);
     await expectWysiwygMounted(pageB);
 
@@ -86,26 +87,26 @@ test.describe('editor-mode-persistence — SPEC §8.3', () => {
   });
 
   test('T4: new doc honors persisted mode', async ({ page, api }) => {
-    const seedDocName = `test-emp-t4a-${randomUUID().slice(0, 8)}`;
-    const newDocName = `test-emp-t4b-${randomUUID().slice(0, 8)}`;
-    await api.createPage(`${seedDocName}.md`);
-    await page.goto(`/#/${seedDocName}`);
+    const seedPath = `test-emp-t4a-${randomUUID().slice(0, 8)}`;
+    const newDocumentPath = `test-emp-t4b-${randomUUID().slice(0, 8)}`;
+    await api.createPage(`${seedPath}.md`);
+    await page.goto(`/#/${seedPath}.md`);
     await waitForProvider(page);
     await expectWysiwygMounted(page);
 
     await sourceToggle(page).click();
     await expectSourceMounted(page);
 
-    await api.createPage(`${newDocName}.md`);
-    await page.goto(`/#/${newDocName}`);
+    await api.createPage(`${newDocumentPath}.md`);
+    await page.goto(`/#/${newDocumentPath}.md`);
     await waitForProvider(page);
 
     await expectSourceMounted(page);
   });
 
   test('T6: invalid localStorage value falls back to default', async ({ context, page, api }) => {
-    const docName = `test-emp-t6-${randomUUID().slice(0, 8)}`;
-    await api.createPage(`${docName}.md`);
+    const documentPath = `test-emp-t6-${randomUUID().slice(0, 8)}`;
+    await api.createPage(`${documentPath}.md`);
 
     await context.addInitScript((key) => {
       try {
@@ -113,7 +114,7 @@ test.describe('editor-mode-persistence — SPEC §8.3', () => {
       } catch {}
     }, STORAGE_KEY);
 
-    await page.goto(`/#/${docName}`);
+    await page.goto(`/#/${documentPath}.md`);
     await waitForProvider(page);
 
     await expectWysiwygMounted(page);
@@ -127,9 +128,9 @@ test.describe('editor-mode-persistence — SPEC §8.3', () => {
     page,
     api,
   }) => {
-    const docName = `test-emp-t9-${randomUUID().slice(0, 8)}`;
-    await api.createPage(`${docName}.md`);
-    await page.goto(`/#/${docName}`);
+    const documentPath = `test-emp-t9-${randomUUID().slice(0, 8)}`;
+    await api.createPage(`${documentPath}.md`);
+    await page.goto(`/#/${documentPath}.md`);
     await waitForProvider(page);
     await expectWysiwygMounted(page);
 
@@ -151,8 +152,8 @@ test.describe('editor-mode-persistence — SPEC §8.3', () => {
   });
 
   test('T8: FOUC-free first paint when persisted=source', async ({ context, page, api }) => {
-    const docName = `test-emp-t8-${randomUUID().slice(0, 8)}`;
-    await api.createPage(`${docName}.md`);
+    const documentPath = `test-emp-t8-${randomUUID().slice(0, 8)}`;
+    await api.createPage(`${documentPath}.md`);
 
     await context.addInitScript((key) => {
       try {
@@ -160,7 +161,7 @@ test.describe('editor-mode-persistence — SPEC §8.3', () => {
       } catch {}
     }, STORAGE_KEY);
 
-    await page.goto(`/#/${docName}`);
+    await page.goto(`/#/${documentPath}.md`);
 
     const globalBeforeEditor = await page.evaluate(
       () => (window as unknown as { __OK_EDITOR_MODE__?: unknown }).__OK_EDITOR_MODE__,

@@ -2,24 +2,21 @@ import { randomUUID } from 'node:crypto';
 import { access, constants, readdir, stat } from 'node:fs/promises';
 import { arch, platform } from 'node:os';
 import { dirname, join } from 'node:path';
-import { okUserHomeDir } from '@inkeep/open-knowledge-core/server';
+import { openKnowledgeUserHomeDir } from '@inkeep/openknowledge-core/server';
 import { tracedMkdir, tracedRename, tracedRm } from '../fs-traced.ts';
-import type { PinoLogger } from '../logger.ts';
 import {
+  type DownloadOptions,
   type DownloadProgress,
   downloadToFileWithSha,
   extractArchive,
-  fetchText,
   isWithin,
   sanitizeSegment,
-  shaForFile,
 } from './archive.ts';
-import { cleanupStaleInstallArtifacts, stagedInstall } from './staged-install.ts';
+import { envProxyFetch } from './env-proxy.ts';
+import { runtimePins } from './runtime-pins.ts';
+import { cleanupStaleInstallArtifacts, type InstallLog, stagedInstall } from './staged-install.ts';
 
 export type ManagedRuntimeKind = 'node' | 'uv';
-
-const PINNED_NODE_VERSION = 'v24.22.3';
-const PINNED_UV_VERSION = '0.11.28';
 
 const NODE_DIST_BASE = 'https://nodejs.org/dist';
 const UV_RELEASE_BASE = 'https://github.com/astral-sh/uv/releases/download';
@@ -61,7 +58,7 @@ export function describeRuntime(kind: ManagedRuntimeKind): RuntimeDescriptor {
         kind: 'node',
         displayName: 'Node.js',
         provides: 'npx',
-        version: PINNED_NODE_VERSION,
+        version: runtimePins.node.version,
         approxSizeMB: APPROX_SIZE_MB.node,
         sourceHost: 'nodejs.org',
       }
@@ -69,18 +66,18 @@ export function describeRuntime(kind: ManagedRuntimeKind): RuntimeDescriptor {
         kind: 'uv',
         displayName: 'uv',
         provides: 'uvx',
-        version: PINNED_UV_VERSION,
+        version: runtimePins.uv.version,
         approxSizeMB: APPROX_SIZE_MB.uv,
         sourceHost: 'github.com/astral-sh',
       };
 }
 
 function defaultRuntimeRoot(): string {
-  return join(okUserHomeDir(), 'runtimes');
+  return join(openKnowledgeUserHomeDir(), 'runtimes');
 }
 
 function versionOf(kind: ManagedRuntimeKind): string {
-  return kind === 'node' ? PINNED_NODE_VERSION : PINNED_UV_VERSION;
+  return runtimePins[kind].version;
 }
 
 function launcherNames(kind: ManagedRuntimeKind): string[] {
@@ -89,56 +86,20 @@ function launcherNames(kind: ManagedRuntimeKind): string[] {
   return win ? ['uvx.exe'] : ['uvx'];
 }
 
-interface ArtifactSpec {
-  archiveUrl: string;
-  checksumUrl: string;
-  archiveName: string;
-  isZip: boolean;
-}
-
-function nodeArtifact(): ArtifactSpec | null {
+function artifactFor(kind: ManagedRuntimeKind) {
   const os = platform();
   const cpu = arch();
-  const osKey =
-    os === 'darwin' ? 'darwin' : os === 'linux' ? 'linux' : os === 'win32' ? 'win' : null;
-  const cpuKey = cpu === 'arm64' ? 'arm64' : cpu === 'x64' ? 'x64' : null;
-  if (osKey === null || cpuKey === null) return null;
-  const isZip = os === 'win32';
-  const ext = isZip ? 'zip' : 'tar.gz';
-  const archiveName = `node-${PINNED_NODE_VERSION}-${osKey}-${cpuKey}.${ext}`;
+  if (os !== 'darwin' && os !== 'linux' && os !== 'win32') return null;
+  if (cpu !== 'arm64' && cpu !== 'x64') return null;
+  const { version, targets } = runtimePins[kind];
+  const { filename, sha256 } = targets[`${os}-${cpu}`];
+  const base = kind === 'node' ? NODE_DIST_BASE : UV_RELEASE_BASE;
   return {
-    archiveUrl: `${NODE_DIST_BASE}/${PINNED_NODE_VERSION}/${archiveName}`,
-    checksumUrl: `${NODE_DIST_BASE}/${PINNED_NODE_VERSION}/SHASUMS256.txt`,
-    archiveName,
-    isZip,
+    archiveName: filename,
+    archiveUrl: `${base}/${version}/${filename}`,
+    sha256,
+    isZip: os === 'win32',
   };
-}
-
-function uvArtifact(): ArtifactSpec | null {
-  const key = `${platform()}-${arch()}`;
-  const triple: Record<string, string> = {
-    'darwin-arm64': 'aarch64-apple-darwin',
-    'darwin-x64': 'x86_64-apple-darwin',
-    'linux-arm64': 'aarch64-unknown-linux-gnu',
-    'linux-x64': 'x86_64-unknown-linux-gnu',
-    'win32-x64': 'x86_64-pc-windows-msvc',
-    'win32-arm64': 'aarch64-pc-windows-msvc',
-  };
-  const target = triple[key];
-  if (target === undefined) return null;
-  const isZip = platform() === 'win32';
-  const ext = isZip ? 'zip' : 'tar.gz';
-  const archiveName = `uv-${target}.${ext}`;
-  return {
-    archiveUrl: `${UV_RELEASE_BASE}/${PINNED_UV_VERSION}/${archiveName}`,
-    checksumUrl: `${UV_RELEASE_BASE}/${PINNED_UV_VERSION}/${archiveName}.sha256`,
-    archiveName,
-    isZip,
-  };
-}
-
-function artifactFor(kind: ManagedRuntimeKind): ArtifactSpec | null {
-  return kind === 'node' ? nodeArtifact() : uvArtifact();
 }
 
 export function runtimeDownloadSupported(kind: ManagedRuntimeKind): boolean {
@@ -211,6 +172,7 @@ export interface EnsureRuntimeOptions {
   onProgress?: (p: DownloadProgress) => void;
   signal?: AbortSignal;
   fetchImpl?: typeof fetch;
+  downloadTiming?: Pick<DownloadOptions, 'stallTimeoutMs' | 'retryDelayMs'>;
   beforeCommit?: () => Promise<void>;
   commitLockTimeoutMs?: number;
 }
@@ -222,9 +184,16 @@ export class RuntimeInstallError extends Error {
   }
 }
 
+export class RuntimeDownloadError extends RuntimeInstallError {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'RuntimeDownloadError';
+  }
+}
+
 export async function cleanupManagedRuntimeStaging(
   kind: ManagedRuntimeKind,
-  log: PinoLogger,
+  log: InstallLog,
   root: string = defaultRuntimeRoot(),
 ): Promise<void> {
   await cleanupStaleInstallArtifacts(join(root, kind), log, '[managed-runtime]');
@@ -232,7 +201,7 @@ export async function cleanupManagedRuntimeStaging(
 
 export async function quarantineManagedRuntime(
   kind: ManagedRuntimeKind,
-  log: PinoLogger,
+  log: InstallLog,
   root: string = defaultRuntimeRoot(),
 ): Promise<boolean> {
   const versionDir = join(root, kind, sanitizeSegment(versionOf(kind)));
@@ -252,13 +221,107 @@ export async function quarantineManagedRuntime(
   return true;
 }
 
+interface SharedRuntimeInstall {
+  readonly versionDir: string;
+  readonly result: Promise<ManagedRuntime>;
+  readonly abort: AbortController;
+  readonly progressListeners: Set<(p: DownloadProgress) => void>;
+  waiters: number;
+}
+
+const sharedRuntimeInstalls = new Map<string, SharedRuntimeInstall>();
+
+function forgetSharedInstall(shared: SharedRuntimeInstall): void {
+  if (sharedRuntimeInstalls.get(shared.versionDir) === shared) {
+    sharedRuntimeInstalls.delete(shared.versionDir);
+  }
+}
+
+function startSharedInstall(
+  kind: ManagedRuntimeKind,
+  log: InstallLog,
+  root: string,
+  versionDir: string,
+  opts: EnsureRuntimeOptions,
+): SharedRuntimeInstall {
+  const abort = new AbortController();
+  const progressListeners = new Set<(p: DownloadProgress) => void>();
+  const shared: SharedRuntimeInstall = {
+    versionDir,
+    abort,
+    progressListeners,
+    waiters: 0,
+    result: installManagedRuntime(kind, log, root, versionDir, {
+      ...opts,
+      signal: abort.signal,
+      onProgress: (p) => {
+        for (const listener of progressListeners) listener(p);
+      },
+    }),
+  };
+  sharedRuntimeInstalls.set(versionDir, shared);
+  const forget = () => forgetSharedInstall(shared);
+  shared.result.then(forget, forget);
+  return shared;
+}
+
+function waitForSharedInstall(
+  kind: ManagedRuntimeKind,
+  shared: SharedRuntimeInstall,
+  signal: AbortSignal,
+): Promise<ManagedRuntime> {
+  return new Promise((resolve, reject) => {
+    const leave = () => {
+      shared.waiters -= 1;
+      if (shared.waiters > 0) {
+        reject(asRuntimeInstallError(kind, signal.reason));
+        return;
+      }
+      forgetSharedInstall(shared);
+      shared.abort.abort(signal.reason);
+    };
+    if (signal.aborted) leave();
+    else signal.addEventListener('abort', leave, { once: true });
+    shared.result.then(resolve, reject).finally(() => signal.removeEventListener('abort', leave));
+  });
+}
+
 export async function ensureManagedRuntime(
   kind: ManagedRuntimeKind,
-  log: PinoLogger,
+  log: InstallLog,
   opts: EnsureRuntimeOptions = {},
 ): Promise<ManagedRuntime> {
   const root = opts.root ?? defaultRuntimeRoot();
   const versionDir = join(root, kind, sanitizeSegment(versionOf(kind)));
+  const shared =
+    sharedRuntimeInstalls.get(versionDir) ?? startSharedInstall(kind, log, root, versionDir, opts);
+  const { onProgress, signal } = opts;
+  shared.waiters += 1;
+  if (onProgress !== undefined) shared.progressListeners.add(onProgress);
+  try {
+    return await (signal === undefined
+      ? shared.result
+      : waitForSharedInstall(kind, shared, signal));
+  } finally {
+    if (onProgress !== undefined) shared.progressListeners.delete(onProgress);
+  }
+}
+
+function asRuntimeInstallError(kind: ManagedRuntimeKind, err: unknown): RuntimeInstallError {
+  if (err instanceof RuntimeInstallError) return err;
+  return new RuntimeInstallError(
+    `installing ${kind} ${versionOf(kind)} failed: ${err instanceof Error ? err.message : String(err)}`,
+    { cause: err },
+  );
+}
+
+async function installManagedRuntime(
+  kind: ManagedRuntimeKind,
+  log: InstallLog,
+  root: string,
+  versionDir: string,
+  opts: EnsureRuntimeOptions,
+): Promise<ManagedRuntime> {
   try {
     return await stagedInstall<ManagedRuntime>({
       versionDir,
@@ -274,46 +337,37 @@ export async function ensureManagedRuntime(
           { kind, version: versionOf(kind), url: spec.archiveUrl },
           '[managed-runtime] downloading runtime',
         );
-        const paired = new AbortController();
-        const signal =
-          opts.signal === undefined ? paired.signal : AbortSignal.any([opts.signal, paired.signal]);
-        const abortPair = (error: unknown): never => {
-          paired.abort(error);
-          throw error;
-        };
-        const [download, checksumFetch] = await Promise.allSettled([
-          downloadToFileWithSha(spec.archiveUrl, archivePath, {
-            signal,
-            onProgress: opts.onProgress,
-            onRetry: ({ attempt, receivedBytes, totalBytes, resumeFromBytes, error }) =>
-              log.warn(
-                {
-                  kind,
-                  version: versionOf(kind),
-                  attempt,
-                  receivedBytes,
-                  totalBytes,
-                  resumeFromBytes,
-                  err: error,
-                },
-                '[managed-runtime] runtime download interrupted, retrying',
-              ),
-            fetchImpl: opts.fetchImpl,
-          }).catch(abortPair),
-          fetchText(spec.checksumUrl, { signal, fetchImpl: opts.fetchImpl }).catch(abortPair),
-        ]);
-        if (download.status === 'rejected' || checksumFetch.status === 'rejected') {
-          throw paired.signal.reason;
-        }
-        const actualSha = download.value;
-        const checksums = checksumFetch.value;
-        const expectedSha = shaForFile(checksums, spec.archiveName);
-        if (expectedSha === null) {
-          throw new RuntimeInstallError(`no published checksum for ${spec.archiveName}`);
-        }
-        if (actualSha !== expectedSha) {
+        const fetchImpl = envProxyFetch(log, opts.fetchImpl);
+        const actualSha = await downloadToFileWithSha(spec.archiveUrl, archivePath, {
+          signal: opts.signal,
+          onProgress: opts.onProgress,
+          onRetry: ({ attempt, receivedBytes, totalBytes, resumeFromBytes, error }) =>
+            log.warn(
+              {
+                kind,
+                version: versionOf(kind),
+                attempt,
+                receivedBytes,
+                totalBytes,
+                resumeFromBytes,
+                err: error,
+              },
+              '[managed-runtime] runtime download interrupted, retrying',
+            ),
+          fetchImpl,
+          ...opts.downloadTiming,
+        }).catch((reason: unknown) => {
+          throw new RuntimeDownloadError(
+            `installing ${kind} ${versionOf(kind)} failed: ${reason instanceof Error ? reason.message : String(reason)}`,
+            {
+              cause:
+                reason instanceof Error && reason.cause instanceof Error ? reason.cause : reason,
+            },
+          );
+        });
+        if (actualSha !== spec.sha256) {
           throw new RuntimeInstallError(
-            `checksum mismatch for ${spec.archiveName}: got ${actualSha}, expected ${expectedSha}`,
+            `checksum mismatch for ${spec.archiveName}: got ${actualSha}, expected ${spec.sha256}`,
           );
         }
 
@@ -335,10 +389,6 @@ export async function ensureManagedRuntime(
       commitLockTimeoutMs: opts.commitLockTimeoutMs,
     });
   } catch (err) {
-    if (err instanceof RuntimeInstallError) throw err;
-    throw new RuntimeInstallError(
-      `installing ${kind} ${versionOf(kind)} failed: ${err instanceof Error ? err.message : String(err)}`,
-      { cause: err },
-    );
+    throw asRuntimeInstallError(kind, err);
   }
 }

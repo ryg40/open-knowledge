@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-/* biome-ignore-all lint/suspicious/noUndeclaredEnvVars: GitHub Actions invokes this entrypoint directly, outside Turbo. */
 
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
@@ -55,6 +54,7 @@ export function evaluateAlarm({
 }
 
 const REMEMBERED_SKIP = Symbol('remembered-skip');
+const PASSED_SMOKE_NOT_DISPATCHED = Symbol('passed-smoke-not-dispatched');
 
 export function buildHistory({ runs, jobsForRun }) {
   const history = runs.map((run) => {
@@ -82,7 +82,7 @@ export function buildHistory({ runs, jobsForRun }) {
     const dispatch = steps.find((s) => s.name === DISPATCH_STEP_NAME);
     const receipt = steps.find((s) => s.name === DISPATCH_RECEIPT_STEP_NAME);
     if (receipt?.conclusion === 'skipped' && dispatch?.conclusion === 'success') {
-      return { at: run.createdAt, qualified: false, verdict: null, promoted: false };
+      return PASSED_SMOKE_NOT_DISPATCHED;
     }
     const promoted = (receipt ?? dispatch)?.conclusion === 'success';
     return {
@@ -103,11 +103,16 @@ function resolveRememberedSkips(history, runs) {
   let lastSmokedVerdict = null;
   for (let i = resolved.length - 1; i >= 0; i -= 1) {
     const entry = resolved[i];
+    const at = runs[i].createdAt;
+    if (entry === PASSED_SMOKE_NOT_DISPATCHED) {
+      lastSmokedVerdict = 'pass';
+      resolved[i] = { at, qualified: false, verdict: null, promoted: false };
+      continue;
+    }
     if (entry !== REMEMBERED_SKIP) {
       if (entry.qualified) lastSmokedVerdict = entry.verdict;
       continue;
     }
-    const at = runs[i].createdAt;
     resolved[i] =
       lastSmokedVerdict === 'pass'
         ? { at, qualified: false, verdict: null, promoted: false }
@@ -168,7 +173,7 @@ function ghJson(args) {
 }
 
 function main() {
-  const repo = process.env.GITHUB_REPOSITORY || 'inkeep/open-knowledge';
+  const repo = process.env.GITHUB_REPOSITORY || 'inkeep/openknowledge';
   let history = [];
   try {
     const listed = ghJson(RUN_LIST_ARGS);

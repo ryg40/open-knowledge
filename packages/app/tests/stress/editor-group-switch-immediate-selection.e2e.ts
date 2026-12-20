@@ -2,7 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
-import { afterEditorFocusSync, expect, test, waitForActiveProviderSynced } from './_helpers';
+import {
+  afterEditorFocusSync,
+  documentContentUrl,
+  expect,
+  test,
+  waitForActiveProviderSynced,
+} from './_helpers';
 
 const fixtureSuffix = '7bc247b7';
 const lineEndKey = process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End';
@@ -21,20 +27,20 @@ async function paneIds(page: Page): Promise<string[]> {
   );
 }
 
-function editorForDoc(page: Page, docName: string): Locator {
+function editorForDoc(page: Page, documentPath: string): Locator {
   return page.locator(
-    `[data-editor-activity-mount][data-doc-name="${docName}"] .ProseMirror:not(.composer-prosemirror)`,
+    `[data-editor-activity-mount][data-doc-name="${documentPath}"] .ProseMirror:not(.composer-prosemirror)`,
   );
 }
 
-async function openDocFromSidebar(page: Page, docName: string): Promise<void> {
+async function openDocFromSidebar(page: Page, documentPath: string): Promise<void> {
   await page
     .locator('[data-slot="sidebar-container"]')
-    .getByRole('treeitem', { name: `${docName}.md`, exact: true })
+    .getByRole('treeitem', { name: documentPath, exact: true })
     .click();
   await waitForActiveProviderSynced(page);
   const tab = page.locator(
-    `[data-editor-pane-focused] [data-editor-tab-sortable][data-editor-tab-id="${docName}"]`,
+    `[data-editor-pane-focused] [data-editor-tab-sortable][data-editor-tab-id="${documentPath}"]`,
   );
   if ((await tab.getAttribute('data-preview-tab')) === 'true') {
     await tab.click({ button: 'right' });
@@ -61,8 +67,10 @@ async function dragTabToRightEdge(page: Page, tab: Locator, paneId: string): Pro
   await page.mouse.up();
 }
 
-async function readDocument(page: Page, docName: string): Promise<string> {
-  const response = await page.request.get(`/api/document?docName=${encodeURIComponent(docName)}`);
+async function readDocument(page: Page, pageName: string): Promise<string> {
+  const response = await page.request.get(documentContentUrl(pageName), {
+    headers: { 'openknowledge-connection-type': 'browser' },
+  });
   expect(response.ok()).toBe(true);
   const result = (await response.json()) as { content: string };
   return result.content;
@@ -92,7 +100,7 @@ async function selectionSnapshot(page: Page) {
       domAnchorOffset: dom?.anchorOffset ?? -1,
       domFocusOffset: dom?.focusOffset ?? -1,
       domSelectedText: dom?.toString() ?? '',
-      activeDocName: window.__activeProvider?.configuration.name ?? null,
+      activePath: window.__activeProvider?.configuration.name ?? null,
       editorFocused:
         editorElement !== null &&
         (document.activeElement === editorElement ||
@@ -118,7 +126,7 @@ for (const projection of ['wide', 'narrow'] as const) {
       const id = randomUUID().slice(0, 8);
       const labels = ['alpha', 'bravo', 'charlie', 'delta'];
       const docs = labels.map((label) => ({
-        name: `qa002-${label}-${id}`,
+        name: `qa002-${label}-${id}.md`,
         markdown: `# ${label}-${id}\n\n${label} body\n\n${Array.from({ length: 70 }, (_, index) => `${label} paragraph ${index}`).join('\n\n')}`,
       }));
       const pageErrors: string[] = [];
@@ -230,7 +238,7 @@ for (const projection of ['wide', 'narrow'] as const) {
               domFocusOffset: dom?.focusOffset,
               domSelectedText: dom?.toString(),
               editorIsInitial: editor === initialEditor,
-              editorDocName: editor?.storage.collaboration?.document?.guid ?? null,
+              editorPath: editor?.storage.collaboration?.document?.guid ?? null,
               editorFocused:
                 editorElement !== null &&
                 (document.activeElement === editorElement ||
@@ -307,6 +315,7 @@ for (const projection of ['wide', 'narrow'] as const) {
         await selectPane(1);
         const afterSwitch = await selectionSnapshot(page);
         await editorForDoc(page, docs[1].name).focus();
+        await afterEditorFocusSync(page);
         const afterFocus = await selectionSnapshot(page);
         const eventTrace = await page.evaluate(
           () => (window as Window & { __qa002Events?: unknown[] }).__qa002Events ?? [],
@@ -374,7 +383,20 @@ for (const projection of ['wide', 'narrow'] as const) {
         expect(replacedBravo).not.toContain(`group-1-${fixtureSuffix}`);
         await expect.poll(() => readActiveYText(page)).toContain('group-1-7bcZ');
         await expect
-          .poll(() => readFileSync(join(workerServer.contentDir, `${docs[1].name}.md`), 'utf8'))
+          .poll(() => {
+            try {
+              return readFileSync(join(workerServer.contentDir, docs[1].name), 'utf8');
+            } catch (error) {
+              if (
+                typeof error === 'object' &&
+                error !== null &&
+                'code' in error &&
+                error.code === 'ENOENT'
+              )
+                return undefined;
+              throw error;
+            }
+          })
           .toContain('group-1-7bcZ');
         await page.keyboard.press('ControlOrMeta+z');
         await expect.poll(() => readDocument(page, docs[1].name)).toBe(originalBravo);

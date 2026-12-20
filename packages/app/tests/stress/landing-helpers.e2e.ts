@@ -17,7 +17,7 @@ import {
 const WYSIWYG = '.ProseMirror:not(.composer-prosemirror)';
 const CHUNK_WRAPPER = `${WYSIWYG} .ok-chunk-wrapper`;
 
-function docName(label: string): string {
+function documentPath(label: string): string {
   return `landing-helpers-${label}-${randomUUID().slice(0, 8)}`;
 }
 
@@ -25,10 +25,10 @@ test('source oracle asserts a real WYSIWYG-to-source landing, and its guard fire
   page,
   api,
 }) => {
-  const name = docName('src');
+  const name = documentPath('src');
   const { markdown } = generateTallDoc({ blockCount: 400 });
   await api.seedDocs([{ name, markdown }]);
-  await page.goto(`/#/${name}`);
+  await page.goto(`/#/${name}.md`);
   await waitForActiveProviderSynced(page);
   await expect(page.locator(WYSIWYG).first()).toBeVisible();
 
@@ -58,10 +58,10 @@ test('WYSIWYG oracle materializes the target and rejects a wrong-geometry landin
   page,
   api,
 }) => {
-  const name = docName('wys');
+  const name = documentPath('wys');
   const { markdown } = generateTallDoc({ blockCount: 400 });
   await api.seedDocs([{ name, markdown }]);
-  await page.goto(`/#/${name}`);
+  await page.goto(`/#/${name}.md`);
   await waitForActiveProviderSynced(page);
   await expect(page.locator(WYSIWYG).first()).toBeVisible();
 
@@ -82,10 +82,10 @@ test('forced-estimate-error injection applies the chunk-height override at runti
   page,
   api,
 }) => {
-  const name = docName('cvh');
+  const name = documentPath('cvh');
   const { markdown } = generateTallDoc({ blockCount: 120 });
   await api.seedDocs([{ name, markdown }]);
-  await page.goto(`/#/${name}`);
+  await page.goto(`/#/${name}.md`);
   await waitForActiveProviderSynced(page);
   await expect(page.locator(WYSIWYG).first()).toBeVisible();
   await expect(page.locator(CHUNK_WRAPPER).first()).toBeAttached();

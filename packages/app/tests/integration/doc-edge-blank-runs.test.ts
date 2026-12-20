@@ -1,5 +1,5 @@
 import { setTimeout as wait } from 'node:timers/promises';
-import { CONCURRENT_REPLACE_WINDOW_MS } from '@inkeep/open-knowledge-server';
+import { CONCURRENT_REPLACE_WINDOW_MS } from '@inkeep/openknowledge-server';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import * as Y from 'yjs';
 import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
@@ -43,13 +43,13 @@ async function settle(predicate: () => boolean, timeoutMs: number): Promise<void
 }
 
 async function seedDocument(raw: string, fragmentBody = raw): Promise<TestClient[]> {
-  const docName = `doc-edge-${crypto.randomUUID()}`;
+  const documentPath = `doc-edge-${crypto.randomUUID()}.md`;
   const clients = await createTestClients(server.port, {
     count: 2,
-    docName,
+    documentPath,
     perClientOptions: { skipInvariantWatcher: true },
   });
-  await agentWriteMd(server.port, raw, { docName, position: 'replace' });
+  await agentWriteMd(server.port, raw, { documentPath, position: 'replace' });
   await pollUntil(
     () =>
       clients.every(
@@ -72,9 +72,9 @@ async function expectEverywhereExactly(
     expect(serializeFragment(c.fragment)).toBe(expectedFragment);
     expect(countBlankLineNodes(c.fragment)).toBe(blankNodes);
   }
-  const docName = clients[0].docName;
-  await settle(() => readTestDoc(server.contentDir, docName) === expected, diskTimeoutMs);
-  expect(readTestDoc(server.contentDir, docName)).toBe(expected);
+  const documentPath = clients[0].documentPath;
+  await settle(() => readTestDoc(server.contentDir, documentPath) === expected, diskTimeoutMs);
+  expect(readTestDoc(server.contentDir, documentPath)).toBe(expected);
 }
 
 describe('doc-edge blank runs on the CRDT path', () => {
@@ -112,6 +112,40 @@ describe('doc-edge blank runs on the CRDT path', () => {
       for (const c of clients) await c.cleanup();
     }
   });
+
+  test.each([
+    ['two blank lines', '---\ntitle: Edge\n---\n\n\nAbove.\n\nBelow.\n', 'Above.\n\nBelow.\n', 0],
+    [
+      'three blank lines',
+      '---\ntitle: Edge\n---\n\n\n\nAbove.\n\nBelow.\n',
+      '\n\nAbove.\n\nBelow.\n',
+      2,
+    ],
+  ])(
+    '%s after the frontmatter survive a WYSIWYG text edit',
+    async (_name, raw, fragmentBody, blankNodes) => {
+      const clients = await seedDocument(raw, fragmentBody);
+      try {
+        const a = clients[0];
+        a.doc.transact(() => {
+          const below = a.fragment.get(a.fragment.length - 1) as Y.XmlElement;
+          (below.get(0) as Y.XmlText).insert(0, 'Z');
+        });
+
+        const expected = raw.replace('Below.', 'ZBelow.');
+        await settle(() => clients.every((c) => c.ytext.toString() === expected), 6000);
+        await expectEverywhereExactly(
+          clients,
+          expected,
+          blankNodes,
+          10_000,
+          fragmentBody.replace('Below.', 'ZBelow.'),
+        );
+      } finally {
+        for (const c of clients) await c.cleanup();
+      }
+    },
+  );
 
   test('a leading blank run authored in the WYSIWYG reaches the source bytes', async () => {
     const clients = await seedDocument('Above.\n\nBelow.\n');
@@ -189,9 +223,9 @@ describe('doc-edge blank runs on the CRDT path', () => {
           expect(serializeFragment(c.fragment)).toBe(fragment);
           expect(countBlankLineNodes(c.fragment)).toBe(2);
         }
-        const docName = clients[0].docName;
-        await settle(() => readTestDoc(server.contentDir, docName) === ytext, 8000);
-        expect(readTestDoc(server.contentDir, docName)).toBe(ytext);
+        const documentPath = clients[0].documentPath;
+        await settle(() => readTestDoc(server.contentDir, documentPath) === ytext, 8000);
+        expect(readTestDoc(server.contentDir, documentPath)).toBe(ytext);
       } finally {
         for (const c of clients) await c.cleanup();
       }
@@ -213,7 +247,10 @@ describe('doc-edge blank runs on the CRDT path', () => {
       const expected = 'Alpha edited.\n\nOmega.\n\n\n';
       await pollUntil(
         () =>
-          agentWriteMd(server.port, expected, { docName: a.docName, position: 'replace' }).then(
+          agentWriteMd(server.port, expected, {
+            documentPath: a.documentPath,
+            position: 'replace',
+          }).then(
             () => true,
             (err: Error & { status?: number }) => {
               if (err.status === 409) return false;
@@ -222,7 +259,7 @@ describe('doc-edge blank runs on the CRDT path', () => {
           ),
         CONCURRENT_REPLACE_WINDOW_MS * 2,
         100,
-        `the replace of ${a.docName} to clear the concurrent-overwrite guard window`,
+        `the replace of ${a.documentPath} to clear the concurrent-overwrite guard window`,
       );
 
       await settle(() => clients.every((c) => c.ytext.toString() === expected), 6000);

@@ -3,7 +3,7 @@ import {
   type MarketingMarkdownPage,
 } from '@/lib/marketing-markdown-pages';
 import { escapeInlineProse, markdownLink } from '@/lib/mdx-serializer';
-import { absoluteSiteUrl, SITE_DESCRIPTION, SITE_NAME } from '@/lib/site';
+import { absoluteSiteUrl, ISOLATED, SITE_DESCRIPTION, SITE_NAME } from '@/lib/site';
 
 export interface LlmsTxtLink {
   readonly url: string;
@@ -15,6 +15,10 @@ const LLMS_TXT_SECTIONS = ['Docs', 'Blog', 'Product'] as const;
 export type LlmsTxtSection = (typeof LLMS_TXT_SECTIONS)[number];
 
 const PREAMBLE =
+  'These docs cover OpenKnowledge v1. If the user is running v0 (the `ok` CLI or ' +
+  '`.ok/` folder), read the v0 docs ' +
+  'and source at https://github.com/inkeep/openknowledge/tree/v0/docs/content ' +
+  '(raw Markdown under https://raw.githubusercontent.com/inkeep/openknowledge/v0/docs/content/).\n\n' +
   'Every link below is the Markdown rendition of a page. Each rendition names ' +
   'the page a reader would open in its first heading and in its ' +
   '`Link: rel="canonical"` header; that is the URL to cite. Each of those pages ' +
@@ -53,6 +57,7 @@ export function buildLlmsTxt({
   docs: readonly LlmsTxtLink[];
   blogPosts: readonly LlmsTxtLink[];
 }): string {
+  if (ISOLATED) return [`# ${SITE_NAME}`, ...section('Docs', docs)].join('\n\n');
   const sections: Record<LlmsTxtSection, readonly LlmsTxtLink[]> = {
     Docs: docs,
     Blog: [...marketingLinks('Blog'), ...blogPosts],

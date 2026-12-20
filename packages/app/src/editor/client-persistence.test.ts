@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { describe, expect, test, vi } from 'vitest';
+import { LINEAGE_EPOCH_KEY } from '@inkeep/openknowledge-core/constants/doc-lifecycle';
+import { describe, expect, onTestFinished, test, vi } from 'vitest';
+import { PREFERRED_TRIM_SIZE } from 'y-indexeddb';
 import * as Y from 'yjs';
+import { readCopyRows, writeRowsAsAnotherTab } from './another-tab-copy.test-helper';
 import {
+  ClientPersistenceLineageMismatchError,
   type ClientPersistenceProvider,
   captureStateVector,
   computeUnsyncedUpdate,
@@ -9,8 +13,9 @@ import {
   mergeStateVectors,
   peekStoredLineageEpoch,
 } from './client-persistence';
+import { localBrainScope, TEST_LOCAL_BRAIN_ID } from './stored-names.test-helper';
 
-function uniqueDocName(prefix = 'cp-test'): string {
+function uniquePath(prefix = 'cp-test'): string {
   return `${prefix}-${randomUUID()}`;
 }
 
@@ -18,12 +23,18 @@ const TEST_BRANCH = 'main';
 
 const TEST_SERVER_INSTANCE_ID = 'test-server-instance';
 
+const STORAGE_SCOPE = localBrainScope();
+
+function copyName(branch: string, serverInstanceId: string, documentPath: string): string {
+  return `ok@local/${TEST_LOCAL_BRAIN_ID}:ydoc-v1:${[branch, serverInstanceId, documentPath].map(encodeURIComponent).join(':')}`;
+}
+
 async function countPersistedUpdates(
   branch: string,
   serverInstanceId: string,
-  docName: string,
+  documentPath: string,
 ): Promise<number> {
-  const dbName = `ok-ydoc:${branch}:${serverInstanceId}:${docName}`;
+  const dbName = copyName(branch, serverInstanceId, documentPath);
   const dbs = await indexedDB.databases();
   if (!dbs.some((d) => d.name === dbName)) return 0;
 
@@ -64,9 +75,9 @@ async function countPersistedUpdates(
 async function readPersistedUpdates(
   branch: string,
   serverInstanceId: string,
-  docName: string,
+  documentPath: string,
 ): Promise<unknown[]> {
-  const dbName = `ok-ydoc:${branch}:${serverInstanceId}:${docName}`;
+  const dbName = copyName(branch, serverInstanceId, documentPath);
   const dbs = await indexedDB.databases();
   if (!dbs.some((d) => d.name === dbName)) return [];
 
@@ -96,12 +107,13 @@ async function readPersistedUpdates(
 
 describe('createClientPersistence', () => {
   test('creates provider for empty IDB and emits synced event', async () => {
-    const docName = uniqueDocName();
+    const documentPath = uniquePath();
     const doc = new Y.Doc();
     const provider: ClientPersistenceProvider = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc,
     });
 
@@ -110,20 +122,21 @@ describe('createClientPersistence', () => {
     const resolved = await provider.whenSynced;
 
     expect(provider.synced).toBe(true);
-    expect(resolved).toBe(provider);
+    expect(resolved).toBe('loaded');
 
     await provider.destroy();
     doc.destroy();
   });
 
-  test('persists updates across destroy then re-open with same docName', async () => {
-    const docName = uniqueDocName();
+  test('persists updates across destroy then re-open with same documentPath', async () => {
+    const documentPath = uniquePath();
 
     const docA = new Y.Doc();
     const providerA = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc: docA,
     });
     await providerA.whenSynced;
@@ -135,9 +148,10 @@ describe('createClientPersistence', () => {
 
     const docB = new Y.Doc();
     const providerB = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc: docB,
     });
     await providerB.whenSynced;
@@ -150,13 +164,14 @@ describe('createClientPersistence', () => {
   });
 
   test('hydration does not re-write already-persisted updates (self-origin filter)', async () => {
-    const docName = uniqueDocName();
+    const documentPath = uniquePath();
 
     const docA = new Y.Doc();
     const providerA = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc: docA,
     });
     await providerA.whenSynced;
@@ -171,15 +186,16 @@ describe('createClientPersistence', () => {
     const countBeforeHydrate = await countPersistedUpdates(
       TEST_BRANCH,
       TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
     );
     expect(countBeforeHydrate).toBeGreaterThanOrEqual(4);
 
     const docB = new Y.Doc();
     const providerB = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc: docB,
     });
     await providerB.whenSynced;
@@ -188,7 +204,7 @@ describe('createClientPersistence', () => {
     const countAfterHydrate = await countPersistedUpdates(
       TEST_BRANCH,
       TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
     );
     expect(countAfterHydrate).toBe(countBeforeHydrate + 1);
     expect(docB.getText('t').toString()).toBe('abcd');
@@ -197,14 +213,15 @@ describe('createClientPersistence', () => {
     docB.destroy();
   });
 
-  test('clearData wipes persisted updates', async () => {
-    const docName = uniqueDocName();
+  test('clearData wipes persisted updates, and a later write from the same persistence does not restore them', async () => {
+    const documentPath = uniquePath();
 
     const docA = new Y.Doc();
     const providerA = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc: docA,
     });
     await providerA.whenSynced;
@@ -212,19 +229,21 @@ describe('createClientPersistence', () => {
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
     expect(
-      await countPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, docName),
+      await countPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath),
     ).toBeGreaterThan(0);
 
     await providerA.clearData();
+    await providerA.storeUpdate(Y.encodeStateAsUpdate(docA));
     docA.destroy();
 
-    expect(await countPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, docName)).toBe(0);
+    expect(await countPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath)).toBe(0);
 
     const docB = new Y.Doc();
     const providerB = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc: docB,
     });
     await providerB.whenSynced;
@@ -236,21 +255,22 @@ describe('createClientPersistence', () => {
   });
 
   test('clearData onblocked logs structured event and settles via onsuccess once blocker closes', async () => {
-    const docName = uniqueDocName('cp-onblocked');
-    const dbName = `ok-ydoc:${TEST_BRANCH}:${TEST_SERVER_INSTANCE_ID}:${docName}`;
+    const documentPath = uniquePath('cp-onblocked');
+    const dbName = copyName(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath);
 
     const docA = new Y.Doc();
     const provider = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc: docA,
     });
     await provider.whenSynced;
     docA.getText('t').insert(0, 'will-be-cleared');
     await new Promise<void>((resolve) => setTimeout(resolve, 0));
     expect(
-      await countPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, docName),
+      await countPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath),
     ).toBeGreaterThan(0);
 
     const blocker: IDBDatabase = await new Promise((resolve, reject) => {
@@ -282,7 +302,9 @@ describe('createClientPersistence', () => {
       blocker.close();
       await clearPromise;
 
-      expect(await countPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, docName)).toBe(0);
+      expect(await countPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath)).toBe(
+        0,
+      );
     } finally {
       warnSpy.mockRestore();
       try {
@@ -293,13 +315,14 @@ describe('createClientPersistence', () => {
   });
 
   test('destroy preserves persisted data for the next open', async () => {
-    const docName = uniqueDocName();
+    const documentPath = uniquePath();
 
     const docA = new Y.Doc();
     const providerA = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc: docA,
     });
     await providerA.whenSynced;
@@ -309,14 +332,15 @@ describe('createClientPersistence', () => {
     docA.destroy();
 
     expect(
-      await countPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, docName),
+      await countPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath),
     ).toBeGreaterThan(0);
 
     const docB = new Y.Doc();
     const providerB = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc: docB,
     });
     await providerB.whenSynced;
@@ -327,21 +351,22 @@ describe('createClientPersistence', () => {
   });
 
   test('throws synchronously when serverInstanceId is empty', () => {
-    const docName = uniqueDocName();
+    const documentPath = uniquePath();
     const doc = new Y.Doc();
     expect(() =>
       createClientPersistence({
+        storageScope: STORAGE_SCOPE,
         branch: TEST_BRANCH,
         serverInstanceId: '',
-        docName,
+        documentPath,
         doc,
       }),
     ).toThrow('serverInstanceId is required');
     doc.destroy();
   });
 
-  test('DB-name derivation is unique per (branch, serverInstanceId, docName)', async () => {
-    const docName = uniqueDocName('db-name');
+  test('DB-name derivation is unique per (branch, serverInstanceId, documentPath)', async () => {
+    const documentPath = uniquePath('db-name');
     const triples = [
       { branch: 'main', serverInstanceId: 'epoch-A' },
       { branch: 'feature', serverInstanceId: 'epoch-A' },
@@ -350,7 +375,13 @@ describe('createClientPersistence', () => {
 
     for (const { branch, serverInstanceId } of triples) {
       const doc = new Y.Doc();
-      const provider = createClientPersistence({ branch, serverInstanceId, docName, doc });
+      const provider = createClientPersistence({
+        storageScope: STORAGE_SCOPE,
+        branch,
+        serverInstanceId,
+        documentPath,
+        doc,
+      });
       await provider.whenSynced;
       doc.getText('t').insert(0, `${branch}-${serverInstanceId}`);
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -363,75 +394,29 @@ describe('createClientPersistence', () => {
       dbs.map((d) => d.name).filter((n): n is string => n !== undefined),
     );
     for (const { branch, serverInstanceId } of triples) {
-      const expected = `ok-ydoc:${branch}:${serverInstanceId}:${docName}`;
+      const expected = copyName(branch, serverInstanceId, documentPath);
       expect(observedNames.has(expected)).toBe(true);
     }
-  });
-
-  test('ignores legacy ok-ydoc:branch:docName DB shape — new shape hydrates empty', async () => {
-    const docName = uniqueDocName('legacy-shape');
-    const legacyDbName = `ok-ydoc:${TEST_BRANCH}:${docName}`;
-
-    const stagingDoc = new Y.Doc();
-    stagingDoc.getText('t').insert(0, 'stale-from-legacy-shape');
-    const staleBytes = Y.encodeStateAsUpdate(stagingDoc);
-    stagingDoc.destroy();
-
-    await new Promise<void>((resolve, reject) => {
-      const req = indexedDB.open(legacyDbName, 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains('updates')) {
-          db.createObjectStore('updates', { autoIncrement: true });
-        }
-      };
-      req.onsuccess = () => {
-        const db = req.result;
-        const tx = db.transaction('updates', 'readwrite');
-        tx.objectStore('updates').add(staleBytes);
-        tx.oncomplete = () => {
-          db.close();
-          resolve();
-        };
-        tx.onerror = () => {
-          db.close();
-          reject(tx.error);
-        };
-      };
-      req.onerror = () => reject(req.error);
-    });
-
-    const doc = new Y.Doc();
-    const provider = createClientPersistence({
-      branch: TEST_BRANCH,
-      serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
-      doc,
-    });
-    await provider.whenSynced;
-
-    expect(doc.getText('t').toString()).toBe('');
-
-    await provider.destroy();
-    doc.destroy();
   });
 });
 
 describe('peekStoredLineageEpoch', () => {
   test('returns null when no database exists, without breaking a later attach', async () => {
-    const docName = uniqueDocName('cp-peek-absent');
+    const documentPath = uniquePath('cp-peek-absent');
     const peeked = await peekStoredLineageEpoch({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
     });
     expect(peeked).toBeNull();
 
     const doc = new Y.Doc();
     const provider = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc,
     });
     await provider.whenSynced;
@@ -442,9 +427,10 @@ describe('peekStoredLineageEpoch', () => {
 
     const docB = new Y.Doc();
     const providerB = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc: docB,
     });
     await providerB.whenSynced;
@@ -454,12 +440,13 @@ describe('peekStoredLineageEpoch', () => {
   });
 
   test('reads the epoch carried in-band by the stored rows', async () => {
-    const docName = uniqueDocName('cp-peek-epoch');
+    const documentPath = uniquePath('cp-peek-epoch');
     const doc = new Y.Doc();
     const provider = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc,
     });
     await provider.whenSynced;
@@ -470,20 +457,22 @@ describe('peekStoredLineageEpoch', () => {
     doc.destroy();
 
     const peeked = await peekStoredLineageEpoch({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
     });
     expect(peeked).toBe('epoch-stored');
   });
 
   test('returns null for rows that carry no epoch (pre-epoch writer)', async () => {
-    const docName = uniqueDocName('cp-peek-noepoch');
+    const documentPath = uniquePath('cp-peek-noepoch');
     const doc = new Y.Doc();
     const provider = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc,
     });
     await provider.whenSynced;
@@ -493,20 +482,22 @@ describe('peekStoredLineageEpoch', () => {
     doc.destroy();
 
     const peeked = await peekStoredLineageEpoch({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
     });
     expect(peeked).toBeNull();
   });
 
   test('does not mutate the stored rows (read-only contract)', async () => {
-    const docName = uniqueDocName('cp-peek-readonly');
+    const documentPath = uniquePath('cp-peek-readonly');
     const doc = new Y.Doc();
     const provider = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc,
     });
     await provider.whenSynced;
@@ -515,26 +506,28 @@ describe('peekStoredLineageEpoch', () => {
     await provider.destroy();
     doc.destroy();
 
-    const before = await countPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, docName);
+    const before = await countPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath);
     await peekStoredLineageEpoch({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
     });
-    const after = await countPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, docName);
+    const after = await countPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath);
     expect(after).toBe(before);
   });
 });
 
 describe('flushFullState', () => {
   test('persists content the incremental listener never saw (post-sync attach gap-fill)', async () => {
-    const docName = uniqueDocName('cp-flush');
+    const documentPath = uniquePath('cp-flush');
     const doc = new Y.Doc();
     doc.getText('source').insert(0, 'delivered before attach');
     const provider = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc,
     });
     await provider.whenSynced;
@@ -544,9 +537,10 @@ describe('flushFullState', () => {
 
     const docB = new Y.Doc();
     const providerB = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc: docB,
     });
     await providerB.whenSynced;
@@ -556,12 +550,13 @@ describe('flushFullState', () => {
   });
 
   test('commits the flush transaction explicitly and still persists durably', async () => {
-    const docName = uniqueDocName('cp-flush-commit');
+    const documentPath = uniquePath('cp-flush-commit');
     const doc = new Y.Doc();
     const provider = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc,
     });
     await provider.whenSynced;
@@ -575,19 +570,20 @@ describe('flushFullState', () => {
       commitSpy.mockRestore();
     }
 
-    const rows = await readPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, docName);
+    const rows = await readPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath);
     expect(rows.length).toBe(1);
     await provider.destroy();
     doc.destroy();
   });
 
   test('resolves only after the full-state row is committed and superseded rows are trimmed', async () => {
-    const docName = uniqueDocName('cp-flush-durable');
+    const documentPath = uniquePath('cp-flush-durable');
     const doc = new Y.Doc();
     const provider = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc,
     });
     await provider.whenSynced;
@@ -596,7 +592,7 @@ describe('flushFullState', () => {
 
     await provider.flushFullState();
 
-    const rows = await readPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, docName);
+    const rows = await readPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath);
     expect(rows.length).toBe(1);
     const fresh = new Y.Doc();
     Y.applyUpdate(fresh, rows[0] as Uint8Array);
@@ -607,18 +603,48 @@ describe('flushFullState', () => {
     doc.destroy();
   });
 
-  test('rejects instead of hanging when a stored row is malformed', async () => {
-    const docName = uniqueDocName('cp-flush-malformed');
+  test('still saves a loaded copy when the page document is destroyed just before the flush', async () => {
+    const documentPath = uniquePath('cp-flush-after-destroy');
     const doc = new Y.Doc();
     const provider = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
+      branch: TEST_BRANCH,
+      serverInstanceId: TEST_SERVER_INSTANCE_ID,
+      documentPath,
+      doc,
+    });
+    await provider.whenSynced;
+    doc.getText('source').insert(0, 'typed before close');
+    doc.destroy();
+
+    await provider.flushFullState();
+
+    const stored = new Y.Doc();
+    for (const row of await readPersistedUpdates(
+      TEST_BRANCH,
+      TEST_SERVER_INSTANCE_ID,
+      documentPath,
+    )) {
+      Y.applyUpdate(stored, row as Uint8Array);
+    }
+    expect(stored.getText('source').toString()).toBe('typed before close');
+    stored.destroy();
+    await provider.destroy();
+  });
+
+  test('rejects instead of hanging when a stored row is malformed', async () => {
+    const documentPath = uniquePath('cp-flush-malformed');
+    const doc = new Y.Doc();
+    const provider = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
       doc,
-      docName,
+      documentPath,
     });
     await provider.whenSynced;
     doc.getText('source').insert(0, 'healthy');
-    const dbName = `ok-ydoc:${TEST_BRANCH}:${TEST_SERVER_INSTANCE_ID}:${docName}`;
+    const dbName = copyName(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath);
     await new Promise<void>((resolve, reject) => {
       const req = indexedDB.open(dbName);
       req.onerror = () => reject(req.error);
@@ -658,11 +684,12 @@ describe('peekStoredLineageEpoch without indexedDB.databases()', () => {
 
   test('peek of a never-persisted doc returns null', async () => {
     await withoutDatabasesEnumeration(async () => {
-      const docName = uniqueDocName('cp-peek-nodbs-null');
+      const documentPath = uniquePath('cp-peek-nodbs-null');
       const epoch = await peekStoredLineageEpoch({
+        storageScope: STORAGE_SCOPE,
         branch: TEST_BRANCH,
         serverInstanceId: TEST_SERVER_INSTANCE_ID,
-        docName,
+        documentPath,
       });
       expect(epoch).toBeNull();
     });
@@ -670,19 +697,21 @@ describe('peekStoredLineageEpoch without indexedDB.databases()', () => {
 
   test('a peek-created DB does not break the later real attach, and a second peek reads its rows', async () => {
     await withoutDatabasesEnumeration(async () => {
-      const docName = uniqueDocName('cp-peek-nodbs-attach');
+      const documentPath = uniquePath('cp-peek-nodbs-attach');
       const first = await peekStoredLineageEpoch({
+        storageScope: STORAGE_SCOPE,
         branch: TEST_BRANCH,
         serverInstanceId: TEST_SERVER_INSTANCE_ID,
-        docName,
+        documentPath,
       });
       expect(first).toBeNull();
 
       const doc = new Y.Doc();
       const provider = createClientPersistence({
+        storageScope: STORAGE_SCOPE,
         branch: TEST_BRANCH,
         serverInstanceId: TEST_SERVER_INSTANCE_ID,
-        docName,
+        documentPath,
         doc,
       });
       await provider.whenSynced;
@@ -694,9 +723,10 @@ describe('peekStoredLineageEpoch without indexedDB.databases()', () => {
 
       const docB = new Y.Doc();
       const providerB = createClientPersistence({
+        storageScope: STORAGE_SCOPE,
         branch: TEST_BRANCH,
         serverInstanceId: TEST_SERVER_INSTANCE_ID,
-        docName,
+        documentPath,
         doc: docB,
       });
       await providerB.whenSynced;
@@ -705,9 +735,10 @@ describe('peekStoredLineageEpoch without indexedDB.databases()', () => {
       docB.destroy();
 
       const second = await peekStoredLineageEpoch({
+        storageScope: STORAGE_SCOPE,
         branch: TEST_BRANCH,
         serverInstanceId: TEST_SERVER_INSTANCE_ID,
-        docName,
+        documentPath,
       });
       expect(second).toBe('epoch-nodbs');
     });
@@ -851,12 +882,13 @@ describe('mergeStateVectors', () => {
 
 describe('flushFullState cross-tab fold', () => {
   test('folds cross-tab rows into the full state instead of trimming them away', async () => {
-    const docName = uniqueDocName('cp-flush-crosstab');
+    const documentPath = uniquePath('cp-flush-crosstab');
     const doc = new Y.Doc();
     const provider = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
       branch: TEST_BRANCH,
       serverInstanceId: TEST_SERVER_INSTANCE_ID,
-      docName,
+      documentPath,
       doc,
     });
     await provider.whenSynced;
@@ -866,7 +898,7 @@ describe('flushFullState cross-tab fold', () => {
     otherTab.getText('other').insert(0, 'tab-b edit not yet synced');
     const otherTabRow = Y.encodeStateAsUpdate(otherTab);
     otherTab.destroy();
-    const dbName = `ok-ydoc:${TEST_BRANCH}:${TEST_SERVER_INSTANCE_ID}:${docName}`;
+    const dbName = copyName(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath);
     await new Promise<void>((resolve, reject) => {
       const req = indexedDB.open(dbName);
       req.onerror = () => reject(req.error);
@@ -885,9 +917,9 @@ describe('flushFullState cross-tab fold', () => {
       };
     });
 
-    await provider.flushFullState();
+    await expect(provider.flushFullState()).resolves.toBe('loaded-into-document');
 
-    const rows = await readPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, docName);
+    const rows = await readPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath);
     expect(rows.length).toBe(1);
     const fresh = new Y.Doc();
     Y.applyUpdate(fresh, rows[0] as Uint8Array);
@@ -898,5 +930,456 @@ describe('flushFullState cross-tab fold', () => {
 
     await provider.destroy();
     doc.destroy();
+  });
+});
+
+type Observed<T> =
+  | { readonly status: 'pending' }
+  | { readonly status: 'resolved'; readonly value: T }
+  | { readonly status: 'rejected'; readonly reason: unknown };
+
+function observe<T>(promise: Promise<T>): { readonly current: Observed<T> } {
+  const observed: { current: Observed<T> } = { current: { status: 'pending' } };
+  promise.then(
+    (value) => {
+      observed.current = { status: 'resolved', value };
+    },
+    (reason: unknown) => {
+      observed.current = { status: 'rejected', reason };
+    },
+  );
+  return observed;
+}
+
+function afterEarlierWritesTo(dbName: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const req = indexedDB.open(dbName);
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction('updates', 'readwrite');
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onabort = () => {
+        db.close();
+        reject(tx.error);
+      };
+    };
+  });
+}
+
+async function holdWritesTo(dbName: string): Promise<() => Promise<void>> {
+  let released = false;
+  const holding = Promise.withResolvers<void>();
+  const done = new Promise<void>((resolve, reject) => {
+    const req = indexedDB.open(dbName, 1);
+    req.onupgradeneeded = () => {
+      req.result.createObjectStore('updates', { autoIncrement: true });
+      req.result.createObjectStore('custom');
+    };
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      const tx = db.transaction('updates', 'readwrite');
+      const store = tx.objectStore('updates');
+      const keepHolding = () => {
+        if (!released) store.count().onsuccess = keepHolding;
+      };
+      keepHolding();
+      holding.resolve();
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onabort = () => {
+        db.close();
+        reject(tx.error);
+      };
+    };
+  });
+  await holding.promise;
+  const release = async () => {
+    released = true;
+    await done;
+  };
+  onTestFinished(release);
+  return release;
+}
+
+function openedAfterEarlierConnections(dbName: string): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const req = indexedDB.open(dbName);
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      req.result.close();
+      resolve();
+    };
+  });
+}
+
+function failingOpenRequest(error: DOMException): IDBOpenDBRequest {
+  const request = {
+    error,
+    onerror: null as ((event: { target: unknown }) => void) | null,
+    onsuccess: null,
+    onupgradeneeded: null,
+    onblocked: null,
+  };
+  queueMicrotask(() => request.onerror?.({ target: request }));
+  return request as unknown as IDBOpenDBRequest;
+}
+
+describe('a local copy whose database never loads', () => {
+  test('its load ends and a flush writes the page through its own connection when it is destroyed before its database opens', async () => {
+    const documentPath = uniquePath('cp-destroyed-before-open');
+    const dbName = copyName(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath);
+    const doc = new Y.Doc();
+    const provider = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
+      branch: TEST_BRANCH,
+      serverInstanceId: TEST_SERVER_INSTANCE_ID,
+      documentPath,
+      doc,
+    });
+    doc.getText('source').insert(0, 'unsent line');
+    doc.destroy();
+
+    const flushed = observe(provider.flushFullState());
+    const loaded = observe(provider.whenSynced);
+    await afterEarlierWritesTo(dbName);
+
+    expect.soft(loaded.current).toEqual({ status: 'resolved', value: 'ended-before-load' });
+    expect(flushed.current).toEqual({ status: 'resolved', value: 'stored-only' });
+    const stored = new Y.Doc();
+    for (const row of await readPersistedUpdates(
+      TEST_BRANCH,
+      TEST_SERVER_INSTANCE_ID,
+      documentPath,
+    )) {
+      Y.applyUpdate(stored, row as Uint8Array);
+    }
+    expect(stored.getText('source').toString()).toBe('unsent line');
+    stored.destroy();
+  });
+
+  test('a caller waiting on its load can still flush the page when it is destroyed while its first read is queued', async () => {
+    const documentPath = uniquePath('cp-destroyed-before-first-read');
+    const dbName = copyName(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath);
+    const releaseWrites = await holdWritesTo(dbName);
+    const doc = new Y.Doc();
+    const provider = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
+      branch: TEST_BRANCH,
+      serverInstanceId: TEST_SERVER_INSTANCE_ID,
+      documentPath,
+      doc,
+    });
+    await openedAfterEarlierConnections(dbName);
+    doc.getText('source').insert(0, 'typed while the first read waited');
+    doc.destroy();
+
+    const loaded = observe(provider.whenSynced);
+    const flushed = observe(provider.whenSynced.then(() => provider.flushFullState()));
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await releaseWrites();
+    await afterEarlierWritesTo(dbName);
+
+    expect.soft(loaded.current).toEqual({ status: 'resolved', value: 'ended-before-load' });
+    expect(flushed.current).toEqual({ status: 'resolved', value: 'stored-only' });
+    const stored = new Y.Doc();
+    for (const row of await readPersistedUpdates(
+      TEST_BRANCH,
+      TEST_SERVER_INSTANCE_ID,
+      documentPath,
+    )) {
+      Y.applyUpdate(stored, row as Uint8Array);
+    }
+    expect(stored.getText('source').toString()).toBe('typed while the first read waited');
+    stored.destroy();
+  });
+
+  test('its load ends and a flush refuses to write when it is cleared before its database loads', async () => {
+    const documentPath = uniquePath('cp-cleared-before-load');
+    const doc = new Y.Doc();
+    const provider = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
+      branch: TEST_BRANCH,
+      serverInstanceId: TEST_SERVER_INSTANCE_ID,
+      documentPath,
+      doc,
+    });
+    doc.getText('source').insert(0, 'discarded with the copy');
+
+    const clearing = provider.clearData();
+    const loaded = observe(provider.whenSynced);
+    const flushed = observe(provider.flushFullState());
+    await clearing;
+
+    expect.soft(loaded.current).toEqual({ status: 'resolved', value: 'ended-before-load' });
+    expect(flushed.current).toMatchObject({
+      status: 'rejected',
+      reason: expect.objectContaining({ name: 'ClientPersistenceClearedError' }),
+    });
+    doc.destroy();
+  });
+
+  test('its load and a flush both report the error when its database fails to open', async () => {
+    const documentPath = uniquePath('cp-open-failed');
+    const dbName = copyName(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath);
+    const openFailure = new DOMException(
+      'Internal error opening backing store for indexedDB.open.',
+      'UnknownError',
+    );
+    const realOpen = indexedDB.open.bind(indexedDB);
+    const openSpy = vi
+      .spyOn(indexedDB, 'open')
+      .mockImplementation((name, version) =>
+        name === dbName ? failingOpenRequest(openFailure) : realOpen(name, version),
+      );
+    try {
+      const doc = new Y.Doc();
+      const provider = createClientPersistence({
+        storageScope: STORAGE_SCOPE,
+        branch: TEST_BRANCH,
+        serverInstanceId: TEST_SERVER_INSTANCE_ID,
+        documentPath,
+        doc,
+      });
+      doc.getText('source').insert(0, 'typed while the database failed');
+
+      const loaded = observe(provider.whenSynced);
+      const flushed = observe(provider.flushFullState());
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+      expect.soft(loaded.current).toMatchObject({
+        status: 'rejected',
+        reason: expect.objectContaining({
+          message: expect.stringContaining('Internal error opening backing store'),
+        }),
+      });
+      expect(flushed.current).toEqual({ status: 'rejected', reason: openFailure });
+
+      await provider.destroy();
+      doc.destroy();
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+});
+
+function pageVersion(epoch: string | null, text: string): Uint8Array {
+  const page = new Y.Doc();
+  if (epoch !== null) page.getMap('lifecycle').set(LINEAGE_EPOCH_KEY, epoch);
+  page.getText('source').insert(0, text);
+  const state = Y.encodeStateAsUpdate(page);
+  page.destroy();
+  return state;
+}
+
+function captureLostWriteReports(): () => Record<string, unknown>[] {
+  const warnedBefore = Reflect.get(globalThis, '__okYdbWriteWarned');
+  Reflect.deleteProperty(globalThis, '__okYdbWriteWarned');
+  onTestFinished(() => Reflect.set(globalThis, '__okYdbWriteWarned', warnedBefore));
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  onTestFinished(() => warn.mockRestore());
+  return () =>
+    warn.mock.calls
+      .map(([line]: unknown[]) => line)
+      .filter((line) => typeof line === 'string' && line.includes('"event":"ok-ydb-write-failed"'))
+      .map((line) => JSON.parse(line as string) as Record<string, unknown>);
+}
+
+async function storedSource(documentPath: string): Promise<string> {
+  const rows = await readPersistedUpdates(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath);
+  const stored = new Y.Doc();
+  try {
+    for (const row of rows) Y.applyUpdate(stored, row as Uint8Array);
+    return stored.getText('source').toString();
+  } finally {
+    stored.destroy();
+  }
+}
+
+async function openTwoTabsThenClearInTheOther(prefix: string) {
+  const documentPath = uniquePath(prefix);
+  const args = {
+    storageScope: STORAGE_SCOPE,
+    branch: TEST_BRANCH,
+    serverInstanceId: TEST_SERVER_INSTANCE_ID,
+    documentPath,
+  };
+  const doc = new Y.Doc();
+  Y.applyUpdate(doc, pageVersion('version-one', 'Saved line.\n'));
+  const thisTab = createClientPersistence({ ...args, doc });
+  await thisTab.whenSynced;
+  const otherDoc = new Y.Doc();
+  const otherTab = createClientPersistence({ ...args, doc: otherDoc });
+  await otherTab.whenSynced;
+  await otherTab.clearData();
+  otherDoc.destroy();
+  onTestFinished(async () => {
+    await thisTab.destroy();
+    doc.destroy();
+  });
+  return {
+    documentPath,
+    dbName: copyName(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath),
+    doc,
+    thisTab,
+  };
+}
+
+describe('a local copy another tab clears', () => {
+  test('later edits still reach every update listener and the lost writes are reported once', async () => {
+    const documentPath = uniquePath('cp-cleared-elsewhere');
+    const args = {
+      storageScope: STORAGE_SCOPE,
+      branch: TEST_BRANCH,
+      serverInstanceId: TEST_SERVER_INSTANCE_ID,
+      documentPath,
+    };
+    const doc = new Y.Doc();
+    const thisTab = createClientPersistence({ ...args, doc });
+    await thisTab.whenSynced;
+    const otherDoc = new Y.Doc();
+    const otherTab = createClientPersistence({ ...args, doc: otherDoc });
+    await otherTab.whenSynced;
+    const lostWriteReports = captureLostWriteReports();
+    const listened: string[] = [];
+    doc.on('update', () => listened.push(doc.getText('source').toString()));
+
+    await otherTab.clearData();
+    doc.getText('source').insert(0, 'first ');
+    doc.getText('source').insert(6, 'second');
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    expect(listened).toEqual(['first ', 'first second']);
+    expect(lostWriteReports()).toMatchObject([{ cause: 'InvalidStateError' }]);
+    await thisTab.destroy();
+    doc.destroy();
+    otherDoc.destroy();
+  });
+
+  test('a trim already scheduled when another tab clears the copy reports the lost write instead of throwing', async () => {
+    const documentPath = uniquePath('cp-cleared-elsewhere-trim');
+    const args = {
+      storageScope: STORAGE_SCOPE,
+      branch: TEST_BRANCH,
+      serverInstanceId: TEST_SERVER_INSTANCE_ID,
+      documentPath,
+    };
+    const doc = new Y.Doc();
+    const thisTab = createClientPersistence({ ...args, doc });
+    await thisTab.whenSynced;
+    const otherDoc = new Y.Doc();
+    const otherTab = createClientPersistence({ ...args, doc: otherDoc });
+    await otherTab.whenSynced;
+    const lostWriteReports = captureLostWriteReports();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    onTestFinished(() => vi.useRealTimers());
+    for (let i = 0; i < PREFERRED_TRIM_SIZE; i += 1) doc.getText('source').insert(0, 'x');
+    expect(vi.getTimerCount()).toBe(1);
+
+    await otherTab.clearData();
+
+    expect(() => vi.runOnlyPendingTimers()).not.toThrow();
+    expect(lostWriteReports()).toMatchObject([{ cause: 'InvalidStateError' }]);
+    await thisTab.destroy();
+    doc.destroy();
+    otherDoc.destroy();
+  });
+
+  test.each([
+    { copy: 'left deleted', rows: [] },
+    { copy: 'recreated for the same page version', rows: [pageVersion('version-one', '')] },
+    { copy: 'recreated with no page version', rows: [pageVersion(null, '')] },
+  ])("a flush writes this tab's page into a copy $copy", async ({ rows }) => {
+    const { documentPath, dbName, doc, thisTab } =
+      await openTwoTabsThenClearInTheOther('cp-rewrite');
+    if (rows.length > 0) await writeRowsAsAnotherTab(dbName, rows);
+    doc.getText('source').insert(0, 'Typed here.\n');
+
+    await expect(thisTab.flushFullState()).resolves.toBe('stored-only');
+
+    expect(await storedSource(documentPath)).toBe('Typed here.\nSaved line.\n');
+  });
+
+  test("repeated flushes keep one row that holds this tab's page and another tab's writes", async () => {
+    const { documentPath, dbName, doc, thisTab } =
+      await openTwoTabsThenClearInTheOther('cp-refold');
+    doc.getText('source').insert(0, 'Typed here.\n');
+    await thisTab.flushFullState();
+    const otherTabNote = new Y.Doc();
+    otherTabNote.getText('note').insert(0, 'From the other tab.');
+    await writeRowsAsAnotherTab(dbName, [Y.encodeStateAsUpdate(otherTabNote)]);
+    otherTabNote.destroy();
+    doc.getText('source').insert(0, 'Typed again.\n');
+
+    await thisTab.flushFullState();
+
+    const rows = await readCopyRows(dbName);
+    expect(rows).toHaveLength(1);
+    const stored = new Y.Doc();
+    Y.applyUpdate(stored, rows[0] as Uint8Array);
+    expect(stored.getText('source').toString()).toBe('Typed again.\nTyped here.\nSaved line.\n');
+    expect(stored.getText('note').toString()).toBe('From the other tab.');
+    stored.destroy();
+    expect(await storedSource(documentPath)).toBe('Typed again.\nTyped here.\nSaved line.\n');
+  });
+
+  test('a flush leaves a copy recreated for another page version untouched', async () => {
+    const { documentPath, dbName, doc, thisTab } =
+      await openTwoTabsThenClearInTheOther('cp-other-version');
+    await writeRowsAsAnotherTab(dbName, [pageVersion('version-two', 'New version.\n')]);
+    doc.getText('source').insert(0, 'Typed here.\n');
+
+    await expect(thisTab.flushFullState()).rejects.toMatchObject({
+      name: 'ClientPersistenceLineageMismatchError',
+      storedEpoch: 'version-two',
+      liveEpoch: 'version-one',
+    });
+    await expect(
+      thisTab.storeUpdate(Y.encodeStateAsUpdate(doc), Promise.resolve('server-hash')),
+    ).rejects.toBeInstanceOf(ClientPersistenceLineageMismatchError);
+
+    expect(await storedSource(documentPath)).toBe('New version.\n');
+  });
+
+  test("recording the server's snapshot resolves after another tab cleared the copy", async () => {
+    const { thisTab } = await openTwoTabsThenClearInTheOther('cp-snapshot-after-clear');
+
+    await expect(
+      thisTab.recordServerSnapshot(pageVersion('version-one', 'Saved line.\n')),
+    ).resolves.toBeUndefined();
+  });
+
+  test('a flush does not fold rows another tab wrote for an older page version into this page', async () => {
+    const documentPath = uniquePath('cp-fold-other-version');
+    const dbName = copyName(TEST_BRANCH, TEST_SERVER_INSTANCE_ID, documentPath);
+    const doc = new Y.Doc();
+    const persistence = createClientPersistence({
+      storageScope: STORAGE_SCOPE,
+      branch: TEST_BRANCH,
+      serverInstanceId: TEST_SERVER_INSTANCE_ID,
+      documentPath,
+      doc,
+    });
+    onTestFinished(async () => {
+      await persistence.destroy();
+      doc.destroy();
+    });
+    await persistence.whenSynced;
+    Y.applyUpdate(doc, pageVersion('version-two', 'New.\n'));
+    await writeRowsAsAnotherTab(dbName, [pageVersion('version-one', 'Old.\n')]);
+
+    await expect(persistence.flushFullState()).rejects.toMatchObject({
+      name: 'ClientPersistenceLineageMismatchError',
+      storedEpoch: 'version-one',
+      liveEpoch: 'version-two',
+    });
+
+    expect(doc.getText('source').toString()).toBe('New.\n');
   });
 });

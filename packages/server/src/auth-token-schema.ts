@@ -1,16 +1,28 @@
-import { LINEAGE_EPOCH_KEY } from '@inkeep/open-knowledge-core';
+import {
+  CLOUD_AUTH_ERROR,
+  COLLABORATION_REJECTION,
+  LINEAGE_EPOCH_KEY,
+} from '@inkeep/openknowledge-core';
 import { z } from 'zod';
+
+export const CollaborationRoleHintSchema = z.enum(['page', 'live-embed']);
+
+const OptionalClaimText = z.string().max(4096).optional();
 
 export const HocuspocusAuthTokenSchema = z
   .object({
-    principalId: z.string().optional(),
-    tabSessionId: z.string().optional(),
-    expectedServerInstanceId: z.string().optional(),
-    expectedBranch: z.string().optional(),
-    expectedDocLineageEpoch: z.string().optional(),
+    principalId: OptionalClaimText,
+    tabSessionId: z.string().max(200).optional(),
+    expectedBrainId: OptionalClaimText,
+    expectedServerInstanceId: OptionalClaimText,
+    expectedDocLineageEpoch: OptionalClaimText,
+    expectedDocumentId: OptionalClaimText,
     clientProtocolVersion: z.number().optional(),
-    clientRuntimeVersion: z.string().optional(),
-    clientKind: z.string().optional(),
+    clientFragmentFormat: z.number().optional(),
+    clientRuntimeVersion: OptionalClaimText,
+    clientConnectionType: OptionalClaimText.catch('invalid'),
+    collaborationRoleHint: CollaborationRoleHintSchema.optional().catch(undefined),
+    understandsPageOpenLimit: z.boolean().optional(),
   })
   .loose();
 
@@ -19,11 +31,17 @@ export type HocuspocusAuthToken = z.infer<typeof HocuspocusAuthTokenSchema>;
 export { LINEAGE_EPOCH_KEY };
 
 export const HOCUSPOCUS_AUTH_REJECTION_REASONS = [
+  'brain-mismatch',
   'server-instance-mismatch',
-  'branch-mismatch',
   'rename-redirect',
   'doc-deleted',
   'doc-lineage-mismatch',
+  'client-outdated',
+  CLOUD_AUTH_ERROR.principalMismatch,
+  COLLABORATION_REJECTION.temporarilyUnavailable,
+  COLLABORATION_REJECTION.documentNotText,
+  COLLABORATION_REJECTION.editAccessRequired,
+  COLLABORATION_REJECTION.projectOpenFailed,
 ] as const;
 export type HocuspocusAuthRejectionReason = (typeof HOCUSPOCUS_AUTH_REJECTION_REASONS)[number];
 
@@ -61,6 +79,15 @@ export function parseAuthRejectionWire(wire: string): {
     kind: candidateKind,
     payload: rawPayload.length > 0 ? rawPayload : undefined,
   };
+}
+
+export class HocuspocusAuthCancellation extends Error {
+  readonly reason = 'cancelled';
+
+  constructor() {
+    super();
+    this.name = 'HocuspocusAuthCancellation';
+  }
 }
 
 export class HocuspocusAuthRejection extends Error {

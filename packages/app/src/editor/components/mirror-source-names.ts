@@ -1,7 +1,8 @@
-import { graphemePrefix } from '@inkeep/open-knowledge-core/utils/grapheme-clip';
+import { graphemePrefix } from '@inkeep/openknowledge-core/utils/grapheme-clip';
 import { useOptionalPageList } from '@/components/PageListContext';
 import { getSharedMarkdownManager } from '../utils/md-singleton.ts';
-import { useLiveDocText } from './live-doc-pool.ts';
+import { useLiveDoc } from './live-doc-pool.ts';
+import { mirrorSourcePath } from './mirror-source-pages.ts';
 import {
   type MdastNodeLike,
   type MdxJsxFlowElementLike,
@@ -15,10 +16,12 @@ export interface MirrorSourceEntry {
 
 export type MirrorSourceNames =
   | { readonly kind: 'unavailable' }
+  | { readonly kind: 'loading' }
   | { readonly kind: 'ready'; readonly entries: readonly MirrorSourceEntry[] };
 
 const PREVIEW_LENGTH = 80;
 const UNAVAILABLE_SOURCE_NAMES: MirrorSourceNames = { kind: 'unavailable' };
+const LOADING_SOURCE_NAMES: MirrorSourceNames = { kind: 'loading' };
 const EMPTY_SOURCE_NAMES: MirrorSourceNames = { kind: 'ready', entries: [] };
 const PHRASING_PARENTS: ReadonlySet<string> = new Set([
   'paragraph',
@@ -62,28 +65,34 @@ export function listMirrorSources(tree: MdastNodeLike): readonly MirrorSourceEnt
   return entries;
 }
 
-function mirrorSourcesIn(docName: string, markdown: string): MirrorSourceNames {
+function mirrorSourcesIn(documentPath: string, markdown: string): MirrorSourceNames {
   let tree: MdastNodeLike;
   try {
     tree = getSharedMarkdownManager().parseToMdast(markdown) as MdastNodeLike;
   } catch (err) {
-    console.warn('[Mirror] parseToMdast failed while listing source names', { docName, err });
+    console.warn('[Mirror] parseToMdast failed while listing source names', { documentPath, err });
     return UNAVAILABLE_SOURCE_NAMES;
   }
   return { kind: 'ready', entries: listMirrorSources(tree) };
 }
 
-export function useMirrorSourceNames(docName: string): MirrorSourceNames {
+export function useMirrorSourceNames(documentPath: string): MirrorSourceNames {
   const pageList = useOptionalPageList();
-  const isKnownDoc = docName !== '' && pageList?.pages.has(docName) === true;
-  const status = useLiveDocText(isKnownDoc ? docName : null);
-  if (!isKnownDoc) return UNAVAILABLE_SOURCE_NAMES;
+  const sourcePath = mirrorSourcePath(documentPath, pageList?.pages);
+  const { status, statusPath } = useLiveDoc(sourcePath ?? null);
+  if (sourcePath === undefined) {
+    return documentPath !== '' && pageList?.loading === true
+      ? LOADING_SOURCE_NAMES
+      : UNAVAILABLE_SOURCE_NAMES;
+  }
+  if (statusPath !== sourcePath) return LOADING_SOURCE_NAMES;
   switch (status.kind) {
     case 'empty':
       return EMPTY_SOURCE_NAMES;
     case 'ready':
-      return mirrorSourcesIn(docName, status.text);
+      return mirrorSourcesIn(sourcePath, status.text);
     case 'loading':
+      return LOADING_SOURCE_NAMES;
     case 'unreachable':
     case 'at-capacity':
       return UNAVAILABLE_SOURCE_NAMES;

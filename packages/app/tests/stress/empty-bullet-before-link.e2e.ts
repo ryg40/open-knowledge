@@ -7,7 +7,7 @@ import {
   type LogEntry,
   test,
   waitForActiveProviderSynced,
-  waitForPmSelectionInNode,
+  waitForPmCaretAt,
 } from './_helpers';
 
 const MINIMAL_SOURCE =
@@ -15,14 +15,12 @@ const MINIMAL_SOURCE =
 const EDITOR = '.ProseMirror:not(.composer-prosemirror):visible';
 
 interface ResidualFallbackCounters {
-  serverObserverFiresA: number;
-  observerAResidualMergeSpliceLanded: number;
   observerAResidualMergeSpliceBlockedLossy: number;
   observerAResidualMergeSpliceUnavailable: Record<string, number>;
 }
 
 async function readFallbackCounters(baseURL: string): Promise<ResidualFallbackCounters> {
-  const res = await fetch(`${baseURL}/api/metrics/reconciliation`);
+  const res = await fetch(`${baseURL}/v1/local/metrics/reconciliation`);
   expect(res.status).toBe(200);
   return (await res.json()) as ResidualFallbackCounters;
 }
@@ -33,9 +31,9 @@ test('deleting an empty item before a link survives peer sync, persistence, and 
   baseURL,
   workerServer,
 }) => {
-  const docName = `empty-bullet-link-${randomUUID()}`;
-  await api.createPage(`${docName}.md`);
-  await api.replaceDoc(docName, MINIMAL_SOURCE);
+  const documentPath = `empty-bullet-link-${randomUUID()}`;
+  await api.createPage(`${documentPath}.md`);
+  await api.replaceDoc(documentPath, MINIMAL_SOURCE);
   const firstContext = await browser.newContext({ baseURL });
   const secondContext = await browser.newContext({ baseURL });
   const first = await firstContext.newPage();
@@ -55,28 +53,14 @@ test('deleting an empty item before a link survives peer sync, persistence, and 
   });
 
   try {
-    await Promise.all([first.goto(`/#/${docName}`), second.goto(`/#/${docName}`)]);
+    await Promise.all([first.goto(`/#/${documentPath}.md`), second.goto(`/#/${documentPath}.md`)]);
     await Promise.all([waitForActiveProviderSynced(first), waitForActiveProviderSynced(second)]);
     await expect(first.locator(`${EDITOR} li`)).toHaveCount(4);
     await expect(second.locator(`${EDITOR} li`)).toHaveCount(4);
-    const { serverObserverFiresA } = await readFallbackCounters(workerServer.baseURL);
-    await first.evaluate(() => {
-      const view = window.__activeEditor?.view;
-      if (!view) throw new Error('no active editor');
-      view.state.doc.descendants((node, pos) => {
-        const link = node.marks.find((mark) => mark.type.name === 'link');
-        if (!link) return;
-        const restyled = link.type.create({ ...link.attrs, class: 'restyled' });
-        view.dispatch(view.state.tr.addMark(pos, pos + node.nodeSize, restyled));
-      });
-    });
-    await expect
-      .poll(async () => (await readFallbackCounters(workerServer.baseURL)).serverObserverFiresA)
-      .toBeGreaterThan(serverObserverFiresA);
     const before = await readFallbackCounters(workerServer.baseURL);
 
     await first.locator(`${EDITOR} li p`).first().click();
-    await waitForPmSelectionInNode(first, 'listItem');
+    await waitForPmCaretAt(first, { text: '', edge: 'start' });
     await first.keyboard.press('Backspace');
 
     await expect(first.locator(`${EDITOR} li`)).toHaveCount(3);
@@ -89,13 +73,10 @@ test('deleting an empty item before a link survives peer sync, persistence, and 
     expect(source).toMatch(/\[a\]\(<?b>?\)/);
     expect(source).toContain('\n\nWrapped\n   continuation line\n\n01. a\n02. b\n');
     await expect
-      .poll(() => readFileSync(join(workerServer.contentDir, `${docName}.md`), 'utf8'))
+      .poll(() => readFileSync(join(workerServer.contentDir, `${documentPath}.md`), 'utf8'))
       .toBe(source);
 
     const after = await readFallbackCounters(workerServer.baseURL);
-    expect(
-      after.observerAResidualMergeSpliceLanded - before.observerAResidualMergeSpliceLanded,
-    ).toBe(1);
     expect(
       after.observerAResidualMergeSpliceBlockedLossy -
         before.observerAResidualMergeSpliceBlockedLossy,

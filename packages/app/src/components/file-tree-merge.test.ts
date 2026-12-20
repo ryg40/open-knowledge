@@ -1,14 +1,14 @@
 import { describe, expect, test } from 'vitest';
 import {
   mergeAndPruneRecentLocalAdds,
-  mergeRootEntriesAdditive,
   STALE_REFRESH_PRESERVE_WINDOW_MS,
-  spliceLazyFolderChildren,
+  spliceDirectoryWindow,
+  upsertDirectoryEntries,
 } from './file-tree-merge';
 import type { FileEntry } from './file-tree-utils';
 
-function doc(basename: string, modified = '2026-05-21T00:00:00.000Z'): FileEntry {
-  return { kind: 'document', docName: basename, size: 0, modified };
+function doc(path: string, modified = '2026-05-21T00:00:00.000Z'): FileEntry {
+  return { kind: 'document', documentPath: path, size: 0, modified };
 }
 
 function folder(path: string, modified = '2026-05-21T00:00:00.000Z'): FileEntry {
@@ -17,8 +17,8 @@ function folder(path: string, modified = '2026-05-21T00:00:00.000Z'): FileEntry 
 
 describe('mergeAndPruneRecentLocalAdds', () => {
   test('empty recentAdds: returns a copy of serverEntries unchanged (early return)', () => {
-    const server = [doc('a'), doc('b')];
-    const local = [doc('a'), doc('b'), doc('c')];
+    const server = [doc('a.md'), doc('b.md')];
+    const local = [doc('a.md'), doc('b.md'), doc('c.md')];
     const recentAdds = new Map<string, number>();
 
     const result = mergeAndPruneRecentLocalAdds(server, local, recentAdds);
@@ -30,8 +30,8 @@ describe('mergeAndPruneRecentLocalAdds', () => {
 
   test('server-confirmed: local entry present in server response — pruned from registry, server metadata wins', () => {
     const NOW = 1_700_000_000_000;
-    const server = [doc('a', '2026-05-21T10:00:00.000Z')];
-    const local = [doc('a', '2026-05-21T09:00:00.000Z')];
+    const server = [doc('a.md', '2026-05-21T10:00:00.000Z')];
+    const local = [doc('a.md', '2026-05-21T09:00:00.000Z')];
     const recentAdds = new Map<string, number>([['a.md', NOW]]);
 
     const result = mergeAndPruneRecentLocalAdds(server, local, recentAdds, NOW);
@@ -45,20 +45,20 @@ describe('mergeAndPruneRecentLocalAdds', () => {
 
   test('never-registered: local entry absent from both server response and registry — dropped silently', () => {
     const NOW = 1_700_000_000_000;
-    const server = [doc('a')];
-    const local = [doc('a'), doc('ghost')];
+    const server = [doc('a.md')];
+    const local = [doc('a.md'), doc('ghost.md')];
     const recentAdds = new Map<string, number>([['a.md', NOW]]);
 
     const result = mergeAndPruneRecentLocalAdds(server, local, recentAdds, NOW);
 
-    expect(result).toEqual([doc('a')]);
+    expect(result).toEqual([doc('a.md')]);
     expect(recentAdds.has('ghost.md')).toBe(false);
   });
 
   test('window-expired: addedAt older than the preserve window — pruned from registry, dropped from result', () => {
     const NOW = 1_700_000_000_000;
     const server: FileEntry[] = [];
-    const local = [doc('pending')];
+    const local = [doc('pending.md')];
     const expiredTimestamp = NOW - (STALE_REFRESH_PRESERVE_WINDOW_MS + 100);
     const recentAdds = new Map<string, number>([['pending.md', expiredTimestamp]]);
 
@@ -70,16 +70,16 @@ describe('mergeAndPruneRecentLocalAdds', () => {
 
   test('in-window-preserved: addedAt within window, missing from server — appended after server entries', () => {
     const NOW = 1_700_000_000_000;
-    const server = [doc('a'), doc('b')];
-    const local = [doc('a'), doc('b'), doc('pending')];
+    const server = [doc('a.md'), doc('b.md')];
+    const local = [doc('a.md'), doc('b.md'), doc('pending.md')];
     const recentAdds = new Map<string, number>([['pending.md', NOW]]);
 
     const result = mergeAndPruneRecentLocalAdds(server, local, recentAdds, NOW);
 
     expect(result).toHaveLength(3);
-    expect(result[0]).toEqual(doc('a'));
-    expect(result[1]).toEqual(doc('b'));
-    expect(result[2]).toEqual(doc('pending'));
+    expect(result[0]).toEqual(doc('a.md'));
+    expect(result[1]).toEqual(doc('b.md'));
+    expect(result[2]).toEqual(doc('pending.md'));
     expect(recentAdds.has('pending.md')).toBe(true);
   });
 
@@ -97,8 +97,8 @@ describe('mergeAndPruneRecentLocalAdds', () => {
 
   test('mixed: server-confirmed pruning + in-window preservation coexist in one call', () => {
     const NOW = 1_700_000_000_000;
-    const server = [doc('confirmed')];
-    const local = [doc('confirmed'), doc('still-pending')];
+    const server = [doc('confirmed.md')];
+    const local = [doc('confirmed.md'), doc('still-pending.md')];
     const recentAdds = new Map<string, number>([
       ['confirmed.md', NOW - 1000],
       ['still-pending.md', NOW - 1000],
@@ -107,8 +107,8 @@ describe('mergeAndPruneRecentLocalAdds', () => {
     const result = mergeAndPruneRecentLocalAdds(server, local, recentAdds, NOW);
 
     expect(result).toHaveLength(2);
-    expect(result[0]).toEqual(doc('confirmed'));
-    expect(result[1]).toEqual(doc('still-pending'));
+    expect(result[0]).toEqual(doc('confirmed.md'));
+    expect(result[1]).toEqual(doc('still-pending.md'));
     expect(recentAdds.has('confirmed.md')).toBe(false);
     expect(recentAdds.has('still-pending.md')).toBe(true);
   });
@@ -116,146 +116,83 @@ describe('mergeAndPruneRecentLocalAdds', () => {
   test('boundary: addedAt exactly at the preserve-window edge — preserved (strict ">", not ">=")', () => {
     const NOW = 1_700_000_000_000;
     const server: FileEntry[] = [];
-    const local = [doc('edge')];
+    const local = [doc('edge.md')];
     const recentAdds = new Map<string, number>([
       ['edge.md', NOW - STALE_REFRESH_PRESERVE_WINDOW_MS],
     ]);
 
     const result = mergeAndPruneRecentLocalAdds(server, local, recentAdds, NOW);
 
-    expect(result).toEqual([doc('edge')]);
+    expect(result).toEqual([doc('edge.md')]);
     expect(recentAdds.has('edge.md')).toBe(true);
   });
 });
 
-describe('spliceLazyFolderChildren', () => {
-  test('a splice for a target folder absent from the entry set is a no-op', () => {
-    const current = [folder('team'), doc('README')];
-    const result = spliceLazyFolderChildren(current, 'gone/', [doc('gone/x')], new Map());
-    expect(result).toEqual(current);
-  });
+function asset(path: string, uploadState?: 'uploading' | 'incomplete'): FileEntry {
+  return {
+    kind: 'asset',
+    path,
+    assetExt: 'mp4',
+    mediaKind: 'video',
+    size: 4,
+    modified: '2026-10-01T00:00:00.000Z',
+    referencedBy: [],
+    ...(uploadState === undefined ? {} : { uploadState }),
+  };
+}
 
-  test('replaces the folder level with the server children; entries outside it pass through', () => {
-    const current = [folder('team'), folder('other'), doc('README')];
-    const children = [doc('team/notes'), folder('team/sub')];
-    const recentAdds = new Map<string, number>();
-
-    const result = spliceLazyFolderChildren(current, 'team/', children, recentAdds);
+describe('directory merges keep the server upload state', () => {
+  test('a directory refresh replaces an uploading row with the completed server row', () => {
+    const result = spliceDirectoryWindow(
+      [folder('media'), asset('media/demo.mp4', 'uploading'), asset('media/old.mp4')],
+      'media/',
+      [asset('media/demo.mp4'), asset('media/clip.mp4', 'incomplete')],
+      { complete: true, keepChildFolder: () => false, recentAdds: new Map() },
+    );
 
     expect(result).toEqual([
-      folder('team'),
-      folder('other'),
-      doc('README'),
-      doc('team/notes'),
-      folder('team/sub'),
+      folder('media'),
+      asset('media/demo.mp4'),
+      asset('media/clip.mp4', 'incomplete'),
     ]);
   });
 
-  test('a parent-level resplice leaves already-loaded grandchildren untouched', () => {
-    const current = [folder('team'), folder('team/sub'), doc('team/sub/deep'), doc('team/notes')];
-    const children = [folder('team/sub')];
-    const recentAdds = new Map<string, number>();
-
-    const result = spliceLazyFolderChildren(current, 'team/', children, recentAdds);
-
-    expect(result).toEqual([folder('team'), doc('team/sub/deep'), folder('team/sub')]);
-  });
-
-  test('sibling folders sharing the name prefix are not treated as children', () => {
-    const current = [folder('team'), folder('teammates'), doc('teammates/roster')];
-    const children = [doc('team/notes')];
-    const recentAdds = new Map<string, number>();
-
-    const result = spliceLazyFolderChildren(current, 'team/', children, recentAdds);
+  test('an upsert takes the incoming upload state and leaves other rows untouched', () => {
+    const result = upsertDirectoryEntries(
+      [asset('media/demo.mp4'), asset('media/spec.mp4', 'incomplete')],
+      [asset('media/demo.mp4', 'uploading')],
+    );
 
     expect(result).toEqual([
-      folder('team'),
-      folder('teammates'),
-      doc('teammates/roster'),
-      doc('team/notes'),
+      asset('media/demo.mp4', 'uploading'),
+      asset('media/spec.mp4', 'incomplete'),
     ]);
-  });
-
-  test('optimistic local adds inside the folder ride the same preserve window as a full refresh', () => {
-    const NOW = 1_700_000_000_000;
-    const current = [folder('team'), doc('team/just-created')];
-    const children = [doc('team/notes')];
-    const recentAdds = new Map<string, number>([['team/just-created.md', NOW]]);
-
-    const result = spliceLazyFolderChildren(current, 'team/', children, recentAdds, NOW);
-
-    expect(result).toEqual([folder('team'), doc('team/notes'), doc('team/just-created')]);
-    expect(recentAdds.has('team/just-created.md')).toBe(true);
-  });
-
-  test('descendants of a child folder the server no longer returns are pruned with it', () => {
-    const current = [folder('team'), folder('team/sub'), doc('team/sub/deep'), doc('team/notes')];
-    const children = [doc('team/notes')];
-    const recentAdds = new Map<string, number>();
-
-    const result = spliceLazyFolderChildren(current, 'team/', children, recentAdds);
-
-    expect(result).toEqual([folder('team'), doc('team/notes')]);
-  });
-
-  test("root splice ('') replaces the top level and keeps loaded descendants of surviving folders", () => {
-    const current = [
-      folder('team'),
-      doc('team/notes'),
-      folder('gone'),
-      doc('gone/stale'),
-      doc('README'),
-    ];
-    const children = [folder('team'), doc('README'), doc('NEW')];
-    const recentAdds = new Map<string, number>();
-
-    const result = spliceLazyFolderChildren(current, '', children, recentAdds);
-
-    expect(result).toEqual([doc('team/notes'), folder('team'), doc('README'), doc('NEW')]);
-  });
-
-  test('root splice preserves in-window optimistic adds at the root level', () => {
-    const NOW = 1_700_000_000_000;
-    const current = [folder('team'), doc('just-created')];
-    const children = [folder('team')];
-    const recentAdds = new Map<string, number>([['just-created.md', NOW]]);
-
-    const result = spliceLazyFolderChildren(current, '', children, recentAdds, NOW);
-
-    expect(result).toEqual([folder('team'), doc('just-created')]);
-    expect(recentAdds.has('just-created.md')).toBe(true);
   });
 });
 
-describe('mergeRootEntriesAdditive', () => {
-  test('empty current: returns a copy of the incoming entries', () => {
-    const incoming = [doc('a'), folder('team')];
-    const result = mergeRootEntriesAdditive([], incoming);
-    expect(result).toEqual(incoming);
-    expect(result).not.toBe(incoming);
-  });
-
-  test('empty incoming: returns a copy of the current entries unchanged', () => {
-    const current = [doc('a')];
-    const result = mergeRootEntriesAdditive(current, []);
-    expect(result).toEqual(current);
-    expect(result).not.toBe(current);
-  });
-
-  test('unions new entries onto the current set, preserving order', () => {
-    const result = mergeRootEntriesAdditive([doc('a')], [doc('b'), folder('team')]);
-    expect(result).toEqual([doc('a'), doc('b'), folder('team')]);
-  });
-
-  test('de-dupes by tree path — the existing entry wins on collision', () => {
-    const current = [doc('a', '2026-01-01T00:00:00.000Z')];
-    const incoming = [doc('a', '2099-12-31T00:00:00.000Z'), doc('b')];
-    const result = mergeRootEntriesAdditive(current, incoming);
-    expect(result).toEqual([doc('a', '2026-01-01T00:00:00.000Z'), doc('b')]);
-  });
-
-  test('a folder and a document collide only when their tree paths match', () => {
-    const result = mergeRootEntriesAdditive([folder('team')], [folder('team'), doc('team')]);
-    expect(result).toEqual([folder('team'), doc('team')]);
-  });
+test('a new listing follows moved IDs and keeps the replacement and link views separate', () => {
+  const original = { ...doc('from/page'), entryKey: 'doc:first' };
+  const alias = {
+    ...folder('alias'),
+    entryKey: 'symlink:link',
+    link: { target: 'from', broken: false },
+  };
+  const linked = { ...doc('alias/page'), entryKey: 'doc:first' };
+  const moved = { ...doc('to/page'), entryKey: 'doc:first' };
+  const replacement = { ...doc('from/page'), entryKey: 'doc:second' };
+  const before = [original, alias, linked];
+  expect(upsertDirectoryEntries(before, [replacement, moved])).toEqual([
+    replacement,
+    alias,
+    linked,
+    moved,
+  ]);
+  expect(upsertDirectoryEntries(before, [moved])).toEqual([alias, linked, moved]);
+  expect(
+    spliceDirectoryWindow(before, 'to/', [moved], {
+      complete: true,
+      keepChildFolder: () => false,
+      recentAdds: new Map(),
+    }),
+  ).toEqual([alias, linked, moved]);
 });

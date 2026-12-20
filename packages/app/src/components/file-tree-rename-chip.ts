@@ -1,7 +1,5 @@
-import {
-  getFileExtension,
-  hasSupportedDocumentExtension,
-} from '@/components/file-tree-rename-validation';
+import { getFileExtension } from '@/components/file-tree-rename-validation';
+import { isPagePath } from '@/lib/listed-entry';
 
 export const OK_RENAMING_ATTR = 'data-ok-renaming';
 const RENAME_SELECTION_MARKER = 'data-ok-rename-selection-applied';
@@ -11,6 +9,47 @@ let activeRenameTimer: ReturnType<typeof setTimeout> | null = null;
 const ACTIVE_RENAME_TIMEOUT_MS = 5_000;
 
 export const FILE_TREE_RENAME_INPUT_CSS = `
+  [data-item-section="content"]:has([data-item-rename-input]) {
+    flex: 1 1 auto;
+  }
+  [data-item-rename-input] {
+    line-height: calc(var(--trees-row-height) - 4px);
+  }
+  [data-item-section="content"]:has([data-rename-feedback]) {
+    position: relative;
+  }
+  [data-rename-feedback] {
+    position: absolute;
+    inset-inline-end: 0;
+    top: 50%;
+    transform: translateY(-50%);
+    pointer-events: none;
+    color: var(--rename-color, var(--muted-foreground));
+  }
+  [data-item-rename-input]:has(~ [data-rename-feedback]) {
+    padding-inline-end: 1.5rem;
+  }
+  [data-type="item"]:has([data-rename-feedback="error"]) {
+    --rename-tone: var(--destructive);
+  }
+  [data-type="item"]:has([data-rename-feedback="warning"]) {
+    --rename-tone: var(--warning);
+  }
+  [data-type="item"]:has([data-rename-feedback]:not([data-rename-feedback="info"])) {
+    --rename-color: color-mix(in oklab, var(--rename-tone) 75%, var(--sidebar-foreground));
+    background-color: color-mix(in oklab, var(--rename-tone) 9%, var(--sidebar));
+    color: var(--sidebar-foreground);
+    [data-item-rename-input] {
+      text-decoration: underline wavy var(--rename-color) 1px;
+      text-underline-offset: 1px;
+      text-decoration-skip-ink: none;
+    }
+  }
+  @media (pointer: coarse) {
+    [data-item-rename-input] {
+      font-size: 1rem;
+    }
+  }
   /* Pierre's icon decoration keys off the row's data-item-path. If the user
      deletes the extension before commit, Pierre can temporarily key the row
      by an extensionless path and swap [data-icon-token] from 'markdown' to
@@ -44,22 +83,41 @@ export const FILE_TREE_RENAME_INPUT_CSS = `
   }
 `;
 
-export function applyRenameInputAffordance(root: ParentNode): void {
+export function applyRenameInputAffordance(root: ParentNode, onAbsent?: () => void): void {
   syncRenameOverlay(root);
 
   const input = root.querySelector<HTMLInputElement>('[data-item-rename-input]');
-  if (!input) return;
+  if (!input) {
+    onAbsent?.();
+    return;
+  }
   const row = input.closest<HTMLElement>('[data-type="item"]');
   if (!row) return;
 
   const treePath = row.dataset.itemPath ?? '';
   if (treePath.endsWith('/')) return;
   const extension = getFileExtension(treePath);
-  if (hasSupportedDocumentExtension(treePath)) setActiveRenameExt(extension);
+  if (isPagePath(extension)) setActiveRenameExt(extension);
 
   if (input.hasAttribute(RENAME_SELECTION_MARKER)) return;
   selectFilenameStem(input);
   input.setAttribute(RENAME_SELECTION_MARKER, '');
+}
+
+export function observeRenameInputAffordance(
+  shadow: ShadowRoot,
+  onAbsent?: () => void,
+): () => void {
+  const apply = () => applyRenameInputAffordance(shadow, onAbsent);
+  apply();
+  const observer = new MutationObserver(apply);
+  observer.observe(shadow, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ['data-item-path'],
+  });
+  return () => observer.disconnect();
 }
 
 function setActiveRenameExt(ext: string): void {

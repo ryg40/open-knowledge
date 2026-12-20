@@ -6,6 +6,7 @@ import {
   placeCaretAtEndOfText,
   test,
   waitForActiveProviderSynced,
+  waitForPmCaretAt,
 } from './_helpers';
 
 const EDITOR = '.ProseMirror:not(.composer-prosemirror)';
@@ -24,13 +25,13 @@ interface CaretReading {
 }
 
 async function openFreshDoc(page: Page, api: ApiHelpers): Promise<string> {
-  const docName = `new-block-caret-${randomUUID()}`;
-  await api.seedDocs([{ name: docName, markdown: `${FIRST_LINE}\n` }]);
-  await page.goto(`/#/${docName}`);
+  const documentPath = `new-block-caret-${randomUUID()}`;
+  await api.seedDocs([{ name: documentPath, markdown: `${FIRST_LINE}\n` }]);
+  await page.goto(`/#/${documentPath}.md`);
   await waitForActiveProviderSynced(page);
   await expect(page.locator(EDITOR)).toContainText(FIRST_LINE);
   await placeCaretAtEndOfText(page, FIRST_LINE);
-  return docName;
+  return documentPath;
 }
 
 async function pressEnterThen(
@@ -38,7 +39,7 @@ async function pressEnterThen(
   gap: Gap,
   input: 'type-marker' | 'move-up',
 ): Promise<CaretReading> {
-  return page.evaluate(
+  const reading = await page.evaluate(
     async ({ gap, input, longLine }) => {
       const editor = window.__activeEditor;
       if (!editor) throw new Error('window.__activeEditor not set');
@@ -76,7 +77,6 @@ async function pressEnterThen(
         await Promise.resolve();
       } else {
         document.getSelection()?.modify('move', 'backward', 'line');
-        await nextFrame();
       }
       const { $from } = view.state.selection;
       return {
@@ -89,6 +89,17 @@ async function pressEnterThen(
     },
     { gap, input, longLine: LONG_LINE },
   );
+
+  if (input !== 'move-up') return reading;
+
+  await waitForPmCaretAt(page, { text: FIRST_LINE, edge: 'end' });
+  const settled = await page.evaluate(() => {
+    const editor = window.__activeEditor;
+    if (!editor) throw new Error('window.__activeEditor not set');
+    const { $from } = editor.state.selection;
+    return { parentOffset: $from.parentOffset, parentText: $from.parent.textContent };
+  });
+  return { ...reading, ...settled };
 }
 
 const readSource = (page: Page): Promise<string> =>
@@ -131,6 +142,56 @@ test.describe('typing into a block made in the same frame as its caret', () => {
     });
   });
 
+  test('a letter typed before the next frame into the list an input rule just made keeps the caret after it', async ({
+    page,
+    api,
+  }) => {
+    await openFreshDoc(page, api);
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('1.');
+    await waitForPmCaretAt(page, { text: '1.', edge: 'end' });
+
+    const reading = await page.evaluate(async () => {
+      const editor = window.__activeEditor;
+      if (!editor) throw new Error('window.__activeEditor not set');
+      const view = editor.view;
+      let frameRan = false;
+      requestAnimationFrame(() => {
+        frameRan = true;
+      });
+      // oxlint-disable-next-line typescript/no-deprecated -- execCommand is the only way to run Chromium's native insertText, the command a keypress runs, in the same task as the input rule
+      document.execCommand('insertText', false, ' ');
+      await Promise.resolve();
+      const { $from: afterRule } = view.state.selection;
+      const ruleBlock = view.state.doc.child(afterRule.index(0));
+      const caretInNewEmptyList =
+        ruleBlock.type.name === 'list' &&
+        ruleBlock.attrs.ordered === true &&
+        afterRule.parent.content.size === 0;
+      // oxlint-disable-next-line typescript/no-deprecated -- execCommand is the only way to run Chromium's native insertText, the command a keypress runs, in the same task as the input rule
+      document.execCommand('insertText', false, 'n');
+      await Promise.resolve();
+      const { $from } = view.state.selection;
+      return {
+        frameRanBeforeInput: frameRan,
+        caretInNewEmptyList,
+        parentOffset: $from.parentOffset,
+        parentText: $from.parent.textContent,
+      };
+    });
+
+    expect(reading.frameRanBeforeInput).toBe(false);
+    expect(reading.caretInNewEmptyList).toBe(true);
+    expect({ offset: reading.parentOffset, text: reading.parentText }).toEqual({
+      offset: 1,
+      text: 'n',
+    });
+
+    await page.keyboard.type('umbered item');
+    await expect(page.locator(EDITOR).locator('ol > li')).toHaveText(['numbered item']);
+    await expect.poll(() => readSource(page)).toMatch(/^Start here:\n\n1\. numbered item\n?$/);
+  });
+
   test('moving up before the next frame keeps the caret column in the block it just left', async ({
     page,
     api,
@@ -152,8 +213,8 @@ test.describe('typing into a block made in the same frame as its caret', () => {
     api,
   }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    const docName = await openFreshDoc(page, api);
-    await api.writeAsAgent(docName, `${FIRST_LINE}\n\n${AGENT_LINE}\n`, {
+    const documentPath = await openFreshDoc(page, api);
+    await api.writeAsAgent(documentPath, `${FIRST_LINE}\n\n${AGENT_LINE}\n`, {
       agentId: 'flash-probe',
       agentName: 'FlashProbe',
     });
@@ -181,9 +242,9 @@ test('a selection across blocks keeps content-visibility auto on the blocks betw
   api,
 }) => {
   const lines = ['Line zero', 'Line one', 'Line two', 'Line three', 'Line four', 'Line five'];
-  const docName = `selection-blocks-${randomUUID()}`;
-  await api.seedDocs([{ name: docName, markdown: `${lines.join('\n\n')}\n` }]);
-  await page.goto(`/#/${docName}`);
+  const documentPath = `selection-blocks-${randomUUID()}`;
+  await api.seedDocs([{ name: documentPath, markdown: `${lines.join('\n\n')}\n` }]);
+  await page.goto(`/#/${documentPath}.md`);
   await waitForActiveProviderSynced(page);
   await expect(page.locator(EDITOR)).toContainText('Line five');
   const selectionEnds = await page.evaluate(() => {

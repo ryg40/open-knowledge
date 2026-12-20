@@ -15,14 +15,18 @@ import {
 const AS_OF = '2026-10-12';
 const OWNERS = ['team-a', 'team-b'];
 const complete = (overrides = {}) => ({
-  issue: 'https://github.com/inkeep/agents-private/issues/1',
+  issue: 'https://github.com/inkeep/fictional-fixture/issues/1',
   owner: 'team-a',
   until: '2026-11-01',
   reason: 'a known gap',
   ...overrides,
 });
 const fields = (entry, options = {}) =>
-  trackingProblems(entry, { required: ['issue', 'owner', 'until', 'reason'], owners: OWNERS, ...options });
+  trackingProblems(entry, {
+    required: ['issue', 'owner', 'until', 'reason'],
+    owners: OWNERS,
+    ...options,
+  });
 
 describe('trackingProblems: timeless field checks, the same for every domain', () => {
   test('a complete record has no problem', () => {
@@ -42,15 +46,15 @@ describe('trackingProblems: timeless field checks, the same for every domain', (
 
   test('an issue is a GitHub issue in the inkeep organization or a Linear issue in the inkeep workspace', () => {
     for (const issue of [
-      'https://github.com/inkeep/agents-private/issues/42',
+      'https://github.com/inkeep/fictional-fixture/issues/42',
       'https://linear.app/inkeep/issue/PRD-1234',
       'https://linear.app/inkeep/issue/PRD-1234/a-title-slug',
     ]) {
       expect(fields(complete({ issue })), issue).toEqual([]);
     }
     for (const issue of [
-      'https://github.com/inkeep/agents-private/pull/42',
-      'https://github.com/someone-else/agents-private/issues/42',
+      'https://github.com/inkeep/fictional-fixture/pull/42',
+      'https://github.com/someone-else/fictional-fixture/issues/42',
       'https://linear.app/other/issue/PRD-1234',
       'PRD-1234',
     ]) {
@@ -78,7 +82,11 @@ describe('trackingProblems: timeless field checks, the same for every domain', (
 
   test('an optional field may be absent, and is refused when present but blank', () => {
     const optional = (entry) =>
-      trackingProblems(entry, { required: ['owner', 'reason'], optional: ['issue'], owners: OWNERS });
+      trackingProblems(entry, {
+        required: ['owner', 'reason'],
+        optional: ['issue'],
+        owners: OWNERS,
+      });
     const { issue: _issue, ...noIssue } = complete();
     expect(optional(noIssue)).toEqual([]);
     expect(optional(complete({ issue: '  ' }))).toEqual(['has a blank issue']);
@@ -147,12 +155,25 @@ describe('reviewState: expiry is a reported fact, never a field problem', () => 
 describe('the predicates the domain parsers share', () => {
   test('isNonBlank holds only for a string with a non-whitespace character', () => {
     expect(['x', ' x '].map(isNonBlank)).toEqual([true, true]);
-    expect(['', ' \t\n', undefined, null, 7, ['x']].map(isNonBlank)).toEqual([false, false, false, false, false, false]);
+    expect(['', ' \t\n', undefined, null, 7, ['x']].map(isNonBlank)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
   });
 
   test('isRecord holds for a plain object and not for null, an array or a scalar', () => {
     expect([{}, { a: 1 }].map(isRecord)).toEqual([true, true]);
-    expect([null, [], 'x', 7, undefined].map(isRecord)).toEqual([false, false, false, false, false]);
+    expect([null, [], 'x', 7, undefined].map(isRecord)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+    ]);
   });
 });
 

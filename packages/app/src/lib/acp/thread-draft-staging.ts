@@ -1,8 +1,9 @@
-import type { AttachmentPart } from '@inkeep/open-knowledge-core/acp/thread-protocol';
+import type { AttachmentPart } from '@inkeep/openknowledge-core/acp/thread-protocol';
 import type { JSONContent } from '@tiptap/core';
+import { registerBrainScopeReset } from '@/lib/brain-scope';
 
 export interface ThreadDraftContent {
-  readonly doc: JSONContent;
+  readonly doc?: JSONContent;
   readonly attachments: readonly AttachmentPart[];
 }
 
@@ -23,6 +24,15 @@ const contentListeners = new Map<string, (content: ThreadDraftContent) => boolea
 
 const readers = new Map<string, () => ThreadDraftSnapshot>();
 
+const pendingSends = new Set<string>();
+
+const sendListeners = new Map<string, () => void>();
+
+registerBrainScopeReset(() => {
+  pendingSends.clear();
+  sendListeners.clear();
+});
+
 export function stageThreadDraft(threadId: string, text: string): void {
   if (text.trim() === '') return;
   pending.set(threadId, text);
@@ -33,7 +43,10 @@ export function flushStagedThreadDraft(threadId: string): void {
   const text = pending.get(threadId);
   const listener = listeners.get(threadId);
   if (text === undefined || listener === undefined) return;
-  if (listener(text) === true) pending.delete(threadId);
+  if (listener(text) === true) {
+    pending.delete(threadId);
+    flushThreadDraftSend(threadId);
+  }
 }
 
 export function subscribeStagedThreadDraft(
@@ -48,7 +61,16 @@ export function subscribeStagedThreadDraft(
 }
 
 export function stageThreadDraftContent(threadId: string, content: ThreadDraftContent): void {
-  pendingContent.set(threadId, content);
+  const held = pendingContent.get(threadId);
+  if (held === undefined) {
+    pendingContent.set(threadId, content);
+  } else {
+    const doc = content.doc ?? held.doc;
+    pendingContent.set(threadId, {
+      ...(doc === undefined ? {} : { doc }),
+      attachments: [...held.attachments, ...content.attachments],
+    });
+  }
   flushStagedThreadDraftContent(threadId);
 }
 
@@ -56,7 +78,10 @@ export function flushStagedThreadDraftContent(threadId: string): void {
   const content = pendingContent.get(threadId);
   const listener = contentListeners.get(threadId);
   if (content === undefined || listener === undefined) return;
-  if (listener(content) === true) pendingContent.delete(threadId);
+  if (listener(content) === true) {
+    pendingContent.delete(threadId);
+    flushThreadDraftSend(threadId);
+  }
 }
 
 export function subscribeStagedThreadDraftContent(
@@ -67,6 +92,27 @@ export function subscribeStagedThreadDraftContent(
   flushStagedThreadDraftContent(threadId);
   return () => {
     if (contentListeners.get(threadId) === onContent) contentListeners.delete(threadId);
+  };
+}
+
+export function requestThreadDraftSend(threadId: string): void {
+  pendingSends.add(threadId);
+  flushThreadDraftSend(threadId);
+}
+
+function flushThreadDraftSend(threadId: string): void {
+  if (!pendingSends.has(threadId) || pending.has(threadId) || pendingContent.has(threadId)) return;
+  const listener = sendListeners.get(threadId);
+  if (listener === undefined) return;
+  pendingSends.delete(threadId);
+  listener();
+}
+
+export function subscribeThreadDraftSend(threadId: string, onSend: () => void): () => void {
+  sendListeners.set(threadId, onSend);
+  flushThreadDraftSend(threadId);
+  return () => {
+    if (sendListeners.get(threadId) === onSend) sendListeners.delete(threadId);
   };
 }
 
@@ -95,4 +141,6 @@ export function resetStagedThreadDrafts(): void {
   pendingContent.clear();
   contentListeners.clear();
   readers.clear();
+  pendingSends.clear();
+  sendListeners.clear();
 }

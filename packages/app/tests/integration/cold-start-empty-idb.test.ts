@@ -2,7 +2,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { afterEach, describe, expect, test } from 'vitest';
-import { ProviderPool } from '../../src/editor/provider-pool';
+import { ProviderPool } from '../../src/editor/provider-pool.test-helper';
 import {
   assertIDBEmpty,
   createRestartableServer,
@@ -43,10 +43,10 @@ describe('T13: cold start with empty IDB after server restart', () => {
     cleanups.push(() => pool.dispose());
     const serverInstanceId = await seedPoolServerInstanceId(server, pool);
 
-    await assertIDBEmpty('test-doc', serverInstanceId);
+    await assertIDBEmpty('test-doc.md', serverInstanceId);
 
-    pool.open('test-doc');
-    pool.setActive('test-doc');
+    pool.open('test-doc.md');
+    pool.setActive('test-doc.md');
 
     await pollUntil(() => pool.getActive()?.provider.isSynced === true, 10_000, 50);
     await pollUntil(() => pool.getActive()?.provider.unsyncedChanges === 0, 10_000, 50);

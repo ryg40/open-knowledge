@@ -3,14 +3,9 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HocuspocusProvider } from '@hocuspocus/provider';
 import { afterEach, describe, expect, test, vi } from 'vitest';
-import { ProviderPool } from '../../src/editor/provider-pool';
-import { refreshServerInfo } from '../../src/lib/server-info-refresh';
-import {
-  attachSystemDocSubscriber,
-  createRestartableServer,
-  pollUntil,
-  seedPoolServerInstanceId,
-} from './test-harness';
+import { ProviderPool } from '../../src/editor/provider-pool.test-helper';
+import { attachSystemDocSubscriber, refreshServerInfoAt } from './renderer-harness.test-helper';
+import { createRestartableServer, pollUntil, seedPoolServerInstanceId } from './test-harness';
 
 const FIXTURE = `# Rotation Fixture
 
@@ -77,15 +72,15 @@ describe('__system__ refresh across a server epoch rotation', () => {
       let server = await createRestartableServer();
       cleanups.push(() => server.shutdown());
 
-      const docName = 'system-refresh-rotation-doc';
-      writeFileSync(join(server.contentDir, `${docName}.md`), FIXTURE, 'utf-8');
+      const documentPath = 'system-refresh-rotation-doc.md';
+      writeFileSync(join(server.contentDir, documentPath), FIXTURE, 'utf-8');
 
-      const pool = new ProviderPool(3, `ws://127.0.0.1:${server.port}/collab`, { storage: null });
+      const pool = new ProviderPool(3, `ws://127.0.0.1:${server.port}/collab`);
       cleanups.push(() => pool.dispose());
       const firstEpoch = await seedPoolServerInstanceId(server, pool);
 
-      pool.open(docName);
-      pool.setActive(docName);
+      pool.open(documentPath);
+      pool.setActive(documentPath);
       await pollUntil(() => pool.getActive()?.provider.isSynced === true, 10_000, 50);
       await pollUntil(() => pool.getActive()?.provider.unsyncedChanges === 0, 10_000, 50);
       const staleProvider = pool.getActive()?.provider;
@@ -95,13 +90,10 @@ describe('__system__ refresh across a server epoch rotation', () => {
       cleanups.push(() => systemSub.dispose());
       await nextProviderEvent(systemSub.provider, 'synced');
 
-      await Promise.all(
-        [staleProvider, systemSub.provider].map(async (provider) => {
-          const disconnected = nextProviderEvent(provider, 'disconnect');
-          provider.disconnect();
-          await disconnected;
-        }),
-      );
+      pool.session.detach(staleProvider);
+      const systemDisconnected = nextProviderEvent(systemSub.provider, 'disconnect');
+      systemSub.provider.disconnect();
+      await systemDisconnected;
 
       const reconnectSystem = async () => {
         const synced = nextProviderEvent(systemSub.provider, 'synced');
@@ -119,7 +111,7 @@ describe('__system__ refresh across a server epoch rotation', () => {
 
       expect(recyclesBeforeRefresh).toBe(EXPECTED_RECYCLES_BEFORE_REFRESH[firstObserver]);
 
-      await refreshServerInfo(pool, `http://127.0.0.1:${server.port}`);
+      await refreshServerInfoAt(pool, `http://127.0.0.1:${server.port}`);
       const recyclesAfterRefresh = countRecycleBegins(infoSpy.mock.calls);
 
       expect(recyclesAfterRefresh).toBe(1);
@@ -134,13 +126,13 @@ describe('__system__ refresh across a server epoch rotation', () => {
       await pool.awaitMismatchSettled();
       await pollUntil(
         () => {
-          const entry = pool.entries.get(docName);
+          const entry = pool.entries.get(documentPath);
           return entry !== undefined && entry.provider !== staleProvider;
         },
         10_000,
         50,
       );
-      expect(pool.entries.get(docName)?.provider).not.toBe(staleProvider);
+      expect(pool.entries.get(documentPath)?.provider).not.toBe(staleProvider);
 
       await pollUntil(() => pool.getActive()?.provider.isSynced === true, 15_000, 50);
       const body = pool.getActive()?.provider.document.getText('source').toString() ?? '';

@@ -1,496 +1,528 @@
 ---
 title: Editor
 icon: LuPenLine
-description: The OpenKnowledge editor. WYSIWYG markdown, source toggle, content blocks, link authoring, inline frontmatter, and the file sidebar.
+description: Write and format pages, find files, work with an agent, and recover edits in OpenKnowledge.
 ---
-The editor is where you read, write, and collaborate on your docs, and where AI agents land when they edit. WYSIWYG by default with a source-mode toggle, a frontmatter properties pane, real-time CRDT collaboration, and a file sidebar that organizes the project.
 
-## Open a single file
+Choose a page in **Files** or press `Cmd+N` to start a new one. Type `/` to insert a heading, list, table or other block. OpenKnowledge saves changes as you type.
 
-Want the editor on one loose markdown file without setting up a project? Run `ok <file>`:
+On Windows and Linux, use `Ctrl` for `Cmd` and `Alt` for `Option` unless a shortcut says otherwise.
 
-```bash
-ok notes.md            # open a single file in the editor
-ok ./specs/foo/SPEC.md # a file inside a project opens that project, focused on the doc
-```
-
-When the file is inside an existing OpenKnowledge project, this opens that project focused on the doc. When it's a loose file, it opens an **ephemeral single-file session**: a throwaway editor scoped to just that one file, with no project scaffolding or git. Your edits save straight back to the original file, and **nothing is written into the file's directory** — all session state lives in a temporary directory that's removed when you close the window. Opening a file you don't edit leaves it byte-for-byte unchanged.
-
-Single-file sessions own only the selected file. Different-file previews can coexist, but an enclosing project cannot start until its overlapping preview closes. File uploads and project-wide configuration changes require opening a project; they cannot create files beside a loose preview. Appearance settings and document comments remain available. See [overlapping projects and previews](/docs/reference/cli#overlapping-projects-and-previews) for nested-project boundaries and restart requirements.
-
-It opens in the desktop app when it's installed, and falls back to your browser otherwise (press Ctrl-C in the terminal to end a browser session). Single-file sessions use the shared header and editor card without a project file sidebar, project tabs, or project switcher. At narrow widths, the header lets you choose Editor, Agents, or Terminal where available and return to Editor. Discover it any time with `ok --help`.
-
-On Windows, you can also open `.md` and `.mdx` files from Explorer with **Open With → OpenKnowledge**, or double-click them when OpenKnowledge is their default app. With the desktop app installed, these actions open a project or a standalone file using the same rules as `ok <file>`; see [Windows file associations and changing the default app](/docs/reference/what-open-knowledge-writes#installing-and-launching-the-app).
+| I want to… | Start here |
+| --- | --- |
+| Edit Markdown directly | [Switch views](#document-body) |
+| Find a page or a command | [Command palette](#command-palette) |
+| Rename or move a file | [File sidebar](#file-sidebar) |
+| Edit a file outside a brain | [Open a single file](#open-a-single-file) |
+| Recover work | [Undo an edit](#undo-in-source-mode) or [restore a deleted file](#deleting-via-trash) |
+| Get help with a passage | [Ask AI](#from-a-text-selection) |
 
 ## Document body
 
-Open any doc from the sidebar. The body renders as WYSIWYG markdown with familiar conventions: bold / italic / headings / lists / tables / code fences / links / images. Toggle to source mode from the editor controls or with `Cmd+Option+M` to edit the raw markdown directly; both views are bound to the same CRDT document, so they stay in sync across users and AI agents. Switching modes keeps your place — the block you were looking at stays in view either way.
+OpenKnowledge opens pages in the visual editor. Select text to format it. To edit the Markdown directly, turn on **Markdown editor** or press `Cmd+Option+M`. Use the same shortcut to return to the visual editor without losing your place.
 
-A slash command (`/`) opens an insert menu for headings, lists, tables, code blocks, callouts, footnotes, inline math, and the other content shapes the editor supports.
+To jump to the Markdown for one block, place the cursor in it and press `Cmd+Option+E`. If you're offline, keep working in the visual editor. Source mode needs a live connection.
 
-When a doc ends in a table, list, or code block, click the empty space below it to start a new paragraph there. A **+** appears in the gutter as you hover, showing where the line will land. On a touch device there is no hover to read, so the **+** stays visible whenever that space is there to use, and on a narrow screen it sits at the left edge of the text rather than out in the gutter. The space is only a click target, so nothing is written to the file until you use it, and a doc that ends in a table stays ending in a table.
-
-A doc written before this behavior may still carry a blank line at the end that nobody typed. Open Knowledge leaves trailing blank lines alone rather than removing ones it did not write, so clear it with **Auto-fix** in the Problems panel, with `ok lint --fix`, or by hand. See [markdownlint rules](/docs/advanced/content-rules/markdownlint).
-
-Markdown problems (hard tabs, heading increments, and the rest) are flagged inline as you write, with a **Problems** panel in the document panel for the whole doc or project. See [Content rules](/docs/advanced/content-rules/overview).
-
-### Undo in source mode
-
-This section is about the Markdown source pane only. The visual editor keeps its own undo history, and none of what follows changes it.
-
-Undo in source mode covers the editing you did there. Switching to the visual editor for a look and coming straight back leaves that history intact. But if you leave source mode, by switching to the visual editor or by moving to another tab, and anything writes to the document while you are away, source-mode undo and redo start fresh when you come back. Many things count as a write, not only the obvious ones: your own edits in the visual editor, an agent, a collaborator, a change on disk, a field you change in the **Properties** panel, a fix applied from the **Problems** panel or from the visual editor, or the tail of a large paste you started in source mode that was still landing as you flipped away. Restoring an earlier version from the [Timeline](./timeline-and-recovery.mdx) counts as a write too, so if you restore while you are out of source mode, undo there starts fresh when you come back. Source-mode undo history belongs to the current document session: navigating through enough other documents to evict it, or closing and reopening the app, starts it fresh even if no one rewrote the file.
-
-No text is removed when that happens. One case is still not covered. If a rewrite lands while you are sitting in Markdown source rather than away from it, the history is left as it is, so a single undo can still take back more than you expect.
-
-To go further back, the [Timeline](./timeline-and-recovery.mdx) keeps earlier versions of the whole document. Each entry is a snapshot of the whole document. Agent edits, human edits, and file-system changes are batched into an entry once activity settles. Upstream syncs get their own entry when the sync lands. Restoring an entry brings back that version's content. Restoring is append-only, so the edits you made since then stay on the timeline and you can restore back to them.
+- For headings, type `/h1` through `/h6`, or start a line with the same number of `#` signs followed by a space.
+- To start a paragraph after a table, list or code block at the end of a page, click the space below it.
+- To [add a file](./assets-and-embeds.mdx), drag it onto the page or paste it.
 
 ### Lists
 
-Hover over a bullet, numbered, or task-list item and drag its grip to move that item within the list or elsewhere in the document. Nested items have their own grips; select several items or a passage spanning multiple blocks before dragging to move them together. Task checkboxes keep their checked state. Reordering a numbered list's items, or moving items into or out of one, renumbers that list's items sequentially from its starting number, replacing custom gaps or repeated numbers. Moving a whole numbered list preserves its authored numbers unless its items merge into another list.
+Drag an item's handle to move it. To move several items, select them first. With the keyboard, press `Cmd+Shift+↑` or `Cmd+Shift+↓`. Moving items renumbers a numbered list, even if you left gaps in the numbers.
 
-To reorder with the keyboard, place the cursor in an item or select several neighboring items, then press `Cmd+Shift+↑` or `Cmd+Shift+↓` on macOS (`Ctrl+Shift+↑` or `Ctrl+Shift+↓` on Windows and Linux). At a list's edge, the same shortcut moves the selection past the neighboring block or out of its parent item.
+Type `[ ]` and a space in the visual editor to start a task list. In Markdown, write `- [ ] Review notes`. Checking a task also checks its subtasks. Undo restores each checkbox to its previous state.
+
+For a checkbox without a bullet, start a line in source mode with `[ ]` or `[x]` followed by a space and the task. A link reference named `x` or `X` disables these checkboxes and table checkboxes throughout the page.
 
 ### Tables
 
-Insert a table from the slash menu. The header row stays visible as you scroll down a long table, the first column stays pinned as you scroll sideways, and dragging a row or column handle reorders it. Cells are single-line in the stored markdown: pressing Enter inside a cell — or pasting a table whose cells hold lists or paragraphs — joins the lines with `<br />`, the GFM line-break idiom, so the table stays valid for everyone else opening the file. `<br>` tags in existing files render as real line breaks and round-trip byte-for-byte.
+Type `/` and choose **Table**. Drag row or column handles to reorder them. On large tables, the header stays visible as you scroll down and the first column stays put as you scroll sideways.
 
-Aliased wiki links and embeds must escape their separator inside a table cell: write it as `\|`, since a bare `|` ends the cell. `[[Page\|alias]]` in a cell resolves identically to `[[Page|alias]]` outside one, and the escape you author is preserved in the saved file. Two corners escape that preservation, and only the first is about cells. In a cell of any table rather than only a migrated one, a code span or raw HTML whose own content holds a backslash immediately before a pipe gains a second backslash on save. That extra backslash stops the pipe from reading as an escape, so the cell ends at that pipe and the value is cut in two. OpenKnowledge then shows the tail as an extra cell in that row, or stops parsing the block as a table when the affected cell is in the header row; other readers differ on the same bytes, and some drop the tail instead of showing it — so treat anything after that pipe as at risk rather than merely misplaced. The second corner is not a table phenomenon and does not strike on save: an aliased wiki link or embed whose alias holds that same pair, anywhere in a document, is written to the file with the backslash intact and comes back without it the next time the file is opened. Nothing is cut in two and no row breaks, so the only cue is the alias itself reading `a|b` where you wrote `a\|b`. Neither corner is reachable by writing the source: both arrive by pasting, or by editing the cell or the alias in place. Writing `\|` as an alias separator, or inside a code span in a cell, stays the correct form and is preserved as authored.
+| To do this | Use |
+| --- | --- |
+| Move down a cell or add a row at the bottom | `Enter` |
+| Insert a line break in a cell | `Shift+Enter`. Markdown stores the break as `<br />`. |
+| Add a checkbox | Put `[ ]` or `[x]` alone in a body cell. Click it or press Space to toggle it. |
 
-### Mermaid diagrams
+Published pages and PDFs show the checkbox marker as text.
 
-A `mermaid` code fence renders as a live diagram (the slash menu can insert one). On-diagram buttons pan, zoom, and reset the view; mouse-wheel zooming and drag panning are disabled so a large diagram never moves while you scroll past it.
+In a table, escape the separator in a wiki link or embed. Write `[[Page\|alias]]` or `![[image.png\|alt]]`. A plain `|` ends the cell.
 
-### Live HTML embeds
+When pasting or editing in the visual editor, watch for two cases where a literal backslash before a pipe can change.
 
-An `html preview` code fence renders its contents live in a sandboxed iframe instead of showing the source. The slash menu's `/embed` group inserts starters — a blank theme-aware page, a chart, stat cards, custom SVG, an interactive control — that open straight into the preview.
+- In code or raw HTML in a cell, saving can add a backslash and split the cell. Some readers drop the text after the pipe. A split header can break the table.
+- In the alias itself, reopening the page can turn `a\|b` into `a|b`, even outside a table.
+
+To avoid both, write the escape directly in source mode.
 
 ### Underline
 
-`Cmd+U`, or the Underline button in the selection bubble menu, underlines the selection. Markdown has no underline syntax of its own, so it saves as inline HTML: `<u>underlined</u>`. `<ins>…</ins>` — what Joplin and Logseq write — is read as underline too, whether it arrives on the clipboard or is already sitting in a file you open, and each file keeps the spelling it arrived with instead of being rewritten under you. Both underline in OpenKnowledge and in any renderer that passes inline HTML through. GitHub is the exception worth knowing: it renders `<ins>` underlined but strips `<u>` back to plain text, so the words survive and the underline doesn't.
+Select text and press `Cmd+U`. OpenKnowledge saves it as `<u>text</u>` and also recognizes `<ins>text</ins>`. Use `<ins>` if you need the underline to appear on GitHub.
 
-### Markdown Comments
+### Mermaid diagrams
 
-Notes that stay in the file and out of what a reader sees. (For review comments attached to a passage from outside the file, and sent to an agent as a batch, see [Comments](/docs/features/comments).) OpenKnowledge reads two syntaxes. There's no button or shortcut for either — you type them, inline inside a paragraph or as a standalone block spanning several lines:
+Insert a [Mermaid diagram](../reference/components/mermaid-fence.mdx) with the slash menu or a `mermaid` code fence. Use the diagram buttons to pan, zoom or reset. On a phone, tap **Expand diagram** to reach them.
 
-| Syntax | Hidden from readers in |
+### Live HTML embeds
+
+Type `/embed` to choose a starter or use an `html preview` code fence. To interact with the [preview](./assets-and-embeds.mdx#live-html-embeds) by keyboard, Tab to **Use preview** and press Enter. Choose **Run preview** if OpenKnowledge stops it for taking keyboard focus.
+
+### Viewing images
+
+Click an image to open it. Swipe or press the left and right arrow keys to browse visible images. Pinch or scroll to zoom, drag to pan and press `Esc` to close.
+
+Use **Download** to save an image stored in the brain. **Open original** opens a linked image in your browser.
+
+Edit the **Alt** field to change the description below the image, or write `![A red bicycle](bike.png)` in Markdown.
+
+### Markdown comments
+
+Use [review comments](./comments.mdx) for a discussion. To keep a note inside the file, type one of these in Markdown.
+
+| Syntax | Where readers see it |
 | --- | --- |
-| `<!-- note -->` | Everywhere. It's an HTML comment, so no markdown renderer ever shows it to a reader. |
-| `%%note%%` | OpenKnowledge and Obsidian, which share the convention. Everywhere else it renders as ordinary text, percent signs and all. |
+| `<!-- Check this date -->` | Hidden in rendered HTML. Use this for files you share with other Markdown tools. |
+| `%%Check this date%%` | Hidden in OpenKnowledge's published pages and Obsidian. Other tools can show the text. |
 
-So: reach for `<!-- -->` when the file will be read outside OpenKnowledge — pushed to GitHub, built into a docs site, opened in another editor. Reach for `%%…%%` when the file round-trips through Obsidian, whose own comment syntax this is. The syntax you type is the syntax that gets saved: OpenKnowledge never converts `<!-- -->` into `%%…%%` or back. Two tidyings happen on save, and only these two. A multi-line `%%` block takes the padded shape, with a blank line after the opening delimiter and before the closing one. And an HTML comment gets one space of inner padding, so `<!--note-->` saves as `<!-- note -->`. The `%%` inline form keeps its body exactly as typed, spaces included.
+The visual editor shows comments dimmed with a dashed underline. Source mode shows the delimiters. Copying a passage from the visual editor omits comments, but anyone with the file or HTML source can read them.
 
-In the editor, comments stay visible and editable: dimmed and italic under a dashed underline, with a dashed left rail on the block form. The underline is what tells a comment apart from ordinary emphasis without relying on colour. The delimiters themselves aren't drawn, the same way the editor doesn't draw the asterisks around bold — switch to source mode to see or edit them. That means the two forms look identical in the editor: which one a given comment uses is a real decision, per the table above, and source mode is where you check it. The body stays on screen either way, which is deliberate: text you typed should never disappear from the surface you typed it into.
+On save, OpenKnowledge adds a space inside each HTML comment delimiter and blank lines inside multiline `%%` blocks. It preserves spaces in inline `%%` comments.
 
-Two limits are worth knowing. The first applies mid-sentence only: a comment inside a line of prose whose body is *nothing but* a formatted word — `%%**bold**%%` — stays ordinary prose rather than becoming a comment, because there is no way to record whether the emphasis sat inside the comment or the comment inside the emphasis. Give it any plain text alongside (`%%note **bold**%%`) and it is recognized normally. The same comment alone on its own line is recognized either way, as a comment block.
-
-The second is a budget: a paragraph, heading, or table cell can carry **one** comment whose body contains formatting. Write two in the same one and neither is recognized — both stay literal `%%`, and worse, the word between them can be claimed as a comment instead and disappear from published output. Split them across separate paragraphs, or keep one of the two bodies plain.
-
-Readers don't see them. Wherever OpenKnowledge renders a doc to HTML rather than to the editor, both forms come out as real HTML comments, which browsers don't display. Copying a passage out of OpenKnowledge leaves the comments behind too, so an annotation can't ride along into an email or a chat message. In-app read-only views — the rendered diff, the skill viewer — do keep showing them dimmed: there the whole point is to show you everything the document contains.
+Keep inline comments simple. Use `%%note **bold**%%` because `%%**bold**%%` alone stays ordinary text mid-sentence. With two formatted comments in one paragraph, heading or cell, the text between them can disappear from published output. Put them in separate paragraphs or leave one unformatted.
 
 ### Find and replace
 
-`Cmd+F` opens find in the visual editor; `Cmd+Option+F` (`Ctrl+H` on Windows / Linux) adds the replace controls. `Cmd+G` and `Shift+Cmd+G` step through matches.
+Press `Cmd+F` in the visual editor. Use `Cmd+G` and `Cmd+Shift+G` to move between matches. For replace, press `Cmd+Option+F` on macOS or `Ctrl+H` on Windows and Linux. On a phone, choose **Find and replace** under **More actions**, then **Show replace**.
+
+Find includes person mentions, callout titles, accordion titles and descriptions, and open comments. Replace changes only the page text. To include resolved comments, search with [`comment:` in the command palette](#command-palette).
+
+### The @ menu
+
+Type `@` to link a page or file, or mention someone in a cloud brain. Type `@today` and choose **Today** to insert a date as text, such as `2026-11-19`.
+
+### Person mentions
+
+To find mentions of Sam Lee on a page, search for `@sam` or `@lee`. This skips the plain name in prose but also finds typed handles like `@sam`.
+
+**Deactivated** marks a person who left or whose account is inactive. If a mention says **Unknown user**, click it to pick the right person. This option requires access to the workspace member list.
+
+### Undo in source mode
+
+The visual editor and source mode have separate undo histories. Switching views preserves source undo until someone changes the page while you're away from it. This includes agent edits, property changes, changes on disk and restores.
+
+Reopening the app or loading enough other pages to end the session resets source undo too. If someone rewrites the page while you're still in source mode, one undo can affect more text than you expect.
+
+To go further back, open **Timeline** in the document panel. [Restoring a version](./timeline-and-recovery.mdx) keeps the intervening edits in the history.
 
 ## Links
 
-Links work the way they do in the editors you already know:
+- Type `[[` to choose a page. Add `#` after the page name to choose a heading.
+- Select text and press `Cmd+K`, or paste a URL over it. Press `Cmd+K` inside a link to edit it.
+- Type a URL or email address and press Space or Enter. Undo turns it back into text. Use `Cmd+Shift+V` to paste plain text.
 
-- **Type a URL, then press space or enter.** A full URL (`https://…`, `www.…`, or an email address) becomes a link when you press space or enter after it. Plain words and filenames like `AGENTS.md` are left alone, and one `Cmd+Z` turns a conversion back into plain text.
-- **Paste or drag in a URL.** Pasted (or dropped) on its own, it becomes a link. Pasted over selected text, it links that text instead — the text stays, the URL becomes its destination. `Cmd+Shift+V` pastes plain, with no linking.
-- **Type `[text](url)`.** Closing the parenthesis converts the markdown shorthand into a real link; `Cmd+Z` restores the literal text.
-- **Link to a section.** Append `#` and the heading's slug to a doc link — `[text](./spec.md#data-model-v2)` — and the WYSIWYG editor opens the doc scrolled to that heading (the source editor ignores the fragment and opens at the top). The slug is the heading text in lowercase with accents on Latin, Greek, Cyrillic, Arabic and Hebrew letters dropped (other scripts keep their marks, so `## ガラス` stays `ガラス`), every run of characters that aren't letters or digits replaced by one hyphen, and hyphens trimmed from both ends: `## Data model: v2` becomes `data-model-v2`, `## FAQ:` becomes `faq`, and a second identical heading in the same doc gets `-1`. Agents write the same form in chat, so a reply about one part of a long spec can take you straight to it.
-- **Press `Cmd+K` with text selected.** The link popover opens with the URL field focused, pre-filled from your clipboard when it holds a URL. With the cursor inside an existing link, `Cmd+K` opens that link for editing. With no selection, `Cmd+K` keeps opening the command palette, as everywhere else. To reach the command palette while text is selected, use `Cmd+P` (`Ctrl+P` on Windows / Linux), which always opens it.
+In Markdown, link to a heading with `[Plan](./spec.md#data-model-v2)`. The visual editor scrolls to **Data model: v2**. Source mode opens at the top. Repeated headings get suffixes starting at `-1`.
 
-For legacy wiki links and ambiguous names, see [how links resolve and what to review after upgrading](../reference/core-concepts.md#review-links-after-upgrading).
+For paths with spaces, use angle brackets as in `[Plan](<./Draft notes.md>)`. For wiki links with several possible destinations, see [how links resolve](../reference/core-concepts.md#review-links-after-upgrading). OpenKnowledge marks [broken links](./broken-links.mdx) in a brain.
 
-## Right-click menu and spell check
+### Link to a file on this computer
 
-In the desktop app, right-clicking editable text opens a native context menu. Any editable field gets **Cut / Copy / Paste / Select All**; when there's a selection or a flagged word under the cursor, **Search with Google** joins it — plus, on macOS, **Look Up** (the dictionary panel).
+In a local brain or single-file window on desktop, write a full address in source mode, such as `[Report](file:///Users/you/report.pdf)` or `[Report](file:///C:/Users/you/report.pdf)`. Encode spaces as `%20`. In source mode, hold `Cmd` while clicking.
 
-Over the document body, the menu also carries **View in Source `</>`** — the desktop equivalent of `Cmd+Option+E`, opening the Markdown behind the block you right-clicked in the visual editor.
+Markdown opens in OpenKnowledge and other files open in their default app. For folders, scripts, HTML, SVG and other blocked types, OpenKnowledge shows the item in its folder. Addresses that name a server, such as `file://server/share/report.pdf`, won't open.
 
-Spell checking uses the native macOS spellchecker on macOS (language follows your macOS settings) and Chromium's built-in spellchecker on Windows and Linux, so misspelled words get the familiar red underline. Right-clicking a flagged word adds the spelling section:
-
-| Item | Behavior |
-| --- | --- |
-| *Suggestions* | The spellchecker's corrections, one row each; pick one to replace the word. |
-| **Add to Dictionary** | Teaches your system dictionary the word — persistent and, on macOS, shared with your other Mac apps (Safari, Notes). |
-| **Disable Spell Check** | Turns spell checking off app-wide. The choice persists across relaunches. |
-
-While spell check is off, right-clicking any editable text offers **Enable Spell Check**, and the menu bar carries the same toggle as **Edit ▸ Check Spelling While Typing** (see [Edit menu](#edit-menu)). You can also change **Check spelling while typing** in **Settings → User → Preferences**, beside **Language**. These controls share the same app-wide preference.
-
-On Windows and Linux, **Spelling languages** lets you check multiple languages together, such as English and Vietnamese, independently of the interface language. The choice applies across projects in the same desktop profile and survives a restart. Keep at least one language selected; use the spelling toggle to turn checking off without losing your languages. On macOS, checking languages remain managed by macOS.
-
-Uncached dictionaries may download from Google's dictionary CDN; document text and typed words are not sent to Google for spell checking ([Electron's spellchecker documentation](https://www.electronjs.org/docs/latest/tutorial/spellchecker#does-the-spellchecker-use-any-google-services)). Downloads need an internet connection, and existing underlines may not update immediately after changing languages.
-
-Surfaces with their own specialized right-click menus — asset and wiki-link chips, the [file sidebar](#right-click-context-menus), editor tabs — keep them; the editor menu never doubles up on top. In the web build the browser's own context menu fills this role.
-
-## Ask AI
-
-An **Ask AI** composer is docked at the bottom of the editor — in the desktop app and in a regular browser — whenever a doc or folder view is open and the editor isn't [hidden](#hide-the-editor). It's a slim, single-line entry field that expands as you type to accept a fuller prompt (and `@`-mentions); `Cmd+Shift+L` (`Ctrl+Shift+L` on Windows and Linux) opens and focuses it. Its `@` picker opens with the document you're on first, ahead of the rest of the workspace. The Agents panel's own composer goes one step further and also lists what you've already attached earlier in that conversation. Type an instruction — "condense this doc", "research X", "make a spec from this user story" — and press Enter to hand it to an agent. `Shift+Enter` inserts a newline; the field clears once the prompt is sent.
-
-It's the primary in-editor way to hand work to an agent, and the freetext companion to the menu-driven [Open with AI](#open-with-ai) (whole file / folder / project). Submitting dispatches the typed prompt to your **default agent**, scoped to the current doc (or, in a folder view, the folder), which the agent receives as an `@`-mention. Until you pick something else, that default is an **In app** agent, so the conversation stays inside OpenKnowledge; it falls back to a **Terminal** CLI — preferring one detected on this machine — and then to an **External app**, when no higher option is available here. The agent picker beside the field overrides the default per send, listing In app agents first, then the [Terminal](#open-with-ai) CLIs available on this machine, then the external agent apps detected here. Whatever you pick is remembered on that machine and stays your default until you change it or turn it off in **Agent connections**. Success and failure use the same handoff toast as Open with AI.
-
-New in-app agent sessions automatically receive the [OpenKnowledge project skill](./skills/built-in-skills.mdx#project-scope) on their first non-command message, even if you have not installed it into an editor. The added guidance stays out of your visible message text.
-
-The **Add to prompt (+)** menu beside the field is available for every selected target. It always offers **Mention a page** and, when selected comments are waiting to be attached, **Attach comments**. With an **In app** agent selected, it also offers **Attach files**; you can add files from the menu, drop a file on the field, or paste a screenshot into it. Each attachment appears as a removable chip above the input and travels with the prompt into the new conversation. Once the prompt is sent, the chip for a doc that's still in the project opens that doc. Images can come from anywhere. Other files inside the project are sent as a path reference that the agent reads itself. A text file from outside the project, or any text file attached in a browser (which can't see file paths), travels with the message instead. Other kinds of file can't travel with the message; mention them with @ once they're in the project. Images must be PNG, JPEG, GIF, or WebP, and the images and text files that travel with one message are capped at 700 KB combined; a larger text file has to be in the project, where you can mention it with @. An image too large for what's left of that budget, such as a full-screen Retina screenshot, is scaled down and re-encoded to fit when it can be, so the agent gets a smaller copy instead of a refusal. A GIF is never resized, since that would drop its animation, so one over 700 KB is still refused. Pick a **Terminal** CLI or an **External app** instead and the composer refuses the drop with the reason — those targets have no attachment channel — and if you attach first and switch afterwards, the send is blocked with the same explanation rather than silently dropping the file. Attachments aren't available in note windows yet, and whether an in-app agent can actually read an image is up to that agent: if it can't, OpenKnowledge shows a notification saying so once the agent's capabilities are known. The empty-state create composer on a fresh project takes attachments the same way — drop, paste, or the attach button while an **In app** agent is picked — and refuses them with the reason for **Terminal** and **External apps** targets.
-
-The composer stays out of the way where it doesn't belong: it's hidden inside an AI editor's embedded view, while the [docked terminal](#terminal) is open (the terminal is its own AI entry point), when no doc or folder is open (the empty state's create composer offers the same handoff, attachments included), and while the editor is hidden, including on the [Nothing open](#nothing-open) screen, where **Open agents** is the way to an agent. It's also dismissible — an **Ask AI** badge in the status bar brings it back.
-
-### In-app agent release-date policies
-
-Catalog-managed in-app agents use npm or uv to acquire their adapter. OpenKnowledge preserves your package manager's release-date policy, such as npm's `min-release-age` in your user `.npmrc` or uv's `UV_EXCLUDE_NEWER`: an older eligible release at or below the catalog version may run when the pinned release is too new. npm tries the exact stable pin first and considers older releases only after a dated refusal; uv resolves an isolated tool request bounded by the catalog version. An npm adapter resolved at the exact catalog pin is reused for as long as that OpenKnowledge server keeps running, while a fallback to an older release is re-derived an hour later; uv resolves on every launch. So a release-date policy you change while OpenKnowledge is running reaches a new conversation's fallback within the hour, and reaches an exact pin only after that server restarts: closing the editor window leaves the server running, and by default it exits on its own after 30 minutes with no editor connected.
-
-To apply it sooner, stop that server yourself. [`ok stop`](/docs/reference/cli#manage-local-servers), run from anywhere inside the project, ends it immediately, but it declines while any editor window for that project is still connected: close those windows and run it from a terminal outside the app, or add `--force`. A terminal outside the app needs the `ok` command [on its `PATH`](/docs/reference/what-open-knowledge-writes#shell-and-path); the [built-in terminal](#terminal) carries it, but the window hosting it is itself one of those connections, so in the app the command always needs `--force`. Either way you stop the one server the whole project shares — every other window open on it drops its connection, and any in-app agent conversation running inside it stops with it — though the server does save pending changes and releases its lock on the way down.
-
-Retrying a conversation that failed to start re-resolves that conversation's own agent right away and leaves every other conversation on the adapter it already has. Custom agent commands keep their existing behavior.
-
-When an in-app agent needs you to sign in, the chat says so and offers what the agent supports: **Sign in** when the agent signs you in itself, and **Open terminal to sign in** (desktop app) when the agent runs its login as a terminal command or when its own CLI is installed. That terminal belongs to the chat that opened it for as long as this window stays open: when you close its tab or its shell exits, the chat retries on its own, and if the agent comes back ready, the message the sign-in held back is sent again. **Already signed in? Try again** does the same by hand, so a sign-in completed elsewhere is one press away. The terminal is never closed for you, so a failed login keeps its output on screen.
-
-When a catalog-managed agent that OpenKnowledge launches through npx fails because npm reports that the entry in its npx cache is missing its `package.json`, OpenKnowledge deletes that one `_npx/<hash>` directory from npm's cache and relaunches the adapter once before reporting a failure. Custom agent commands and uv-managed adapters are never retried this way. Every launch that does fail, whatever its kind, is recorded with the last lines the adapter printed in [`.ok/local/acp-launch-failures.log`](../reference/what-open-knowledge-writes.mdx#while-a-project-is-open), which bug reports include.
-
-A catalog-managed npx agent whose catalog entry pins an exact release, such as `<package>@1.2.3`, is installed before it starts, while the chat reads "Installing" followed by the agent's name, and it starts only from that installed copy. That agent runs at npm's `error` log level whatever `loglevel` your npm configuration sets, and npm passes that level on to the agent as `npm_config_loglevel=error`, so npm commands the agent runs in that environment show only errors unless they pass their own `--loglevel`. The installed copy can go missing while OpenKnowledge is running, for example when its `_npx/<hash>` directory is deleted. When npm then reports `npx canceled due to missing packages and no YES option` as the agent starts, OpenKnowledge installs it again once before reporting a failure. Closing the conversation during an install lets the install finish without starting the agent.
-
-A startup error ending with "Try again after an allowed release becomes available." means the requested adapter has no eligible release under that policy. Retry after one becomes eligible; OpenKnowledge does not disable your cooldown. Acquisition contacts your configured package registry or Python index; see [network requests](../reference/what-open-knowledge-writes.mdx#what-leaves-your-machine).
-
-### Add your own in-app agent
-
-In-app agents speak the [Agent Client Protocol](https://agentclientprotocol.com) (ACP): OpenKnowledge starts the agent as a subprocess, hands it the project's MCP tools and the [project skill](./skills/built-in-skills.mdx#project-scope), and gates its permission requests in the chat. The catalog lists the agents published to the ACP registry, and any other agent that speaks ACP over stdio can join it on your machine.
-
-Create `.ok/local/acp-agents.json` inside the project, a JSON array with one entry per agent:
-
-```json
-[
-  { "id": "omp", "name": "oh-my-pi", "command": "omp", "args": ["acp"] }
-]
-```
-
-`id` may only use letters, digits, `_` and `-`; `name` is what the launcher shows; `command` plus the optional `args` are what OpenKnowledge spawns, and an optional `env` object of string values is added to the agent's environment. A bare command name is looked up on the PATH of the process that runs the OpenKnowledge server; on macOS and Linux, OpenKnowledge also asks your login shell for its PATH and merges that in, so a command that only your shell can see is still found from a desktop app launched from the Dock or Finder. That merge is skipped when the entry's `env` sets `PATH` itself, and it does not exist on Windows, so in those cases either install the command in a standard location or give its absolute path. A `command` written as a path (it contains a `/`, or a `\` on Windows) is never looked up and is used exactly as written. An entry that breaks those rules is dropped with a warning in the [server log](../reference/what-open-knowledge-writes.mdx#while-a-project-is-open), and a file that is not valid JSON, or whose top level is not an array, is ignored as a whole with the same kind of warning. The file lives under `.ok/local/`, which the project's [`.ok/.gitignore`](../reference/what-open-knowledge-writes.mdx#setting-up-a-project) keeps out of your commits, so each machine normally keeps its own list.
-
-<Callout type="warn">
-  **Review a committed `acp-agents.json` before you open the Agents panel.** For a project you did not set up, read the file's `command`, `args` and `env` first. The ignore rule only keeps your own copy out of your commits; it does not vet a file someone else committed. An entry that is switched on runs its command exactly as written, and the switch is stored by agent id rather than per project, so an id you turned on elsewhere is already on in that clone. A chat starts the agent's command as soon as its thread is created, and an Agents panel that opens empty starts a thread by itself with your default agent, or the first enabled one.
-</Callout>
-
-OpenKnowledge reads the file every time it builds the agent catalog, so once it is saved, open **Settings → Agent connections** (the **Configure agents** row in the launcher menus goes there too). A new custom agent starts folded under **In app**, because nothing has turned it on yet: expand the **Show more** button there (its label counts the folded entries) or type the agent's name in the search box, then turn it on. The agent then appears in the **In app** section of the [Open with AI](#open-with-ai) menu and the **Ask AI** agent picker, and its conversations run in the Agents panel like any other, with the same MCP tools and permission prompts. The npx cache retry described above applies only to catalog-managed agents; a custom command is launched exactly as written.
-
-A custom command that installs its package as it starts, such as `npx -y <package>`, runs that install inside the agent's own process, so closing the conversation or stopping OpenKnowledge before the install finishes can stop npm partway and leave its `_npx` cache entry incomplete. If that agent then fails on every launch with an npm `ENOENT` error for an `_npx/<hash>/package.json` path, which [`.ok/local/acp-launch-failures.log`](../reference/what-open-knowledge-writes.mdx#while-a-project-is-open) records, delete that whole `_npx/<hash>` directory, or install the agent first and point `command` at the installed program.
-
-To make an agent appear for everyone without per-machine configuration, publish its manifest to the ACP registry; it then flows into the catalog on its own.
-
-### Approving an unverified agent binary
-
-Some registry agents are downloaded as binary archives. When an entry has no published checksum, OpenKnowledge asks for approval **on every launch**, including a new conversation, resume or restart using an already installed copy. The prompt shows the agent, version, source host and archive URL. Approval permits that launch; it does not verify the binary or remember trust for later launches.
-
-Choose **Trust source and continue** only if you trust that source. **Not now**, Escape or an expired request stops the launch. Closing the conversation cancels it too. To try again after a refusal or timeout, retry the agent in the conversation or start a new conversation. A cached copy still needs approval, but starting that exact installed version does not need an archive download. An agent with a published checksum follows the existing installation path and fails if its downloaded bytes do not match.
-
-### Agent catalog behind a proxy
-
-The catalog reads the ACP registry from `cdn.agentclientprotocol.com`. On a network that only allows outbound traffic through a proxy, OpenKnowledge fetches it through the proxy named by `HTTPS_PROXY` (falling back to `HTTP_PROXY`; the lowercase names take precedence) and reaches hosts listed in `NO_PROXY` directly, unless `NODE_USE_ENV_PROXY` is set to a value other than `1`. A value without a scheme, such as `proxy.example:3128`, is used as `http://proxy.example:3128`. A value with another scheme, such as `socks5://`, or one that cannot be parsed is logged and the registry is fetched directly. Only the catalog request uses the variables this way: downloading a binary agent or a managed Node or uv runtime goes through the proxy only when Node's environment-proxy mode (`NODE_USE_ENV_PROXY=1`) is on in the process that downloads it, so on a proxy-only network where it is off, those installs fail.
-
-The variables must be in the environment OpenKnowledge starts in, and the operating system's proxy setting is not read. Unlike `PATH`, they are not read from your login shell, so an `export` in a shell profile does not reach a desktop app opened from the Dock, Start menu or an app launcher. Set them in the environment your desktop session gives to apps: on macOS, run `launchctl setenv HTTPS_PROXY http://proxy.example:3128`, and the same for `HTTP_PROXY` and `NO_PROXY`, which lasts only for the current login session; on Windows, add them under **Edit environment variables for your account** in the Start menu; on Linux, put lines such as `HTTPS_PROXY=http://proxy.example:3128` in a file such as `~/.config/environment.d/proxy.conf` and log in again, since desktop sessions started by systemd, such as GNOME on Ubuntu, read that folder. Then quit OpenKnowledge completely and open it again: a running copy keeps the environment it started with, and opening it a second time only switches to that copy. On macOS, closing every window leaves the app running, so choose **Quit**; on Windows and Linux, the app quits when the project navigator is the last window you close. A project's server also keeps running after the app quits, with the environment it started with, so stop it too before you open the app again: run [`ok stop`](../reference/cli.mdx#manage-local-servers) from inside the project, or `ok stop all` for every project (`ok-beta stop` and `ok-beta stop all` in Beta). Without the `ok` command, wait instead: a project's server with nothing connected exits on its own after 30 minutes by default.
-
-### From a text selection
-
-Select text in the WYSIWYG editor and the selection bubble menu shows a **Comment** button (Sparkles icon) alongside the formatting controls. Clicking it — or pressing `Cmd+Shift+M` — opens a composer on the selection. What you write there is a [comment](/docs/features/comments): it goes into the project's comment queue rather than to an agent, and you hand a batch of comments over as a separate, deliberate step from the **Comments** tab.
-
-## Terminal
-
-The desktop app on macOS, Windows, and Linux has a built-in terminal with real interactive shells inside the editor window. On Windows, the terminal requires Windows 10 version 1809 (build 17763) or later, Windows 11, or Windows Server 2019 or later. On Linux, OpenKnowledge inherits Electron's supported distribution range: releases of the major distributions that both Chromium and the distribution vendor still support. Toggle it with `Cmd+J` on macOS or `Ctrl+J` on Windows and Linux, with `` Ctrl+` `` on any desktop platform (which also works from inside a focused terminal), with **View ▸ Show / Hide Terminal**, or with the **Terminal** button at the right end of the header at the top of the window, which is highlighted while the Terminal is open. That button appears in project windows and in windows showing a single file, wherever a terminal can run and is turned on for the project; single-file windows offer it in the shared header when available. It opens where it was last placed in this project. A project with no saved arrangement uses the placement from before arrangements were saved per project, or opens it below the editor. **Move Terminal to right** puts it to the right of the editor and **Move Terminal to bottom** puts it back below the editor; whichever applies is in the command palette, the **Terminal** menu and the button on the Terminal's tab strip, and while the Terminal is stacked above or below another panel, **Move to right panel** on a tab's right-click menu does the same as **Move Terminal to right**. Moving or hiding the Terminal keeps its live shells, tabs, and scrollback intact.
-
-The terminal is also the editor's AI-chat surface: opening it starts your remembered CLI pick, or a plain shell when you have none, and the tab strip's **+** button opens another tab with whatever you picked last — a CLI chat or a plain shell. Its dropdown switches that pick and opens a tab in the thing you picked, in one action. A CLI pick sticks and is shared with the Ask AI composer; the plain-shell pick is remembered for the terminal only. In-app agents run in the Agents panel, which has its own tab strip and **+** button; picking an agent there sticks the same way and also becomes your Ask AI default. Each agent tab carries a dot for its chat's state: pulsing blue while the agent starts, signs in or works, amber while it waits for your approval or for you to sign in, green when it is ready (pulsing while it has activity you have not seen), red once the agent has stopped or hit an error, and grey for a past chat reopened from history. Hovering a tab shows its full title, that state in words, whether it has new activity, and when it was last active, and screen readers hear the state and any new activity as part of the tab's name. Picking a different agent while the open chat has not been sent yet switches that chat to the chosen agent and keeps what you have typed and attached; until that new chat has started, the agents in the **+** menu are greyed out, and the original chat stays if the new one cannot start (while a dropped file is still being read, the pick opens a new chat beside the original instead); a chat that already has a message keeps its agent, and the pick opens a new chat beside it. In an in-app chat, the **Add to prompt (+)** menu offers files and page mentions, plus selected comments when available. **Commands** appears when the selected agent provides commands and the prompt draft is empty. `Cmd+J` on macOS, `Ctrl+J` on Windows or Linux, and `` Ctrl+` `` on any desktop platform only show and hide the Terminal, even with text selected. With text selected in the editor, `Cmd+Shift+J` on macOS or `Ctrl+Shift+J` on Windows or Linux stages it into a new session with your preferred AI (a new CLI tab when that is a CLI); the passage sits in the input for you to add to, and nothing is submitted until you press Enter. **Terminal ▸ New Terminal Window** (see [Terminal menu](#terminal-menu)) opens a dedicated window with the same multi-session tabs, switched with `Cmd+<number>` on macOS or `Ctrl+<number>` on Windows and Linux, and shells starting at the project root.
-
-On Windows, type `wsl` in any terminal tab to enter your default WSL distribution; OpenKnowledge's CLI detection and bundled `ok` command stay Windows-side, so install agent CLIs on Windows for them to appear in the launcher.
-
-Rename a tab by double-clicking it or pressing `F2`; the name you set pins over whatever title the running program reports, and clearing it falls back to that title. Reorder tabs by dragging, or move the active tab with `Cmd+Shift+←` / `Cmd+Shift+→` — untitled tabs keep a number that stays with their session as the strip is rearranged.
-
-The desktop app restores the Terminal's placement and size, tab order, active tab, and tab names after a full app restart. A full quit ends the shell processes and discards their scrollback; the restored tabs start new shells. This differs from moving, hiding, or reloading the editor window, which keeps the existing live sessions.
-
-The **Agents** button at the right end of the header shows and hides the Agents panel in project windows and single-file windows on desktop and on the web, and is highlighted while the panel is open. `Cmd+L` on macOS or `Ctrl+L` on Windows and Linux, with nothing selected, shows and hides it too. With text selected in the editor, the same shortcut stages the passage in the Agents panel instead (**Ask AI about selection**), ready for you to add to and send. While the editor is [hidden](#hide-the-editor), `Cmd+L` only shows and hides the panel.
-
-The **Editor** button comes first in the same group, before **Agents** and **Terminal**. It appears in project and single-file windows on desktop and on the web, but not in note windows, and is highlighted while the editor is shown. In a window narrower than 48rem it selects Editor, including when returning from Agents or Terminal; see [Narrow windows](#narrow-windows). Project windows can also hide Editor; see [Hide the editor](#hide-the-editor).
-
-The Agents panel keeps its own open/closed memory: on the web it is remembered in your browser, on desktop with the project, where it also survives a full app restart and is restored at launch. A reload reopens the panel at that remembered state: threads already live at the reload never change it, so a panel you left closed stays closed, and a thread that goes live after the reload opens it. A browser or a project with no recorded panel state starts with the panel closed and records the state from its first session onward.
-
-The Agents panel's **Chat history** button opens every conversation the project has, live and closed alike, in one list. Type in its search box to filter by conversation title; the rows group into **Today** and **Older** by the local date of their last activity, newest first. Selecting a row activates that conversation's tab, and renaming or deleting a conversation works from the row's own controls, with deletion still requiring you to close an open archived chat's tab first.
-
-Which presentation you get when opening history follows the width of the chat pane rather than the window. A wide pane docks history beside the transcript, on the right unless you move it: right-click an empty part of the Agents tab strip and choose **Move chat history to the left** (or **to the right**), or search the command palette for the same command, and the **Chat history** button moves to the same end of the tab strip. The choice is remembered, in the desktop app for every project. While docked, the tab strip stays visible and usable, and the list stays open after you pick a conversation, so you close it with `Esc` or by clicking **Chat history** again. If you narrow the pane while history is docked, history closes first so the active chat remains open. Opening history in a narrow pane covers the whole chat area instead, including the tab strip, which is inert until you leave history; widening the pane while history is open moves it into the docked position without closing it. The cover list closes as soon as you pick a conversation, and a **Back** button in its header dismisses it, as does `Esc`.
-
-To report a problem with a chat in the desktop app, choose **Report a problem with this chat…** from the chat's **Settings** menu, which stays open for this even when the agent has no settings to adjust, for example after it failed to start. Unless you uncheck **This conversation**, the report carries the newest 4 MB of the chat's messages, tool calls, and their output, plus the chat's title, the project folder's path, the document it started from, and the agent and its settings, with known secrets scrubbed. Images and other binary content in the chat are replaced by a note of their type and size, while text files attached to a message are included. The review step tells you if the chat's messages couldn't be added, in which case the report goes without the conversation. If only the title, path, document, and agent details couldn't be read, the report carries the messages without them, and the review step doesn't mention it. See [what leaves your machine](../reference/what-open-knowledge-writes.mdx#what-leaves-your-machine) for everything else a report carries.
-
-Messages in an agent chat link the references they mention. A qualified GitHub reference such as `inkeep/open-knowledge#1284` links to that issue or pull request on github.com, or on your project's GitHub Enterprise host when the project's remote is on a host declared under [`git.hosts`](../reference/configuration.mdx), a per-machine setting. Ticket prefixes you list under [`autolinks`](../reference/configuration.mdx) in `.ok/config.yml` turn tokens such as `PRD-123` into links to the URL you give. A bare `#123` stays plain text, since agents write the same form for ordinals like "step #2", and references inside code stay as written. Hovering a link to a GitHub pull request or issue, whether written out in full or as a qualified reference, shows a card with its title, state, and author, and a pull request also shows its lines changed and whether it can merge. The card comes from GitHub's API, signed in as you when OpenKnowledge can use your GitHub sign-in, so private repositories you can read work too; with a sign-in, an open pull request also shows what it is waiting on, such as its place in the merge queue, a requested review, or failing checks. It follows the [link previews](../reference/configuration.mdx#link-previews) setting, and a reference GitHub can't answer for stays a plain link.
-
-The editor, the Agents panel and the terminal split the window by proportion. Drag the gap between two of them, or focus it and use the arrow keys, to change their shares; each project remembers its own arrangement. Opening a panel never closes another one to make room. Dragging a gap stops at each panel's minimum size; when there is not room for the open panels' minimum sizes, they shrink below them in proportion, so a right-side Terminal between the editor and the Agents panel can drop under 40 columns. Below 48rem only one of Editor, Agents and Terminal is shown at a time; see [Narrow windows](#narrow-windows).
-
-To move a panel, drag an empty part of its tab strip (the editor's row of tabs, or the Agents or Terminal tab strip) onto another panel; with only one panel open there is nowhere to move it, and the drag does nothing. Drop it within about a quarter of the way in from one of that panel's edges and it docks on that side, in the area the outline shows; drop it nearer the middle and the two panels swap places. Pressing a tab or a button in the strip starts no move, and `Esc` cancels one. In the desktop app's project and single-file windows these strips never move the window, even with one panel open, so drag the header at the top of the window to move it; note windows have no panels to move, and their header still moves the window. The command palette can also move a panel along a whole edge of the window and show it: search for **Move Editor to the left edge of the window**, **Move Agents to the left edge of the window** or **Move Terminal to the left edge of the window**, or the same for the right, top or bottom edge. These commands are not in the menus and appear only when you search, and the Terminal ones only in the desktop app, where a terminal can run. They also reach a panel whose tab strip has no empty space left to grab. **Move Terminal to right** and **Move Terminal to bottom** are different: they put the Terminal beside or below the editor.
-
-The shells run at full user privilege. To turn the terminal off for a project on this machine, use **Settings ▸ Terminal** or set `terminal.enabled: false` in `.ok/local/config.yml` (see the [configuration reference](../reference/configuration.mdx)); the setting is project-local, never shared via git or sync, and not agent-settable — only a human can flip it. On Windows, set `terminal.shell` in the same file to an absolute shell executable if you want to override automatic PowerShell and `cmd.exe` discovery. PowerShell, `cmd.exe`, and Git Bash (`bash.exe`) support OpenKnowledge-managed launches (agent chat tabs and fixed commands such as **Resolve in terminal** or **Install Slidev**) and dropped-file path insertion. A different existing executable remains active for plain terminal tabs and shows a capability notice; requested agent and command launches open only the plain shell without running the agent or command, and dropped-file paths are refused. Enter WSL by running `wsl` inside a supported shell rather than setting `wsl.exe` as the override.
-
-## Hide the editor
-
-In a project window you can hide the editor and give the window to the Agents panel and the terminal. At 48rem and wider, click the **Editor** button at the right end of the header; at any width, choose **View ▸ Show / Hide Editor** in the desktop app or search `editor` in the [command palette](#command-palette). Below 48rem the **Editor** button only selects Editor, and hiding it works as described in [Narrow windows](#narrow-windows). There is no keyboard shortcut for it. Single-file windows keep Editor available in the shared header but can show another supported component instead while narrow. Note windows remain editor-only.
-
-Hiding the editor hides all of it: the file sidebar, the tabs, the document, the document panel, the status bar with the checkout line (the project folder and the branch or worktree), and the bottom [Ask AI](#ask-ai) composer. Nothing reloads. Open documents, tabs, the file sidebar and the document panel stay loaded, and showing the editor brings them back as they were.
-
-The panels that are still open take over the editor's space, shared in proportion to their sizes among the panels in the same row or column as the editor. With the Agents panel at the right and the Terminal below or to the right of the editor, where **Move Terminal to bottom** and **Move Terminal to right** put it:
-
-- A terminal below the editor fills the column they share, top to bottom, and beside the Agents panel that column takes the same share of the row whether the editor is shown or hidden.
-- A terminal to the right of the editor and the Agents panel divide the row in the ratio of their shares, as far as each one's minimum width allows.
-- A single remaining panel fills the window.
-- The Agents panel on its own keeps the conversation and the message box at a comfortable reading width, centered.
-
-Sizes you drag while the editor is hidden are kept. In the arrangements above, a terminal below the editor shares its column with it, so dragging the gap beside the Agents panel also sets the editor's width; with the terminal to the right of the editor, the editor keeps its own size.
-
-Any deliberate way of opening a document shows the editor again with that document: search and quick open, links in the Agents panel and the terminal, an agent navigating, deep and share links, back and forward, creating a page, the sync badge, dialogs that open a file, and opening the document that is already active. Agent navigation includes following an agent with a chat's **Follow the agent's edits** toggle, so with it on, the next agent turn that moves to a document shows the editor again. Editor shortcuts and menu actions show the editor first and then act: the tab shortcuts, reopening or closing a tab, **New File**, **New Folder**, **New from Template…**, **Rename**, **Duplicate**, **Move to Trash**, showing or hiding the document panel or the file sidebar, the file sidebar's view options (hidden files, `.ok` folders, Markdown only, the skills section) and **Expand all** / **Collapse all**, **Skills**, **Blob Run**, **Initialize starter pack** once it applies, and **View in source**. Reloading the window or restarting the app never shows a hidden editor.
-
-While the editor is hidden, `Cmd+L` (`Ctrl+L` on Windows and Linux) only shows and hides the Agents panel and never sends the hidden editor's selection. `Cmd+Shift+J` (`Ctrl+Shift+J`) opens a new session the way the tab strip's **+** button does, a CLI chat or a plain shell, whichever you picked last, and stages nothing.
-
-Whether the editor is shown is remembered: in the desktop app per project, including across a full app restart, and on the web in your browser. A **Hide Editor** in a window narrower than 48rem lasts only for that window's session and does not change this setting.
-
-### Nothing open
-
-When the editor, the Agents panel and the terminal are all hidden, the main area shows **Nothing open** with **Open editor**, **Open agents** and **Open terminal** buttons. **Open terminal** appears only where the **Terminal** button would, so not on the web or in a project with the terminal turned off. The Ask AI composer is not shown on this screen. Quitting with every panel hidden reopens to **Nothing open**.
-
-## Narrow windows
-
-When a project or single-file window is narrower than 48rem (768px at the default text size), it shows one of Editor, Agents and Terminal at a time instead of side by side. The **Editor**, **Agents** and **Terminal** buttons in the header join into one switcher that selects which one you see, with the shown one raised; pressing the one already shown does nothing. The others keep running while hidden: chats keep streaming, shells keep their output, and drafts, tabs, scroll positions and undo history are kept for when you switch back.
-
-- The component you used last is selected when the window narrows. Opening a document from search, history, a link, the terminal or a chat selects Editor with that document.
-- **Hide Agents** or **Hide Terminal** (from the View menu, the command palette or `Cmd+L` for Agents) returns to Editor. **Hide Editor** shows an Agents or Terminal session that is already open, or **Nothing open** if none is.
-- Refreshing keeps the selection in the same window or tab. A new tab or window starts with Editor.
-- Widening the window restores the layout you had at full width. Choosing a component or hiding one while narrow does not change which panels open when the window is wide again, but closing a chat or terminal session closes it everywhere.
-
-When the editor is too narrow to show every [split pane](#tabs-and-split-panes) side by side, it shows one pane at a time, and an **Editor pane** selector in the editor header switches between them. Each pane keeps its own tabs and reading position.
+These links don't work in a browser, a cloud brain, a Global skill or a skill preview.
 
 ## Properties
 
-Every doc can carry a bit of structured information at the top: a `status`, an `owner`, a `tags` list, a date. OpenKnowledge calls these its **properties**.
+Open **Properties** at the top of the page and choose **Add property** for each field. If the panel is hidden, choose **Add properties**. You can add text, numbers, dates, checkboxes and lists. OpenKnowledge saves these fields as YAML between `---` lines at the start of the file.
 
-In the raw markdown file, these properties live in a fenced block at the very top of the file, between two `---` lines. Markdown tools call that block *frontmatter*: it's just a small chunk of YAML, the doc's "labels." You never have to write it by hand: the **Properties** panel on the right of the editor shows each field as an ordinary form input (text, number, checkbox, date, or list) and saves your changes back into the file. Edit the panel or the raw block in source mode; changes propagate live either way.
+Drag a field's handle to reorder it, or choose **Move up** or **Move down** from the handle menu. With the keyboard, focus the handle, press Space, use the arrow keys and press Space again.
 
-A folder can describe itself (its own properties, just like a doc's) and offer templates that give new docs their starting properties. See [Folders and templates](../advanced/folders-and-templates.mdx#folder-properties) for how that works.
+If a field is missing or the panel refuses an edit, check the YAML in source mode. The panel skips non-text keys and `null` list entries. It blocks changes that could lose values, including some edits to repeated keys and aliases.
 
-## File sidebar
+**Copy any unsaved input before switching views.** Source mode closes unfinished property edits.
 
-The sidebar lists every file in your project on disk, including files excluded by `.gitignore` / `.okignore`, except dot-prefixed entries and tooling internals (`.git/`, `.ok/`, `node_modules/`). Turn on **Show Hidden Files** to reveal the dot-prefixed entries. Folder rows expand and collapse; file rows open in a tab on click. A file with validation problems shows a tinted row and a count badge, and clicking the badge (or tabbing to it and pressing Enter) opens that file with the Problems panel on it, see [Where problems show up](../advanced/content-rules/overview.mdx#where-problems-show-up). The project row at the top of the file list has buttons to create files and folders; search is in the header at the top of the window. At the bottom of the sidebar, the collapsible **Skills Studio** dock lists your skills next to your files, so a file and a skill can be open side by side; see [Skills Studio](./skills/index.mdx#where-to-find-skills-studio).
+## Text documents
 
-### Right-click context menus
-
-Right-click anywhere in the sidebar to get a context-aware menu. Three shapes share consistent ordering so the muscle memory carries across surfaces:
-
-| Item | Empty space | Folder row | File row |
-| --- | --- | --- | --- |
-| New File | yes | yes | no |
-| New from template | yes | yes | no |
-| New Folder | yes | yes | no |
-| Reveal in Finder | yes (project root) | yes | yes |
-| Open with AI ▸ | yes (project scope) | yes (folder scope) | yes (file scope) |
-| Share | yes (project root) | yes | yes |
-| Copy full path / Copy Path ▸ | yes (full path of project root) | yes (Full / Relative) | yes (Full / Relative) |
-| Show Hidden Files | yes | yes | no |
-| Expand all / Collapse all | yes (tree-scoped) | yes (subtree-scoped) | no |
-| Duplicate | no | yes | yes |
-| Rename | no | yes | yes |
-| Hide folder / Hide this file | no | yes | yes |
-| Delete | no | yes | yes |
-
-Items that depend on the desktop app (revealing in your file manager, Delete via the OS trash) are hidden in the web build. Asset rows (images, PDFs, other non-markdown files) suppress Open with AI, Share, Duplicate, and Hide; they keep Reveal, Copy Path, Rename, and Delete.
-
-Expand all and Collapse all only appear when they have work to do: Expand all is hidden when no folder is collapsed; Collapse all is hidden when no folder is expanded. New from template appears when templates are available for the target folder, and also whenever its folder config has not loaded — if the load failed, the item opens to a disabled "Couldn't load templates" row. A symlink, a plain file, or an unreadable directory under `.ok/` can drop a folder's templates (hiding the item); a symlink at the folder's own `.ok` fails its config load (the disabled row) — see [where templates are stored](../advanced/folders-and-templates.mdx#where-its-stored). Share appears only when the project has a GitHub remote.
-
-### Creating files and folders
-
-Pick **New File**, **New from template**, or **New Folder** from any of the three menus. The sidebar shows an inline rename field at the target location; type a name and press Enter. **New from template** opens the [template picker](../advanced/folders-and-templates.mdx#templates) (the same dialog the project row's create buttons use) and respects the folder's `templates_available` cascade.
-
-Right-click on empty space drops the new item at the project root. Right-click on a folder drops it inside that folder.
-
-### Hiding files and folders
-
-**Hide this file** on a file row, or **Hide folder** on a folder row, appends a matching pattern to `.okignore`. See [Ignore patterns](./ignore-patterns.mdx) for the full pattern syntax. The item disappears from the tree, search, and the agent's MCP tools immediately; nothing is deleted on disk.
-
-### Show Hidden Files
-
-The sidebar always lists every file on disk under the content directory (including files excluded by `.gitignore` / `.okignore`), except synthetic system docs. A single **Show Hidden Files** toggle on the empty-space and folder menus controls whether dot-prefixed entries are shown. It persists per-project per-machine in `.ok/local/config.yml` under `appearance.sidebar`, and also lives in the **View** menu.
-
-| Toggle | Effect |
-| --- | --- |
-| **Show Hidden Files** | Off by default. When on, stops the client from hiding paths that start with `.` (recovers allowed dotfiles like `brain/.archived/note.md`). Tooling internals (`.git/`, `.ok/`, `node_modules/`) stay hidden in every mode. |
-
-On very large trees the disk walk is capped per level, and the sidebar shows a notice telling you the list is partial.
-
-### Deleting via Trash
-
-**Delete** moves the item to the system Trash via the same `shell.trashItem` call VS Code and Finder use: recoverable, not destructive.
-
-### Open with AI
-
-**Open with AI ▸** dispatches the project, the folder, or the file to one of your agents — in app, in the terminal, or in an external app. The agent receives a short text prompt asking it to open the target in the OpenKnowledge web preview, then grounds the rest of the conversation via the [OpenKnowledge MCP](../reference/mcp.mdx). Three scopes, three prompt shapes:
-
-| Scope | Triggered from | Prompt template |
-| --- | --- | --- |
-| Project | Empty-space menu (no doc / folder active) | `Let's work on this project using OpenKnowledge. Open the OK editor in web view.` |
-| Folder | Folder row menu (folder view active) | ``Let's work on the `<folder>` folder using OpenKnowledge. Open the OK editor in web view.`` |
-| File | File row menu (doc active) | ``Let's work on `<path>` using OpenKnowledge. Open the OK editor in web view.`` |
-
-The trailing `Open the OK editor in web view.` directive is dropped when the [`appearance.preview.autoOpen`](../reference/configuration.mdx) preference is off, so the receiving agent honors the same "leave my preview alone" choice on its first turn; only the `Let's work on … using OpenKnowledge.` opener is sent.
-
-To send your own freetext instruction along with the handoff, use the bottom [Ask AI](#ask-ai) composer (or the empty-state create composer on a fresh project) rather than these one-click submenus.
-
-**Install detection** supplies the defaults for all three sections: Terminal and External apps rows probe for the CLI or app itself, and In app rows probe for the agent's underlying CLI — and for an agent whose sign-in lives where OpenKnowledge can read it (Codex today, through the namespace it shares with the Codex CLI), an existing sign-in counts on its own even with no CLI installed. **Settings → Agent connections** overrides those defaults in both directions — turn off something detected, or turn on something you haven't installed yet. **Terminal** rows always use the desktop app's own PATH probe. For **External apps** the desktop app checks the OS protocol handlers locally, while the web build asks the server (`GET /api/installed-agents`), so that answer reflects the machine the server runs on — exact on `localhost`, but against a remote server (a hosted preview, SSH tunnel, remote dev) it's the server's installs that count. Detection establishes whether the app is available; the required OpenKnowledge tool connection is checked separately when you select an installed external app. The **In app** signal is always the server's: it rides the agent catalog, not either probe. When nothing is enabled or detected, the submenu is just the **Configure agents** row.
-
-See the [per-integration pages](../integrations/claude-code.mdx) for what each agent receives once dispatched.
-
-The menu is organized into three sections, in the order the default follows. **In app** leads: a row for each in-app agent you've enabled or that detection turned up, which opens the conversation in OpenKnowledge's Agents panel without leaving the app. **Terminal** (desktop app) follows: a row for every agent CLI OpenKnowledge can launch — **Claude**, **Codex**, **OpenCode**, **Cursor**, **GitHub Copilot**, **Pi**, **Antigravity**, **OpenClaw**, and **Hermes** — each running its own command in OpenKnowledge's [docked terminal](#terminal) with the same scoped prompt. On Windows, OpenKnowledge pastes that prompt without submitting it because a generic ConPTY readiness signal cannot safely identify the active input; review the prompt, then press Enter to send it. A CLI the PATH probe reports absent is hidden until you turn it on in **Agent connections**. **External apps** comes last, listing the agent apps detected on this machine — **Claude Desktop**, **ChatGPT Desktop** (Codex's desktop app is branded ChatGPT), and **Cursor Desktop** — plus any you turned on in **Agent connections** (those route to the app's installer). Selecting an installed app checks its required OpenKnowledge connections before the deep link launches it and hands the work out of OpenKnowledge. Because the sections can carry the same brand name, the **Desktop** suffix is what tells a Terminal **Claude** (the CLI) apart from an External apps **Claude Desktop** (the app) on screen; screen readers additionally get "Claude CLI" as the Terminal row's accessible name. Each section renders only when it has something to launch, so on the web build, which has no docked terminal, the Terminal section is absent, and a saved CLI pick degrades to the same order the default follows: an In app agent when one is available, otherwise an external app. A **Configure agents** row is always last.
-
-When an installed external app has no required OpenKnowledge MCP connection yet, the connection setup dialog opens before the handoff. You can save a project or global MCP connection and continue once it is ready, or open the app without saving. The checkbox for opening without setup remembers that choice for this app in this project: later handoffs skip the connection check until you clear the preference in **Settings → Agent connections**. Canceling or closing setup leaves the app unopened. Skills alone do not satisfy an MCP requirement.
-
-If a connection check fails because of a read error or an indeterminate result, OpenKnowledge opens the app without confirming its tools. A slow check first shows a status notice such as “Checking connection to Claude…”; if it exceeds a fixed wait, OpenKnowledge opens the app without confirmed tools. It also opens the app unchecked when connection management is unavailable in that build. These cases do not save a skip preference, so the next handoff checks again.
-
-The empty-state create composer on a fresh project carries the same three-way split: its In app rows pick the in-app agent the **Create** button uses, its Terminal rows (desktop only, disabled until the workspace resolves) launch any of those CLIs with the brief you typed, and its External apps rows hand that brief to an agent app installed here.
-
-When Claude or Codex launches from the docked terminal, OpenKnowledge auto-approves its own MCP tools, so the agent searches, reads, and edits the knowledge base without a per-call approval prompt. Claude additionally auto-approves the `ok open` command (`ok-beta open` for Beta). Every other CLI launches unchanged.
-
-Five tools stay gated: `delete` and `move` (knowledge-base-wide blast radius), `share_link` (publishes content), `install` (writes executable skill scripts into the agent's own config directory), and `import` (acquires skill content from an external source). For Claude, everything outside OpenKnowledge still prompts too, including shell commands and non-OK file edits. The guarantee is best-effort per agent: Claude uses an explicit allow/ask list, while Codex uses its own **approve** mode (auto-approve except potentially-unsafe actions) and only gets it once its OpenKnowledge entry is already configured, so run `ok init` for Codex if it keeps asking.
-
-Turn it off in **Settings → Terminal → “Let agents use OpenKnowledge without asking”** ([`agents.autoApproveOkTools`](../reference/configuration.mdx)). It applies to every project on this machine and defaults on.
-
-In-app agent chats in the Agents panel follow the same rule and the same setting: OpenKnowledge tools other than those five run without a prompt, the five still ask, and turning the setting off makes every OpenKnowledge tool ask again.
-
-Shell commands in an in-app chat still prompt one at a time. When the command an agent asks to run is read-only (listing, reading, and searching files, `git status`, `log`, `diff` and other read-only git subcommands, and plain `curl` GET probes), the prompt adds **Allow read-only commands while this chat is open**. Choosing it approves that command and every later read-only command in the same chat without a prompt. A pipeline or compound command counts as read-only only when every stage does, and output can go only to `/dev/null` or into another stream (`2>&1`). Globs and variables are fine in the arguments of commands that cannot change anything, such as `cat`, `ls`, `grep` and `echo`, but `git`, `curl`, `find`, `sort` and the other commands whose options the classifier checks prompt when handed one. Command substitution, and anything else the classifier cannot prove read-only, keeps prompting. The grant shows as **Read-only allowed** on the agent settings trigger, lasts while the chat stays open (a restarted server prompts again), and **Ask again before read-only commands** in that menu revokes it.
-
-In-app Claude Code and Codex chats can also get a browser they can drive. Turn on **Settings → Preferences → “Let agent chats use a browser”** ([`agents.browserTools`](../reference/configuration.mdx), off by default) and each Claude Code or Codex chat you start afterwards gets the [Playwright MCP](https://github.com/microsoft/playwright-mcp) server, so the agent can open pages, click, type, and take screenshots, for example to check a site it just built. Other agents' chats don't get it, because OpenKnowledge can't tell their browser actions apart from their other tools. It needs Google Chrome and Node.js installed. OpenKnowledge starts the server with the `npx` on the agent's own PATH, from a folder of its own outside the project, so npm never uses the project's `package.json`, `node_modules`, or `.npmrc`. It installs the server before the chat starts, so closing the chat during that install can't leave a broken copy in npm's cache. If that install takes longer than two minutes (45 seconds when you resume or retry a chat, change its context window, or finish signing in to its agent), the chat starts without the browser while the install carries on, and chats you start once it finishes get the browser. If it can't find a usable `npx`, or the browser can't be set up, the chat starts without the browser and says so in the conversation, and the server log has the details. Without Chrome, the agent's browser actions fail with a message that Chrome is missing. The browser opens in its own window (headless on Linux with no display) with a fresh profile kept in memory, so it starts signed out of everything, and pages cannot add tools of their own. Every browser action asks for your approval, with no option to always allow it, unless the agent skips approvals itself: through its mode (the **Agent mode** item in the chat's agent settings menu) or its own permission settings, such as a Claude Code rule that allows the browser's tools. Everything the browser saves, whether or not the agent names the file, goes to a folder OpenKnowledge keeps for the chat under `~/.ok/agent-browser/` (Beta: `~/.ok-beta/agent-browser/`), outside the project, and is removed when you delete the chat, or when you close a chat you never sent a message to. Pages can also carry instructions aimed at the agent, and OpenKnowledge's own read and write tools still run without asking; turn off **Let agents use OpenKnowledge without asking** ([`agents.autoApproveOkTools`](../reference/configuration.mdx)) to approve those too.
-
-## Tabs and split panes
-
-Tabs share the main editor header and shrink as the row fills, keeping every open target visible without a horizontal scrollbar. Drag a tab to reorder it. Opening a file from the sidebar uses a lightweight preview tab by default: the next single-clicked file replaces it, while double-clicking the tab title, pinning, or choosing **Keep open** from its context menu keeps it open. Turn previews off with **Settings → Preferences → Preview tabs** ([`editor.previewTabs`](/docs/reference/configuration)).
-
-To work side by side, drag any document, folder, or **New tab** to the left or right edge of the editor. The blue drop indicator shows where the new vertical pane will open. You can also right-click a tab and choose **Move to new pane left** or **Move to new pane right**; from the keyboard, focus the tab, press `Shift+F10` (or the Menu key), then choose the same command. Drag the divider to resize panes. Each pane keeps its own active tab, while the document panel follows the pane you most recently focused. Moving or closing a pane's last tab removes the pane automatically.
-
-Open tabs, pane order, sizes, and the focused pane are restored with the project after a clean restart. In an editor too narrow for its panes, see [Narrow windows](#narrow-windows).
-
-## Command palette
-
-`Cmd+K` opens the command palette in both the desktop app and the browser, and `Cmd+P` (`Ctrl+P` on Windows / Linux) does the same from anywhere — including while text is selected in the visual editor, where `Cmd+K` adds a link instead. Type to jump to any file or folder, run create commands, open the graph or settings, or dispatch to an agent; recently opened entries surface first. In the desktop app it also switches projects and worktrees. In project windows, searching `editor` finds **Show Editor** or **Hide Editor**, whichever applies, the same toggle as the header's **Editor** button (see [Hide the editor](#hide-the-editor)).
-
-In the browser, `Cmd+P` is normally the print shortcut; OpenKnowledge takes it for the palette, so print from the browser's own menu instead.
-
-Remove a recent project from the list by hovering its row and clicking the ×, or right-clicking for a **Remove from recent projects** menu — the same controls are on the **Switch project** dropdown in the header at the top of the window and in the Project Navigator. A recent whose folder was deleted or moved off disk isn't greyed out; it's cleared automatically the next time you open it, with a brief notice, instead of opening a broken window.
-
-Every word you type has to appear somewhere in a command's name or its search terms, but the order does not matter and the words do not have to sit next to each other: `branch switch` and `switch branch` both reach **Switch worktree**. Commands also carry the words people search by rather than only the words in their names, so `delete file` reaches **Move to Trash** and `open settings` reaches **Settings**. Because commands are listed above file results, a query that matches both will highlight the command — arrow down to reach the file, or keep typing to narrow.
-
-A `tag:` prefix searches by tag: `tag:` alone lists every tag, `tag:fr` narrows the tag list, and `tag:frontend` lists the docs tagged `#frontend` (including its hierarchy children). When semantic search is enabled and the endpoint has either a stored key or a loopback address that needs none, a **By meaning** pill switches the palette to meaning-based search. Press Enter to run it; typing alone never fires a query.
-
-## Sidebars and window width
-
-The editor has two sidebars on opposite sides of the document: the file sidebar, on the left by default, and the document panel, on the right by default (Outline, Links, Graph, Timeline, Problems and Comments; single-file windows show Outline, Problems and Comments). To swap them, right-click an empty part of the editor's tab row and choose **Swap file sidebar and document panel**, or search the command palette for it. The choice is remembered, in the desktop app for every project, and each sidebar's show and hide button moves with it, to the side its sidebar opens from. Single-file windows have no file sidebar, so their document panel stays on its default side. Both sidebars adapt to the window:
-
-- At comfortable widths (1280px and up) both sidebars open by default.
-- Between 1024px and 1279px the document panel defaults to collapsed so the editor keeps its breathing room; the file sidebar stays open.
-- Below 1024px both default to collapsed so the editor canvas isn't squeezed off-screen.
-- When OpenKnowledge is opened inside an AI editor's webview (Cursor, Codex, Claude Desktop), both sidebars start collapsed regardless of width; the embedded view is for reading the content you were sent, not for file management.
-
-OpenKnowledge remembers your explicit Show / Hide choice for each sidebar across reloads, at every window width. When there is not enough room to dock a sidebar beside a usable document, OpenKnowledge temporarily hides it without changing that choice. Requesting the sidebar while it cannot dock opens it as a full-editor cover. **Back to editor** returns to the document without turning the sidebar off. **Hide panel** in the document panel cover's header, or **Hide Files** in the file sidebar's **Tree view options** menu, closes it explicitly, so widening does not reopen it. As space returns, a sidebar hidden only for fit can dock again.
-
-Keyboard shortcuts (on Windows / Linux, use `Ctrl` in place of `Cmd` and `Alt` in place of `Option`; rows that already use `Ctrl` are unchanged):
-
-| Shortcut | Action |
-| --- | --- |
-| `Cmd+T` | Open a new editor tab. |
-| `Ctrl+Tab` | Move to the next editor tab. |
-| `Ctrl+Shift+Tab` | Move to the previous editor tab. |
-| `Cmd+1` ... `Cmd+8` | Jump to one of the first eight editor tabs. |
-| `Cmd+9` | Jump to the last editor tab. |
-| `Cmd+Shift+T` | Reopen the most recently closed editor tab. |
-| `Cmd+K` | Command palette — or, with text selected in the visual editor, add a link (cursor inside a link edits it). |
-| `Cmd+Option+S` | Show / Hide the file sidebar. Matches Apple's standard sidebar accelerator. |
-| `Cmd+Option+B` | Show / Hide the document panel. Matches VS Code's Secondary Side Bar accelerator. |
-| `Cmd+Option+M` | Toggle between the visual and source editors, keeping your place. |
-| `Cmd+Option+E` | **View in source** — jump from the visual editor to the Markdown for the block at the cursor, centered and highlighted (visual editor only). |
-| `Cmd+J` / `Ctrl+J` | Show / Hide the Terminal in its current placement (macOS / Windows and Linux desktop apps). |
-| `` Ctrl+` `` | Show / Hide the Terminal too — the VS Code / Zed chord, literal `Ctrl` (desktop app). Works even while a terminal holds focus. |
-| `Cmd+Shift+J` / `Ctrl+Shift+J` | Open a new session the way the tab strip's **+** button does (macOS / Windows and Linux desktop apps): a CLI chat or a plain shell, whichever you picked last, or an agent chat for an in-app agent. With text selected in the editor, stages the passage in a new session with your preferred AI, never a plain shell; while the editor is [hidden](#hide-the-editor) nothing is staged. |
-| `Cmd+P` | Open the [command palette](#command-palette) from anywhere — unlike `Cmd+K`, it opens the palette even while text is selected in the visual editor. |
-| `Cmd+L` | Show / Hide the Agents panel. With text selected in the editor, stages the passage in the Agents panel instead (**Ask AI about selection**), ready to add to and send. While the editor is [hidden](#hide-the-editor) it only shows and hides the panel. |
-| `Cmd+Shift+L` | Open and focus the [Ask AI](#ask-ai) composer. |
-| `Cmd+Shift+D` / `Ctrl+Shift+D` | Start a bug report (desktop app). The screenshot it attaches is the screen exactly as it looks when you press the chord — open menus, tooltips and hover states included — plus a marker drawn where your pointer was, since a screenshot never includes the cursor. No marker appears if the pointer has not moved since the window loaded, or has since left the window. Nothing is sent until you press Send. |
-| `Cmd+Shift+M` | [Comment](/docs/features/comments) on the selected text (visual editor). |
-| `Cmd+Shift+Enter` | Send the checked comments the open **Comments** tab is showing to an agent. Does nothing while that tab is closed. |
-| `Cmd+F` | Find in the visual editor. |
-| `Cmd+Option+F` | Find and replace (`Ctrl+H` on Windows / Linux). |
-| `Cmd+G` / `Shift+Cmd+G` | Next / previous find match. |
-
-In the desktop app the sidebar and terminal toggles also live in the **View** menu (see below), where each label flips between **Show …** and **Hide …** based on current state.
-
-Inside an AI editor's embedded view, the **Open with AI** menus, the bottom Ask AI composer, and the empty-state agent grid are hidden; you're already inside an agent, so the handoff would loop back into the same surface. OpenKnowledge's MCP tools and the document itself stay fully available; only the launchers are gone.
-
-### When the header runs out of room
-
-At any window width, when the header has no room for all of its controls, the presence avatars for agents and collaborators, **Share**, sync, settings and resources move into a **More actions** menu. The menu sits on the right side of the header, just before the **Editor**, **Agents** and **Terminal** buttons, which always stay outside it. Pages that point to those controls on the right of the header mean this menu while it is showing.
-
-## Application menus
-
-The OpenKnowledge desktop app keeps its menu bar in sync with the active editor target: File menu items enable / disable based on whether a doc, folder, or nothing is currently selected. On macOS this is the system menu bar; on Windows and Linux the same menus live in the app window's title bar, with `Ctrl` in place of `Cmd`.
-
-On Windows and Linux, an open dialog such as Settings blocks the title-bar menus until you close it, the way a dialog blocks its window's menus in other Windows and Linux apps. Pressing `Ctrl+,` while Settings is open keeps it open on the page you were viewing; close it with the X button or `Esc`.
-
-### File menu
-
-Alongside the project items (Recent project, New project…, Switch Project… `Cmd+Shift+P`, Open Folder… `Cmd+O`), the worktree pair (New worktree…, Switch worktree…), **Set up OpenKnowledge integrations…** (re-runs the first-launch integrations setup), and Close tab, the File menu surfaces the most-used sidebar affordances so they're reachable from the keyboard:
-
-| Item | Accelerator | Behavior |
-| --- | --- | --- |
-| **New File** | `Cmd+N` | Creates a new file at the project root (or under the active folder if one is selected). |
-| **New Folder** | `Cmd+Shift+N` | Creates a new folder. |
-| **New from Template…** | (none) | Opens the template picker. |
-| **Duplicate** | `Cmd+D` | Duplicates the active file or folder. Disabled when nothing is selected. |
-| **Rename** | (none) | Inline-renames the active file or folder. Disabled when nothing is selected. |
-| **Move to Trash** | `Cmd+Delete` | Sends the active file or folder to the OS trash (with the same confirm modal as the sidebar). On Windows the item reads **Move to Recycle Bin**. Disabled when nothing is selected. |
-| **Reveal in Finder** | (none) | Reveals the active target in your file manager. The label adapts per platform — **Reveal in File Explorer** on Windows, **Open containing folder** on Linux. Empty selection reveals the project root. |
-| **Open with AI ▸** | (none) | Same submenu as the sidebar, dispatched at the active scope. |
-| **Copy Path ▸** | (none) | Full / Relative path of the active target. |
-
-### Edit menu
-
-Alongside the standard Undo / Redo / Cut / Copy / Paste / Select All items:
-
-| Item | Accelerator | Behavior |
-| --- | --- | --- |
-| **Check Spelling While Typing** | (none) | Checkbox reflecting whether spell check is on. Toggling applies app-wide and persists across relaunches — it's the same switch the editor right-click menu's Disable / Enable Spell Check rows flip (see [Right-click menu and spell check](#right-click-menu-and-spell-check)). |
-
-### View menu
-
-Before the existing Zoom and Toggle Fullscreen items, the View menu gets:
-
-| Item | Accelerator | Bound to |
-| --- | --- | --- |
-| **Show / Hide Sidebar** | `Cmd+Option+S` | Toggles the file sidebar. Label flips between Show and Hide based on current state, matching Finder. |
-| **Show / Hide Document Panel** | `Cmd+Option+B` | Toggles the document panel. |
-| **Show / Hide Editor** | (none) | Toggles the editor, in project windows only (see [Hide the editor](#hide-the-editor)). Label flips between Show and Hide like the other toggles. |
-| **Show / Hide Terminal** | `Cmd+J` / `Ctrl+J` | Toggles the Terminal in its current placement. (`` Ctrl+` `` toggles it too, though that chord has no menu accelerator.) |
-| **Show / Hide Agents** | `Cmd+L` | macOS View menu only: the Windows and Linux title-bar menus have no Agents item, so there use `Ctrl+L`, the header **Agents** button or the command palette. Toggles the Agents panel. With text selected in the editor, and the editor shown, the item reads **Ask AI About Selection** and stages the selection in the Agents panel instead. |
-| **Show Hidden Files** | `Cmd+Shift+.` | `appearance.sidebar.showHiddenFiles`; same toggle as the sidebar's right-click menu. |
-| **Expand All** | (none) | Expands every folder in the tree. Hidden when nothing is collapsed. |
-| **Collapse All** | (none) | Collapses every folder in the tree. Hidden when nothing is expanded. |
-
-Toggling the menu checkboxes flips the underlying config field, which propagates back to the sidebar via the standard CRDT subscription; both surfaces stay synchronized.
-
-### Terminal menu
-
-| Item | Accelerator | Behavior |
-| --- | --- | --- |
-| **New Terminal** | (none) | Opens a new terminal tab, revealing the Terminal in its current placement if it's hidden. |
-| **New Terminal Window** | (none) | Opens a terminal in its own window — the same multi-session tabs, switched with `Cmd+<number>` on macOS or `Ctrl+<number>` on Windows and Linux, shells starting at the project root. |
-| **Move Terminal to right / bottom** | (none) | Puts the live Terminal to the right of the editor or below it. The label names the destination: **to right** while the Terminal is stacked above or below another panel, **to bottom** while it sits beside one. |
-| **Kill Terminal** | (none) | Closes the active terminal tab and kills its shell. |
+Open a `.json` file and choose **Format JSON** in the page actions or **More actions**. This indents valid JSON without changing keys or values. Undo restores the previous layout. If the JSON is invalid, the editor explains why and leaves the file alone.
 
 ## Real-time collaboration
 
-Everything in the editor (body, frontmatter, sidebar toggles) is backed by a CRDT. You and multiple AI agents writing through MCP can edit the same doc concurrently. Per-user presence is shown on the right of the header at the top of the window; the **agent activity** view ([Agent activity](./agent-activity.mdx)) groups every burst of agent edits with per-burst diffs and selective undo.
+People and agents can edit the same page and properties together. Click a collaborator's avatar in the header to follow them. Click again to stop. In a small window, look in [**More actions**](#when-the-header-runs-out-of-room).
 
-For recovery + history, see [Timeline and recovery](./timeline-and-recovery.mdx).
+On an Excalidraw board, you can see other people's pointers and selections. Following someone shows the part of the board they're viewing. Viewing only an embedded copy doesn't show your pointer to people on the board.
+
+You can also [follow an agent](./agent-activity.mdx#follow-an-agent) unless you're viewing a shared file on its own.
+
+## File sidebar
+
+Press `Cmd+Option+S` to show **Files**. Click a folder's arrow to expand it, or its name to open it. **Search files** looks for file names across folders. If the sidebar says the list is incomplete, use the [command palette](#command-palette).
+
+Choose **Folders first, nested files** to group files like `architecture.png` under `architecture.md` in the same folder. This leaves the files in place.
+
+Drag a file onto a page to link or embed it without uploading a copy. To open the file instead, drop it on a tab strip.
+
+- Pages usually become wiki links. Other files use their [file type](./assets-and-embeds.mdx#file-types).
+- OpenKnowledge uses a Markdown link when a wiki link would point to the wrong file or can't represent a path. Examples include names with `#`, `|`, square brackets or a prefix like `Re:`.
+- A file attachment at the root uses a relative link when dropped onto a page inside a folder.
+
+### Creating files and folders
+
+1. Right-click a folder to create an item inside it, or empty space to create one at the root.
+2. Choose **New file** or **New folder**.
+3. Enter a name and press Enter. Press `Esc` to cancel.
+
+The toolbar and `Cmd+N` use the selected folder or create a sibling of the selected file. Click empty space first to work at the root.
+
+A recognized extension like `.py` or `.mmd` creates a text document. Other names create Markdown pages. For example, `Release v1.2` becomes `Release v1.2.md`.
+
+Keep each name within 255 UTF-8 bytes. Avoid a final dot, control characters, Windows device names like `CON.md`, and characters such as `< > : " / \ | ? *`. OpenKnowledge trims spaces at either end. A leading dot hides the item by default.
+
+#### If a new page hasn't saved yet
+
+You can start typing when an untitled tab opens. OpenKnowledge saves a draft on this device while it creates the page. Closing the tab doesn't cancel creation. After a crash, you can lose the last moment of typing.
+
+Check the [sync status dot](./cloud-brains.mdx#sync-status) if the page doesn't appear.
+
+| Status | What to do |
+| --- | --- |
+| **Creating** | Wait for the connection to return. Reopen the brain on this device with edit access to resume an interrupted request. |
+| **Couldn't create** | Check **Files** first. If the page is missing, address the error and choose **Try again**. |
+| **Kept unsent edits to** | Choose **Save as new document** or **Download recovery copy**. Check the saved text before discarding the copy. |
+| **Couldn't save a recovery copy** | Copy your text somewhere safe before closing the window, then choose **Try again**. |
+
+### Right-click context menus
+
+Right-click a file or folder to **Duplicate**, **Rename** or delete it. A spinner means a change is pending. Wait for it to finish before changing that item again. For a symlink, move or copy the target itself. You can only delete the link.
+
+Check the extension before a rename. Renaming a page to `notes.txt` makes it a text document. You can't turn a stored file into a page by renaming it. See [page rename limits](./cloud-brains.mdx#page-rename-limits) and [stored file rename limits](./cloud-brains.mdx#stored-file-rename-limits).
+
+In a cloud brain, right-click a row or tab and choose **Copy link** for the item's address or **Copy relative path** for its location in the brain. In a local brain on desktop, you can also copy the full path.
+
+### When a change cannot be confirmed
+
+**Check Files before trying again.** A change can succeed even if OpenKnowledge never receives the reply.
+
+1. Wait for the sidebar to reload the affected folders. Refresh the app if needed.
+2. Check both locations after a move or rename. For a duplicate, look for the new copy.
+3. Repeat only the actions that didn't take effect. A local server restart can make a repeated request create a second copy.
+
+### Show hidden files
+
+Choose **Show hidden files** in the desktop or hosted web app, or press `Cmd+Shift+.`. This shows names that start with a dot. A browser connected to `openknowledge start` keeps them hidden.
+
+Some [excluded paths](../reference/configuration.mdx#excluded-paths) stay hidden in a local brain. In a synced cloud brain, entries such as `.git` and `.env` can appear as **Only on this computer**. Showing them doesn't upload them.
+
+### Deleting via Trash
+
+**Move to Trash** uses OpenKnowledge's own trash. When the deletion finishes, choose **Undo** on the notification or press `Cmd+Z` outside a text field. If only some items disappeared, check the notice before retrying.
+
+To restore later, open **Brain settings** and choose **Trash**. A [local folder brain](../reference/what-openknowledge-writes.mdx#deleted-files-kept-for-30-days) keeps deleted items for 30 days. A [cloud brain](./cloud-brains.mdx#undo-a-delete) keeps them for seven days.
+
+**Delete** is permanent. You can see it instead of **Move to Trash** while a cloud brain is still being set up or in a brain without a trash.
+
+## Open a single file
+
+In the desktop app, choose **Open file…** in the **File** menu. You can also open a Markdown file from Finder or File Explorer, or run this in a terminal.
+
+```bash
+openknowledge notes.md
+```
+
+| Where the file lives | What opens |
+| --- | --- |
+| Inside a local brain | The page in that brain. Without the desktop app, the [command](../reference/cli.mdx#open-a-file) needs the brain's editor running in a browser. |
+| Inside a synced folder | The desktop app opens the cloud brain when [folder sync](./cloud-brains.mdx#files-in-a-synced-folder) confirms the file is a page. Otherwise it opens the file on its own unless a brain folder owns it. |
+| Outside a brain | A single-file session in the desktop app, or in a browser if the app isn't installed. |
+
+A single-file session saves edits directly to the original. It creates no extra files beside it. Close its window before [opening the containing folder as a brain](../reference/cli.mdx#overlapping-brains-and-previews). For a browser session, press `Ctrl+C` in the terminal to stop the server.
+
+Open a brain to upload files, add review comments, check for broken links or use in-app agents. On desktop, you can still use **Open with AI** with an external app or an available terminal agent.
+
+### If a file won't open
+
+- Check [excluded paths](../reference/configuration.mdx#excluded-paths). Removing a Git ignore rule in a synced folder can also upload the file to the cloud.
+- If the folder isn't a brain on this device, choose **Open folder** when offered. A parent brain excludes nested brain folders.
+- If folder sync can't confirm the file belongs to the cloud brain, open the page in that brain.
+- On Windows, check the computer and path before opening a file on another computer. [Remembering that computer](../reference/configuration.mdx#computers-that-open-without-asking) skips later prompts.
+
+### If the last save is uncertain
+
+OpenKnowledge keeps the temporary `ok-ephemeral-*` folder if it can't confirm the final save or shutdown. Check the original file first.
+
+If edits are missing, copy the entire temporary folder somewhere safe before the system clears it. Look for `projectDir` in the `desktop-ephemeral-teardown` warning in the [desktop log](../reference/what-openknowledge-writes.mdx#installing-and-launching-the-app), or `[single-file] keeping` in the terminal.
+
+The folder doesn't guarantee recovery. OpenKnowledge won't restore it automatically.
+
+## Command palette
+
+Press `Cmd+P` to search for files, folders, commands and settings. `Cmd+K` works too unless you're adding or editing a link. In a browser, use the browser menu to print. On Windows and Linux, hide a focused desktop terminal with `` Ctrl+` `` first.
+
+| Type | Find |
+| --- | --- |
+| `copy path` or `path copy` | Commands such as **Copy full path** |
+| `tag:frontend` | Pages tagged `#frontend` or a child tag |
+| `@sam` | A person by name or email. Choose the person to see pages that mention them. |
+| `comment:budget` | Matching comments in the open brain, including resolved comments |
+| `in:` | A brain to search in the workspace |
+
+Remove the `in:` badge to search the workspace. A workspace search shows up to eight ordinary results per brain and 40 overall. If a page is missing, pick one brain and narrow the search.
+
+Comment search works only in the open brain and shows the newest 50 matches.
+
+While **Preparing search** appears, you can still find files and folders by name in the open brain. If the desktop app offers **Restart with this app's version**, restarting restores full search but disconnects agents using that server.
+
+## Right-click menu and spell check
+
+In the desktop app, right-click a flagged word to choose a correction or **Add to Dictionary**. **Disable Spell Check** turns checking off across the app. Right-click editable text to enable it again.
+
+To change languages, open **Spelling** in **Settings** on Windows or Linux. Select at least one language. On macOS, change spelling languages in system settings.
+
+[Dictionary downloads](https://www.electronjs.org/docs/latest/tutorial/spellchecker#does-the-spellchecker-use-any-google-services) can contact Google, but spell check doesn't send your text.
+
+Right-click an image or file attachment to see the available actions.
+
+- In a local brain on desktop, choose **Open in default app** or reveal the file in its folder.
+- In a browser or cloud brain, choose **Open in new tab** when available. A [synced copy](./cloud-brains.mdx#files-in-a-synced-folder) also offers desktop actions while the background process runs.
+- On a page shared on its own, you can only **Copy relative path**.
+
+## Ask AI
+
+In the desktop app or the local editor you start with `openknowledge start`, open a page or folder and press `Cmd+Shift+L` to focus **Ask AI**. If you dismissed the box, click its badge in the status bar. If someone shares a page with you and you can't open its brain, **Ask AI** isn't available on that page.
+
+1. Choose an agent beside the box. OpenKnowledge remembers your choice on this computer.
+2. Type a request such as "Summarize the decisions on this page." Use `@` to mention another file.
+3. Review the page or folder listed above the box. Remove anything you don't want to include, then press Enter.
+
+An **In app** request starts a new chat. To continue a conversation, open **Agents** or press `Cmd+L` with no text selected.
+
+At [app.openknowledge.com](https://app.openknowledge.com), **Agents** shows how to [connect an AI tool](../ai-tools/connect-mcp.mdx) or get the desktop app. Use `Cmd+Shift+L` there to toggle the panel. In a source or text view with one passage selected, this shortcut selects all matches instead.
+
+When an agent finishes, hover over its reply and click **Copy reply**. On touchscreens, the button stays visible. You get the full reply as Markdown, without tool calls or the agent's thinking. Beside the button is the time the reply finished arriving, shown the same way as the time on your own messages.
+
+### From a text selection
+
+Select a passage in the visual editor and choose **Ask AI** or press `Cmd+L`. Type your question.
+
+| Action | Result |
+| --- | --- |
+| **Send** or `Cmd+Enter` | Sends the selection, question and any existing draft in the open chat, or starts a new chat. |
+| **Add to draft** or `Option+Enter` | Collects the passage for later. If a send is waiting for the agent to start, the passage goes with it. |
+| `Esc` | Closes the box without sending. |
+
+In source mode, `Cmd+L` adds the selection to the chat draft. To start a separate session with the selection ready to review, use `Cmd+Shift+J` on desktop.
+
+To leave a [comment](./comments.mdx) on the page, choose **Comment** or press `Cmd+Shift+M`.
+
+### Share files with an agent
+
+A **Current page** or **Current file** chip gives the agent a path it can read. Remove it to leave that reference out until you switch files. Removing a chip doesn't restrict the agent's permissions.
+
+For an in-app agent, choose **Add to prompt**, then **Attach files**, or paste or drop a file. Attachments aren't available in note windows, terminal chats or external apps.
+
+- On desktop, the agent works directly on files in the brain. Most outside files go into a private [uploads folder](../reference/what-openknowledge-writes.mdx#home-directory-and-credentials-open-knowledge). Edits affect the copy. Attaching a file doesn't add it to the brain.
+- **Key, credential and environment files are exceptions.** On desktop, the agent gets the original path for these files. Without a path, OpenKnowledge refuses the attachment.
+- In a browser, supported images and small text files travel inline, up to 700 KB combined. The agent must support images.
+
+If a file can't be read, wait for it to finish downloading or changing, then attach it again.
+
+On desktop, deleting a draft or closing a tab can leave attached copies on disk. OpenKnowledge keeps them until you delete the chat or 30 days pass since the last attachment.
+
+### Find or resume a chat
+
+Open **Chat history** in **Agents** to search by title. Hover over a tab to check whether an agent needs approval or has stopped. Right-click another chat tab and choose **Open in split view** to see both conversations.
+
+To change how wide chats read, click **Chat width** beside **Chat history** and choose **Comfortable**, **Wide** or **Full**. **Wide** is the default. OpenKnowledge remembers your choice on this computer and applies it to every chat.
+
+While the agent works, the chat shows **Working for** and how long the turn has run. Each finished turn says **Worked for**, **Interrupted after** or **Failed after**, and thinking and tool calls show how long they took.
+
+Messages you send while the agent works wait above the input. If you press **Stop** or a message fails, the ones not yet sent stay there, held: release one to send it, or edit or remove it. If the agent stops unexpectedly, they stay there marked as not sent, and you can edit or remove them.
+
+OpenKnowledge keeps the 50 most recent drafts per brain on this device for up to 30 days. Drafts keep text and page mentions. Reattach files and selected passages after restarting.
+
+If a chat asks you to sign in, choose **Sign in** or **Open terminal to sign in**. Closing that terminal retries the chat and can resend a message the agent already received. If you signed in elsewhere, select **Try again** beside **Already signed in?**
+
+#### If your first message didn't send
+
+- **Your message wasn't sent.** Choose **Send it** once the agent is ready, or **Send in new chat** if offered.
+- **Your message may already have been sent.** Check the chat and **Chat history** before sending again.
+- If only **Discard** is available, copy the message first. Start another chat with less text or fewer files.
+
+Closing the tab, reloading or switching to another brain can discard an unsent first message above the input. Copy it before leaving. For a request made from a comment, retry from the comment.
+
+### Open with AI
+
+Right-click a page, folder or empty space in **Files** and choose **Open with AI**. The agent gets a prompt naming the page, folder or whole brain. Use **Ask AI** for a custom request.
+
+| Where to work | What happens |
+| --- | --- |
+| **In app** | A new chat opens in the **Agents** panel. |
+| **Terminal** | The desktop app launches the agent's command. On Windows, review the prompt and press Enter to send. |
+| **External apps** | OpenKnowledge opens the installed app. In a cloud brain, the link carries the prompt and brain name without a local folder. |
+
+If your agent is missing, choose **Configure agents** and check **Preferred agents** under **Agent connections**. In an embedded editor inside an AI tool, use that tool directly.
+
+For an external app, you can save a global [MCP connection](../reference/mcp.mdx) or open the app without one. A timeout or failed check can also open the app without confirming its tools.
+
+**Don't ask again** skips setup for that app across every brain on this computer. To restore the prompt, remove only that app's entry from `agents.skipSetupPrompt` in <PublicOnly otherwise="`settings.yml` in the internal profile">`~/.openknowledge/settings.yml`</PublicOnly>.
+
+The IDs are `claude-code` for Claude Desktop, `codex` for ChatGPT Desktop and `cursor` for Cursor Desktop.
+
+In a cloud brain without a synced folder, each terminal agent works in a temporary folder that disappears when the terminal ends. Use [folder sync](./folder-sync.mdx) to keep files between sessions. If Claude Code asks you to trust the folder, review the request before sending a prompt.
+
+### Review permissions
+
+The agent decides which actions need approval. OpenKnowledge passes each request to you and cancels unanswered requests after ten minutes. If you choose **Always allow**, the agent decides whether to remember it.
+
+In the desktop app, agents use the `openknowledge` command to work in a cloud brain. Codex can also use MCP. Reading a binary file through `exec` saves a temporary copy on this computer.
+
+| If you see | What to check |
+| --- | --- |
+| `local-connection-blocked` | The command didn't run. In Claude Code, reopen the chat if the background process wasn't available when it started. |
+| `cloud-token-unavailable` | Wait about 30 seconds after signing in, then retry. |
+| A request to run outside the sandbox | Review the command before approving. Windows and Linux can require this for brain commands. |
+
+In-app Codex chats use the app's network rules in place of your Codex settings. Its proxy allows services on `localhost` and, on macOS and Linux when signed in, the OpenKnowledge server. Claude Code limits local connections to the background process port. Cursor uses its own settings.
+
+### Config in a Team brain's synced folder
+
+**Anyone who can edit a shared folder can add files that run commands on your computer.** Before starting an in-app Claude Code chat, OpenKnowledge asks about detected configuration, or warns if it can't check the whole folder.
+
+- **Run them** lets Claude Code use the folder's settings.
+- **Don't run them** uses your settings, skips the folder's `CLAUDE.md` and loads copied skills without `hooks` or `allowed-tools`. Leaving the prompt unanswered takes this option.
+
+OpenKnowledge stores your choice in `agents.trustedBrains` for this brain on this computer. It applies to future chats and files added later. Only in-app Claude Code chats make this check. Other agents use the folder as it is.
+
+### What new chats start with
+
+In the desktop app, open the settings label beside the agent picker or change settings inside a chat. Model, effort and mode choices apply to future chats with that agent. They follow your account while signed in.
+
+**Modes that bypass approvals carry over too.** Choose another mode or reset the agent's defaults to stop using one. A saved mode also applies when you choose **Don't run them** for shared configuration.
+
+Choose **Default** to clear one option. If a model isn't available on this computer, the agent uses its default here. **Larger context window** affects new chats only.
+
+### In-app agent release-date policies
+
+OpenKnowledge respects npm's `min-release-age` and uv's `UV_EXCLUDE_NEWER`. It can start an older allowed release while a newer version is ineligible. If no version qualifies, retry when the waiting period ends.
+
+Changing `.npmrc` doesn't replace an exact version OpenKnowledge already recorded. To make npm check again, follow these steps.
+
+1. Finish active chats before you quit the app and stop servers. Both actions end conversations.
+2. Quit the desktop app. Run `openknowledge stop all` with [your edition's command](../ai-tools/cli.mdx#install) to [stop its servers](../reference/cli.mdx#manage-local-servers). For `openknowledge start`, press `Ctrl+C` in its terminal.
+3. In [your edition's home folder](../reference/what-openknowledge-writes.mdx#stable-and-beta-home-folders), delete only `acp-agents/npx-installed.json`.
+4. Open a new chat.
+
+If Claude won't install on Windows because npm excludes optional packages, allow them in your user npm settings and choose **Try again**.
+
+### Approving an unverified agent binary
+
+If a download has no published checksum, check the source host, archive URL and version. Choose **Trust source and continue** only if you trust that source. **Not now** cancels the launch.
+
+Approval covers one launch, even for an installed copy. It doesn't verify the download. OpenKnowledge blocks a download if it fails a published checksum.
+
+### In-app agents without a network
+
+OpenKnowledge can list agents from the last saved catalog. Starting an agent offline doesn't guarantee its model can answer offline.
+
+- Downloaded agents can use an installed version. An agent without a checksum needs its exact version and fresh approval.
+- npm agents need a cached release and the required Node.js runtime. An app update can require a new runtime download.
+- uv agents need a network connection at launch.
+
+Behind a proxy, set [environment variables](../reference/configuration.mdx#environment-proxies) where the desktop app starts. A shell profile alone won't reach an app opened from the Dock or Start menu. Quit the app completely and restart any separate brain servers. npm and uv use their own proxy settings for packages.
+
+## Terminal
+
+In the desktop app, press `Cmd+J` or choose **Terminal** in the header. The terminal runs commands with your account's permissions. Hiding it keeps programs running. On Windows, you need Windows 10 version 1809 or later, or Windows Server 2019 or later.
+
+- Use **+** to open another tab with your last shell or agent choice. Use its dropdown to switch. Double-click a tab to rename it.
+- Press `F6` to leave the shell and focus its notices or tab. Press `Shift+F6` to return. The shell receives Tab and Escape.
+- On Windows, choose a [terminal shell](../reference/configuration.mdx#windows-terminal-shell) under **Agent connections**. Type `wsl` to enter your default Linux distribution. Install agent commands on Windows for the launcher to find them.
+
+A new shell starts in the brain's folder, the file's folder for a single file, or your home directory on Home or in a cloud brain without a synced folder. Linking a folder changes where new tabs start.
+
+Quitting ends shells and clears their output. Brain windows restore terminal tabs with fresh shells. Choose **Run again** to restart an agent. Home starts with its terminal closed.
+
+## Tabs and split panes
+
+Clicking a file opens a preview tab. The next file replaces it. Double-click the tab title, pin it or choose **Keep open** to keep both. To disable preview tabs, open **Appearance and editing** in **Settings**.
+
+Drag a tab to either edge of the editor to see pages side by side. Or focus the tab, press `Shift+F10` and choose **Move to new pane left** or **Move to new pane right**. Drag the divider to resize. Closing a pane's last tab removes it.
+
+| Shortcut | Action |
+| --- | --- |
+| `Cmd+T` | Open a tab. In an editable cloud brain in a browser, this creates an untitled page. |
+| `Ctrl+Tab` or `Ctrl+Shift+Tab` | Move to the next or previous editor tab. |
+| `Cmd+1` through `Cmd+8` | Choose a tab by number in the focused panel. |
+| `Cmd+9` | Choose the last editor tab or the ninth agent or terminal tab. |
+| `Cmd+Shift+T` | Reopen the last closed editor tab. |
+
+## Sidebars and window width
+
+Press `Cmd+Option+S` for **Files** and `Cmd+Option+B` for the document panel. Right-click an empty part of the tab row and choose **Swap file sidebar and document panel** to switch sides.
+
+Use **Outline** to jump to headings, **Links** to see incoming and outgoing links, and **Graph** to explore connections. The document panel also holds **Timeline** and **Comments**. A single-file window has only **Outline**.
+
+In **Graph**, Tab to the graph and use the arrow keys to select an item by name. Press Enter to open it. Choose **Show external URL nodes** to include web links.
+
+To move the editor, **Agents** or **Terminal**, drag an empty part of its tab strip. Drop near another panel's edge to dock there or near its center to swap places. You can also search for a command like **Move Editor to the left edge of the window**.
+
+## Narrow windows
+
+Below 48rem, or 768 pixels at the default text size, choose **Editor**, **Terminal** or **Agents** in the header to switch panels. Hidden chats and shells keep running. On a phone, tap **Agents** again to return to the page.
+
+When split panes can't fit side by side, use **Editor pane** to switch between them. A sidebar can cover the editor. Choose **Back to editor** to return to the page.
+
+### When the header runs out of room
+
+Look in the header's **More actions** menu for collaborator and agent avatars, resources and local browser settings. Search becomes a magnifying glass.
+
+Each pane has its own **More actions** for page controls such as **Markdown editor**, **Find and replace** on touch devices and **Copy page**. For printable pages, choose **Export as PDF** under **Copy page**.
+
+On a phone, open other pages from **Files**. The outline icon opens the document panel.
+
+## Notifications
+
+Hover over the notifications at the bottom right, tap **Show earlier notifications** or press `F6`. In the terminal, press `F6` twice. Tab through notifications to reach actions such as **Undo**. Choose **Copy message** on an error or warning to save its text.
+
+## Application menus
+
+On desktop, look in the macOS menu bar or the window's title bar on Windows and Linux.
+
+### File menu
+
+| Shortcut | Action |
+| --- | --- |
+| `Cmd+Shift+N` | **New window** |
+| `Cmd+O` | **Open folder…** |
+| `Cmd+N` | **New file** |
+| `Cmd+D` | **Duplicate** the selected file or folder |
+| `Cmd+Delete` | **Move to Trash** |
+
+Choose **Recent files** to reopen a single file. This menu is unavailable in a cloud brain window. Choose **Set up OpenKnowledge integrations…** to repeat the initial setup.
+
+### Edit menu
+
+Choose **Undo** to reverse an edit. **Check spelling while typing** changes the [spell check setting](#right-click-menu-and-spell-check) across the desktop app.
+
+### View menu
+
+Show or hide the sidebars, **Terminal** and **Agents**. Choose **Expand all** or **Collapse all** to open or close folders in the tree.
+
+### Terminal menu
+
+**New Terminal** opens a tab. **New Terminal Window** opens a separate window. Choose **Move Terminal to right** or **Move Terminal to bottom** to reposition it. **Kill Terminal** ends the active shell and closes its tab.
+
+## Report a problem
+
+Press `Cmd+Shift+D` on desktop to capture the current screen, including open menus. For a chat issue, use **Report a problem with this chat…** in chat settings.
+
+Leave **This conversation** unchecked to exclude the transcript. Checking it includes up to 4 MB of recent prompts, tool calls and output, including selected text and attached text files. The report can include paths and agent settings.
+
+Review [what the report contains](../reference/what-openknowledge-writes.mdx#what-leaves-your-machine) and check the ZIP before you choose **Send report**.
 
 ## See also
 
-- [Ignore patterns](./ignore-patterns.mdx): `.okignore` syntax and Hide-from-tree mechanics
-- [Configuration reference](../reference/configuration.mdx): `.ok/config.yml` schema including `appearance.sidebar.*`
-- [Agent activity](./agent-activity.mdx): review and undo per-session agent edits
-- [Timeline and recovery](./timeline-and-recovery.mdx): version history and restore
+- [Write and edit pages](../app/edit-pages.mdx)
+- [Configuration](../reference/configuration.mdx)
+- [Timeline and recovery](./timeline-and-recovery.mdx)

@@ -1,8 +1,18 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
 import type { Locator, Page } from '@playwright/test';
-import { afterEditorFocusSync, expect, test, waitForActiveProviderSynced } from './_helpers';
+import {
+  afterEditorFocusSync,
+  armDeferredHostingGate,
+  deferredHostingSnapshot,
+  documentContentUrl,
+  expect,
+  installDeferredHostingGate,
+  releaseDeferredHostingGate,
+  test,
+  waitForActiveProviderSynced,
+} from './_helpers';
+import { browserTabSessionStorageKey } from './_helpers/tab-session-storage-key.ts';
+import { resetWorkerConfig } from './_helpers/worker-config.ts';
 
 const WIDE_VIEWPORT = { width: 2400, height: 900 } as const;
 const MIN_EDITOR_PANE_WIDTH = 300;
@@ -173,9 +183,9 @@ function tabInPane(page: Page, paneId: string, tabId: string): Locator {
     .locator(`[data-editor-tab-sortable][data-editor-tab-id="${tabId}"]`);
 }
 
-function editorForDoc(page: Page, docName: string): Locator {
+function editorForDoc(page: Page, documentPath: string): Locator {
   return page
-    .locator(`[data-editor-activity-mount][data-doc-name="${docName}"]`)
+    .locator(`[data-editor-activity-mount][data-doc-name="${documentPath}"]`)
     .locator('.ProseMirror:not(.composer-prosemirror)');
 }
 
@@ -210,24 +220,34 @@ async function activeCaret(page: Page): Promise<{
   });
 }
 
-function sourceEditorForDoc(page: Page, docName: string): Locator {
+function sourceEditorForDoc(page: Page, documentPath: string): Locator {
   return page
-    .locator(`[data-editor-activity-mount][data-doc-name="${docName}"]`)
+    .locator(`[data-editor-activity-mount][data-doc-name="${documentPath}"]`)
     .locator('.cm-content');
 }
 
-async function openDocFromSidebar(page: Page, docName: string): Promise<void> {
+async function openDocFromSidebar(page: Page, documentPath: string): Promise<void> {
   await page
     .locator('[data-slot="sidebar-container"]')
-    .getByRole('treeitem', { name: `${docName}.md`, exact: true })
+    .getByRole('treeitem', { name: documentPath, exact: true })
     .click();
   await waitForActiveProviderSynced(page);
   const tab = page.locator(
-    `[data-editor-pane-focused] [data-editor-tab-sortable][data-editor-tab-id="${docName}"]`,
+    `[data-editor-pane-focused] [data-editor-tab-sortable][data-editor-tab-id="${documentPath}"]`,
   );
   if ((await tab.getAttribute('data-preview-tab')) === 'true') {
     await tab.click({ button: 'right' });
-    await page.getByTestId('editor-tab-context-keep-open').click();
+    const keepOpen = page.getByTestId('editor-tab-context-keep-open');
+    const menuContent = await page
+      .getByRole('menu', { includeHidden: true })
+      .filter({ has: keepOpen })
+      .evaluateHandle((element) => element);
+    try {
+      await keepOpen.click();
+      await expect.poll(() => menuContent.evaluate((element) => element.isConnected)).toBe(false);
+    } finally {
+      await menuContent.dispose();
+    }
   }
 }
 
@@ -290,14 +310,16 @@ async function dragTabToPaneCenter(page: Page, tab: Locator, targetPaneId: strin
   await page.mouse.up();
 }
 
-async function readDocument(page: Page, docName: string): Promise<string> {
-  const response = await page.request.get(`/api/document?docName=${encodeURIComponent(docName)}`);
+async function readDocument(page: Page, pageName: string): Promise<string> {
+  const response = await page.request.get(documentContentUrl(pageName), {
+    headers: { 'openknowledge-connection-type': 'browser' },
+  });
   if (!response.ok()) return '';
   const result = (await response.json()) as { content?: string };
   return result.content ?? '';
 }
 
-async function portalGeneration(page: Page, docName: string): Promise<string> {
+async function portalGeneration(page: Page, documentPath: string): Promise<string> {
   return page.evaluate((name) => {
     const element = document.querySelector(`[data-ok-editor-portal="${name}"]`);
     if (!element) return 'absent';
@@ -313,18 +335,142 @@ async function portalGeneration(page: Page, docName: string): Promise<string> {
     const generation = `generation-${Math.random().toString(36).slice(2)}`;
     generations.set(element, generation);
     return generation;
-  }, docName);
+  }, documentPath);
 }
 
 test.describe('vertical editor splits', () => {
-  test.afterEach(({ workerServer }) => {
-    writeFileSync(join(workerServer.contentDir, '.ok', 'config.yml'), '', 'utf-8');
+  test('deferred hosting keeps a mount label bound to its editor', async ({ page, api }) => {
+    await installDeferredHostingGate(page);
+    const suffix = testId();
+    const first = `identity-alpha-${suffix}.md`;
+    const second = `identity-bravo-${suffix}.md`;
+    await api.seedDocs([
+      { name: first, markdown: `# First ${suffix}` },
+      { name: second, markdown: `# Second ${suffix}` },
+    ]);
+    await page.setViewportSize(WIDE_VIEWPORT);
+    await page.goto(`/#/${first}`);
+    await waitForActiveProviderSynced(page);
+    await paneTabs(page).first().getByTestId('editor-new-tab-button').click();
+    await openDocFromSidebar(page, second);
+    const [leftPaneId] = await paneIds(page);
+    if (leftPaneId === undefined) throw new Error('Initial pane is unavailable');
+    await armDeferredHostingGate(page, leftPaneId, second);
+    try {
+      await dragTabToPaneEdge(page, tabInPane(page, leftPaneId, second), leftPaneId, 'right');
+      await expect(paneTabs(page)).toHaveCount(2);
+      await expect.poll(async () => (await deferredHostingSnapshot(page)).held).toBeGreaterThan(0);
+      await expect(paneRoot(page, leftPaneId).locator('[data-ok-activity-host]')).toHaveAttribute(
+        'data-ok-activity-host',
+        second,
+      );
+      await expect(
+        paneRoot(page, leftPaneId).locator('[data-editor-activity-mount]'),
+      ).toHaveAttribute('data-doc-name', second);
+      await releaseDeferredHostingGate(page);
+      await expect(editorForDoc(page, first)).toHaveText(`First ${suffix}`);
+      await editorForDoc(page, first).click();
+      await expect(paneRoot(page, leftPaneId)).toHaveAttribute('data-editor-pane-focused', 'true');
+    } finally {
+      await test.info().attach('deferred-hosting-order', {
+        body: JSON.stringify(await deferredHostingSnapshot(page)),
+        contentType: 'application/json',
+      });
+      await releaseDeferredHostingGate(page);
+    }
+  });
+
+  for (const layout of [
+    { suffix: '', width: 390, informationWidth: '320', projected: true },
+    { suffix: ' with visible panes', width: 850, informationWidth: '600', projected: false },
+  ] as const) {
+    for (const order of ['pending', 'settled'] as const) {
+      test(`outline cover restores destination focus with deferred hosting ${order}${layout.suffix}`, async ({
+        page,
+        api,
+      }) => {
+        await installDeferredHostingGate(page);
+        await page.addInitScript(
+          (width) => localStorage.setItem('ok-doc-panel-width-v1', width),
+          layout.informationWidth,
+        );
+        const suffix = testId();
+        const first = `outline-alpha-${suffix}.md`;
+        const second = `outline-bravo-${suffix}.md`;
+        await api.seedDocs([
+          { name: first, markdown: `# First ${suffix}` },
+          { name: second, markdown: `# Second ${suffix}` },
+        ]);
+        await page.setViewportSize(WIDE_VIEWPORT);
+        await page.goto(`/#/${first}`);
+        await waitForActiveProviderSynced(page);
+        await paneTabs(page).first().getByTestId('editor-new-tab-button').click();
+        await openDocFromSidebar(page, second);
+        const [leftPaneId] = await paneIds(page);
+        if (leftPaneId === undefined) throw new Error('Initial pane is unavailable');
+        await page.setViewportSize({ width: layout.width, height: 800 });
+        await armDeferredHostingGate(page, leftPaneId, second);
+        try {
+          const secondTab = tabInPane(page, leftPaneId, second);
+          await secondTab.focus();
+          await secondTab.press('Shift+F10');
+          await page.getByTestId('editor-tab-context-split-right').click();
+          await expect(paneTabs(page)).toHaveCount(2);
+          const [, rightPaneId] = await paneIds(page);
+          if (rightPaneId === undefined) throw new Error('Destination pane is unavailable');
+          const panePicker = page.getByRole('combobox', { name: 'Editor pane' });
+          if (layout.projected) await expect(panePicker).toBeVisible();
+          else await expect(panePicker).toHaveCount(0);
+          await expect
+            .poll(() =>
+              paneRoot(page, leftPaneId).evaluate((pane) => pane.closest('[inert]') !== null),
+            )
+            .toBe(layout.projected);
+          await expect
+            .poll(async () => (await deferredHostingSnapshot(page)).held)
+            .toBeGreaterThan(0);
+          await expect(
+            paneRoot(page, leftPaneId).locator('[data-ok-activity-host]'),
+          ).toHaveAttribute('data-ok-activity-host', second);
+          const destinationEditor = paneRoot(page, rightPaneId).locator(
+            `[data-ok-activity-host="${second}"] .ProseMirror:not(.composer-prosemirror)`,
+          );
+          if (order === 'settled') {
+            await releaseDeferredHostingGate(page);
+            await expect(destinationEditor).toBeVisible();
+          }
+          await expect(tabInPane(page, rightPaneId, second)).toBeFocused();
+          await page.keyboard.press('ControlOrMeta+Alt+KeyB');
+          const cover = page.locator('[data-doc-panel-cover]');
+          await expect(cover).toBeVisible();
+          await cover.getByRole('button', { name: `Second ${suffix}`, exact: true }).click();
+          await expect(cover).toHaveCount(0);
+          await releaseDeferredHostingGate(page);
+          await expect(destinationEditor).toBeVisible();
+          await expect(destinationEditor).toBeFocused();
+          await expect(paneRoot(page, rightPaneId)).toHaveAttribute(
+            'data-editor-pane-focused',
+            'true',
+          );
+        } finally {
+          await test.info().attach('deferred-hosting-order', {
+            body: JSON.stringify(await deferredHostingSnapshot(page)),
+            contentType: 'application/json',
+          });
+          await releaseDeferredHostingGate(page);
+        }
+      });
+    }
+  }
+
+  test.afterEach(async ({ workerServer }) => {
+    await resetWorkerConfig(workerServer, 'project');
   });
 
   test('narrow editor selects one live group and restores the split', async ({ page, api }) => {
     const suffix = testId();
-    const first = `group-first-${suffix}`;
-    const second = `group-second-${suffix}`;
+    const first = `group-first-${suffix}.md`;
+    const second = `group-second-${suffix}.md`;
     await api.seedDocs([
       { name: first, markdown: '# First group' },
       { name: second, markdown: '# Second group' },
@@ -359,6 +505,7 @@ test.describe('vertical editor splits', () => {
     await selector.focus();
     await page.keyboard.press('Enter');
     await expect(page.getByRole('option', { name: 'Pane 2' })).toBeVisible();
+    await expect(page.getByRole('option', { name: 'Pane 1' })).toBeFocused();
     await page.keyboard.press('ArrowDown');
     await expect(page.getByRole('option', { name: 'Pane 2' })).toHaveAttribute(
       'data-highlighted',
@@ -392,7 +539,7 @@ test.describe('vertical editor splits', () => {
   }) => {
     const suffix = testId();
     const docs = ['first', 'second', 'third'].map((label) => ({
-      name: `projected-split-${label}-${suffix}`,
+      name: `projected-split-${label}-${suffix}.md`,
       markdown: `# ${label}`,
     }));
     await api.seedDocs(docs);
@@ -435,10 +582,12 @@ test.describe('vertical editor splits', () => {
   test('pointer edge splits create four live, isolated editors and restore their layout', async ({
     page,
     api,
+    workerServer,
   }) => {
+    const storageKey = await browserTabSessionStorageKey(workerServer.baseURL);
     const suffix = testId();
     const docs = ['alpha', 'bravo', 'charlie', 'delta'].map((label) => ({
-      name: `split-${label}-${suffix}`,
+      name: `split-${label}-${suffix}.md`,
       markdown: `# ${label}-${suffix}\n\n${label} body\n\n${Array.from({ length: 70 }, (_, index) => `${label} paragraph ${index}`).join('\n\n')}`,
     }));
     await api.seedDocs(docs);
@@ -446,7 +595,6 @@ test.describe('vertical editor splits', () => {
     await page.goto(`/#/${docs[0].name}`);
     await waitForActiveProviderSynced(page);
     await expect(editorForDoc(page, docs[0].name)).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Share doc' })).toBeVisible();
 
     for (const doc of docs.slice(1)) {
       await page
@@ -534,23 +682,23 @@ test.describe('vertical editor splits', () => {
     }
     await expect
       .poll(() =>
-        page.evaluate(() => {
-          const raw = localStorage.getItem(`ok-editor-tabs-v1:${window.location.origin}`);
+        page.evaluate((key) => {
+          const raw = localStorage.getItem(key);
           if (!raw) return 0;
           const session = JSON.parse(raw) as { panes?: unknown[] };
           return session.panes?.length ?? 0;
-        }),
+        }, storageKey),
       )
       .toBe(4);
 
     const readSavedSizes = () =>
-      page.evaluate(() => {
-        const raw = localStorage.getItem(`ok-editor-tabs-v1:${window.location.origin}`);
+      page.evaluate((key) => {
+        const raw = localStorage.getItem(key);
         if (!raw) throw new Error('no persisted editor session');
         return (JSON.parse(raw) as { panes: Array<{ id: string; size: number }> }).panes.map(
           ({ id, size }) => ({ id, size }),
         );
-      });
+      }, storageKey);
     const savedSizesBeforeReload = await readSavedSizes();
     expect(savedSizesBeforeReload).toEqual(
       splitPaneIds.map((id) => ({ id, size: expect.any(Number) })),
@@ -578,12 +726,12 @@ test.describe('vertical editor splits', () => {
     const savedSizes = await readSavedSizes();
     expect(savedSizes).toEqual(savedSizesBeforeReload);
     const requestedScrollTops = docs.map((_, index) => 140 * (index + 1));
-    const scrollContainerForDoc = (docName: string) =>
+    const scrollContainerForDoc = (documentPath: string) =>
       page
-        .locator(`[data-editor-activity-mount][data-doc-name="${docName}"]`)
+        .locator(`[data-editor-activity-mount][data-doc-name="${documentPath}"]`)
         .getByTestId('editor-scroll-container');
-    const scrollState = (docName: string) =>
-      scrollContainerForDoc(docName).evaluate((element) => {
+    const scrollState = (documentPath: string) =>
+      scrollContainerForDoc(documentPath).evaluate((element) => {
         const readingLine = element.getBoundingClientRect().top + 100;
         const paragraphs = Array.from(element.querySelectorAll('.ProseMirror p'));
         return {
@@ -594,10 +742,14 @@ test.describe('vertical editor splits', () => {
           ),
         };
       });
-    const expectScrollTop = async (docName: string, requestedTop: number, tolerance: number) => {
+    const expectScrollTop = async (
+      documentPath: string,
+      requestedTop: number,
+      tolerance: number,
+    ) => {
       await expect
         .poll(async () => {
-          const state = await scrollState(docName);
+          const state = await scrollState(documentPath);
           expect(state.max).toBeGreaterThan(requestedTop + 50);
           return Math.abs(state.top - requestedTop);
         })
@@ -678,6 +830,7 @@ test.describe('vertical editor splits', () => {
     await selector.focus();
     await page.keyboard.press('Enter');
     await expect(page.getByRole('option', { name: 'Pane 2' })).toBeVisible();
+    await expect(page.getByRole('option', { name: 'Pane 1' })).toBeFocused();
     await page.keyboard.press('ArrowDown');
     await expect(page.getByRole('option', { name: 'Pane 2' })).toHaveAttribute(
       'data-highlighted',
@@ -868,17 +1021,17 @@ test.describe('vertical editor splits', () => {
     page,
     api,
   }) => {
-    const docName = `split-vertical-drag-${testId()}`;
-    await api.seedDocs([{ name: docName, markdown: '# Vertical drag' }]);
+    const documentPath = `split-vertical-drag-${testId()}.md`;
+    await api.seedDocs([{ name: documentPath, markdown: '# Vertical drag' }]);
     await page.setViewportSize(WIDE_VIEWPORT);
-    await page.goto(`/#/${docName}`);
+    await page.goto(`/#/${documentPath}`);
     await waitForActiveProviderSynced(page);
 
     const [paneId] = await paneIds(page);
     expect(paneId).toBeTruthy();
     if (!paneId) return;
 
-    const tab = tabInPane(page, paneId, docName);
+    const tab = tabInPane(page, paneId, documentPath);
     const tabBox = await tab.boundingBox();
     expect(tabBox).not.toBeNull();
     if (!tabBox) return;
@@ -920,7 +1073,7 @@ test.describe('vertical editor splits', () => {
   }) => {
     const suffix = testId();
     const docs = Array.from({ length: 8 }, (_, index) => ({
-      name: `shrink-tab-${index}-${suffix}`,
+      name: `shrink-tab-${index}-${suffix}.md`,
       markdown: `# Shrink tab ${index}`,
     }));
     await api.seedDocs(docs);
@@ -967,7 +1120,7 @@ test.describe('vertical editor splits', () => {
 
   test('pane resizing stops before the unified header becomes unusable', async ({ page, api }) => {
     const suffix = testId();
-    const [left, right] = [`minimum-left-${suffix}`, `minimum-right-${suffix}`];
+    const [left, right] = [`minimum-left-${suffix}.md`, `minimum-right-${suffix}.md`];
     await api.seedDocs([
       { name: left, markdown: '# Left pane' },
       { name: right, markdown: '# Right pane' },
@@ -1016,7 +1169,7 @@ test.describe('vertical editor splits', () => {
   }) => {
     const suffix = testId();
     const [first, second, third] = ['alpha', 'bravo', 'charlie'].map(
-      (label) => `move-${label}-${suffix}`,
+      (label) => `move-${label}-${suffix}.md`,
     );
     await api.seedDocs([
       { name: first, markdown: `# First ${suffix}` },
@@ -1042,9 +1195,11 @@ test.describe('vertical editor splits', () => {
     expect(leftPaneId).toBeTruthy();
     expect(rightPaneId).toBeTruthy();
     if (!leftPaneId || !rightPaneId) return;
+    await expect(tabInPane(page, rightPaneId, second)).toBeFocused();
     await editorForDoc(page, first).click();
+    await expect(paneRoot(page, leftPaneId)).toHaveAttribute('data-editor-pane-focused', 'true');
     await page
-      .locator('[data-editor-pane-focused] [data-editor-pane-tabs]')
+      .locator(`[data-editor-pane-tabs="${leftPaneId}"]`)
       .getByTestId('editor-new-tab-button')
       .click();
     await openDocFromSidebar(page, third);
@@ -1064,20 +1219,16 @@ test.describe('vertical editor splits', () => {
   test('keyboard split isolates source navigation and closing every tab leaves the empty state', async ({
     page,
     api,
-    workerServer,
   }) => {
     const suffix = testId();
-    const first = `split-keyboard-a-${suffix}`;
-    const second = `split-keyboard-b-${suffix}`;
-    mkdirSync(join(workerServer.contentDir, '.ok'), { recursive: true });
-    writeFileSync(
-      join(workerServer.contentDir, '.ok', 'config.yml'),
-      'contentRules:\n  markdownlint:\n    enabled: true\n',
-      'utf-8',
-    );
+    const first = `split-keyboard-a-${suffix}.md`;
+    const second = `split-keyboard-b-${suffix}.md`;
     await api.seedDocs([
       { name: first, markdown: `# First ${suffix}\n\nfirst body` },
-      { name: second, markdown: `# Second ${suffix}\n\n\tindented with a hard tab` },
+      {
+        name: second,
+        markdown: `# Second ${suffix}\n\nsecond body\n\n## Target ${suffix}\n\ntarget body`,
+      },
     ]);
     await page.setViewportSize(WIDE_VIEWPORT);
     await page.goto(`/#/${first}`);
@@ -1112,10 +1263,12 @@ test.describe('vertical editor splits', () => {
       .locator('.cm-activeLine')
       .textContent();
 
-    await page.locator('#tab-problems').click();
-    const firstProblem = page.locator('#panel-problems ul li button').first();
-    await expect(firstProblem).toBeVisible();
-    await firstProblem.click();
+    await page.locator('#tab-outline').click();
+    const target = page
+      .locator('#panel-outline')
+      .getByRole('button', { name: `Target ${suffix}`, exact: true });
+    await expect(target).toBeVisible();
+    await target.click();
     await expect
       .poll(() =>
         sourceEditorForDoc(page, second)
@@ -1123,7 +1276,7 @@ test.describe('vertical editor splits', () => {
           .locator('.cm-activeLine')
           .textContent(),
       )
-      .toContain('indented with a hard tab');
+      .toContain(`## Target ${suffix}`);
     expect(
       await sourceEditorForDoc(page, first)
         .locator('xpath=ancestor::*[contains(@class,"cm-editor")][1]')
@@ -1154,10 +1307,12 @@ test.describe('vertical editor splits', () => {
   test('restored pane sizes below the pane minimum keep header groups aligned', async ({
     page,
     api,
+    workerServer,
   }) => {
+    const storageKey = await browserTabSessionStorageKey(workerServer.baseURL);
     const suffix = testId();
     const docs = ['alpha', 'bravo', 'charlie', 'delta'].map((label) => ({
-      name: `minclamp-${label}-${suffix}`,
+      name: `minclamp-${label}-${suffix}.md`,
       markdown: `# ${label}-${suffix}\n\n${label} body`,
     }));
     await api.seedDocs(docs);
@@ -1165,7 +1320,6 @@ test.describe('vertical editor splits', () => {
     await page.goto(`/#/${docs[0].name}`);
     await waitForActiveProviderSynced(page);
     await expect(editorForDoc(page, docs[0].name)).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Share doc' })).toBeVisible();
 
     for (const doc of docs.slice(1)) {
       await page
@@ -1188,19 +1342,21 @@ test.describe('vertical editor splits', () => {
     await expect(paneTabs(page)).toHaveCount(4);
 
     const skewed = [55, 20, 12.5, 12.5];
-    await page.evaluate((sizes) => {
-      const key = `ok-editor-tabs-v1:${window.location.origin}`;
-      const raw = localStorage.getItem(key);
-      if (!raw) throw new Error('no persisted editor session');
-      const session = JSON.parse(raw) as { panes?: Array<{ size?: number }> };
-      if (session.panes?.length !== sizes.length) {
-        throw new Error(`expected ${sizes.length} persisted panes`);
-      }
-      session.panes.forEach((pane, index) => {
-        pane.size = sizes[index];
-      });
-      localStorage.setItem(key, JSON.stringify(session));
-    }, skewed);
+    await page.evaluate(
+      ({ sizes, key }) => {
+        const raw = localStorage.getItem(key);
+        if (!raw) throw new Error('no persisted editor session');
+        const session = JSON.parse(raw) as { panes?: Array<{ size?: number }> };
+        if (session.panes?.length !== sizes.length) {
+          throw new Error(`expected ${sizes.length} persisted panes`);
+        }
+        session.panes.forEach((pane, index) => {
+          pane.size = sizes[index];
+        });
+        localStorage.setItem(key, JSON.stringify(session));
+      },
+      { sizes: skewed, key: storageKey },
+    );
 
     await page.reload();
     await waitForActiveProviderSynced(page);
@@ -1218,13 +1374,13 @@ test.describe('vertical editor splits', () => {
   test.describe('touch group selection', () => {
     test.use({ hasTouch: true, viewport: { width: 390, height: 700 } });
 
-    test('touch can select and close a projected group without restoring its document', async ({
+    test('touch selects a projected group without restoring its document, and its tab closes once the window widens', async ({
       page,
       api,
     }) => {
       const suffix = testId();
-      const first = `touch-group-first-${suffix}`;
-      const second = `touch-group-second-${suffix}`;
+      const first = `touch-group-first-${suffix}.md`;
+      const second = `touch-group-second-${suffix}.md`;
       await api.seedDocs([
         { name: first, markdown: '# First group\n\nFirst body' },
         { name: second, markdown: '# Second group\n\nSecond body' },
@@ -1259,6 +1415,7 @@ test.describe('vertical editor splits', () => {
         paneRoot(page, firstId).locator('xpath=ancestor::*[@data-editor-pane-panel][1]'),
       ).toHaveAttribute('inert', '');
       await expect(editorForDoc(page, second)).toBeVisible();
+      await page.setViewportSize(WIDE_VIEWPORT);
       await page
         .locator(`[data-editor-pane-tabs="${secondId}"]`)
         .getByTestId('editor-tab-close-button')

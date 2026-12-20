@@ -1,3 +1,6 @@
+import { APPLE_TEAM_ID } from '@inkeep/openknowledge-core';
+import { ISOLATED_PROFILE } from '@inkeep/openknowledge-core/constants/product';
+import { betaBuildVersion } from '@inkeep/openknowledge-core/desktop-build';
 import { parse as parseYaml } from 'yaml';
 import { DESKTOP_VARIANTS, type DesktopVariantName } from '../src/shared/desktop-variant.ts';
 
@@ -18,6 +21,7 @@ interface LinuxPackageTargetConfig {
 interface BuilderConfig {
   appId: string;
   productName: string;
+  fileAssociations?: unknown;
   extraMetadata?: Record<string, unknown>;
   protocols: Array<{ name: string; schemes: string[]; role?: string }>;
   publish: Array<{
@@ -25,11 +29,12 @@ interface BuilderConfig {
     owner: string;
     repo: string;
     channel: string;
-    private?: boolean;
   }>;
   mac: {
+    identity?: string | null;
     icon: string;
     artifactName?: string;
+    helperBundleId?: string;
     entitlements: string;
     provisioningProfile?: string;
     extraResources: ResourceEntry[];
@@ -44,7 +49,7 @@ interface BuilderConfig {
     executableName: string;
     extraResources: ResourceEntry[];
   };
-  nsis: { artifactName: string; include: string };
+  nsis: { guid?: string; artifactName: string; include: string };
   deb: LinuxPackageTargetConfig;
   rpm: LinuxPackageTargetConfig;
   npmRebuild?: boolean;
@@ -56,6 +61,7 @@ export interface VariantConfigPaths {
   readonly postRemovePath: string;
   readonly postTransactionPath: string;
   readonly localEntitlementsPath: string;
+  readonly signedEntitlementsPath: string;
   readonly helperInfoPath: string;
   readonly profileAvailable: boolean;
 }
@@ -89,7 +95,7 @@ export function createVariantBuilderConfig(
   base: BuilderConfig,
   variantName: DesktopVariantName,
   paths: VariantConfigPaths,
-  sourceVersion: string,
+  version: string,
 ): BuilderConfig {
   const variant = DESKTOP_VARIANTS[variantName];
   const config = structuredClone(base);
@@ -99,17 +105,26 @@ export function createVariantBuilderConfig(
     ...config.extraMetadata,
     okDesktopVariant: variantName,
     productName: variant.productName,
+    desktopName: `${variant.linuxExecutableName}.desktop`,
     ...(variant.name === 'stable' ? {} : { name: variant.packageName }),
-    ...(variant.updateChannel === 'beta' ? { version: betaBuildVersion(sourceVersion) } : {}),
+    version,
   };
   config.protocols = [
     { name: `${variant.productName} URL`, schemes: [variant.protocolScheme], role: 'Editor' },
   ];
-  config.publish = config.publish.map((entry) => ({
-    ...entry,
-    channel: variant.feedChannel,
-  }));
-  config.mac.icon = variant.name === 'stable' ? config.mac.icon : variant.iconPath;
+  const feed = variant.feedChannel;
+  config.publish =
+    feed === null || ISOLATED_PROFILE
+      ? []
+      : config.publish.map((entry) => ({ ...entry, channel: feed }));
+  if (variant.name === 'oss') {
+    delete config.fileAssociations;
+    delete config.mac.extendInfo?.NSUserActivityTypes;
+    config.mac.identity = null;
+    config.mac.helperBundleId = variant.appId + '.helper';
+    config.nsis.guid = '67f2fbd0-b651-4b0c-b1de-3a1d58eadd39';
+  }
+  config.mac.icon = variant.macIconPath;
   config.mac.artifactName = `${variant.artifactName}-\${version}-\${arch}-mac.\${ext}`;
   config.win.icon = variant.windowsIconPath;
   config.linux.icon = variant.linuxIconsPath;
@@ -156,37 +171,37 @@ export function createVariantBuilderConfig(
       to: `Frameworks/${variant.productName} Server.app/Contents/Info.plist`,
     },
   ];
-  if (variant.name === 'stable' || paths.profileAvailable) {
+  if (ISOLATED_PROFILE) {
+    if (variant.name !== 'cloud')
+      throw new Error('Internal build needs the Cloud packaging layout.');
+    config.mac.identity = null;
+    delete config.mac.provisioningProfile;
+    config.mac.entitlements = paths.localEntitlementsPath;
+  } else if (variant.name === 'stable' || (variant.name !== 'oss' && paths.profileAvailable)) {
     config.mac.provisioningProfile =
       variant.name === 'stable'
         ? 'build/embedded.provisionprofile'
         : `build/embedded.${variant.name}.provisionprofile`;
+    config.mac.entitlements = paths.signedEntitlementsPath;
   } else {
     delete config.mac.provisioningProfile;
     config.mac.entitlements = paths.localEntitlementsPath;
   }
-  if (variant.name === 'beta') {
+  if (variant.name !== 'stable') {
     const wrapperEntries = config.win.extraResources.filter(
       (entry) =>
         entry.from !== 'resources/cli/bin/ok.cmd' && entry.from !== 'resources/cli/bin/ok.ps1',
     );
     config.win.extraResources = [
-      ...variant.cliCommandNames.flatMap((name) => [
-        { from: 'resources/cli/bin/ok.cmd', to: `cli/bin/${name}.cmd` },
-        { from: 'resources/cli/bin/ok.ps1', to: `cli/bin/${name}.ps1` },
-      ]),
+      { from: 'resources/cli/bin/ok.cmd', to: `cli/bin/${variant.cliCommandName}.cmd` },
+      { from: 'resources/cli/bin/ok.ps1', to: `cli/bin/${variant.cliCommandName}.ps1` },
       ...wrapperEntries,
     ];
   }
   return config;
 }
 
-export function betaBuildVersion(sourceVersion: string): string {
-  const base = /^\d+\.\d+\.\d+/.exec(sourceVersion)?.[0];
-  if (!base)
-    throw new Error(`Desktop package version ${JSON.stringify(sourceVersion)} is invalid.`);
-  return /-beta\.\d+(?:\+.*)?$/.test(sourceVersion) ? sourceVersion : `${base}-beta.0`;
-}
+export { betaBuildVersion };
 
 export function createVariantNsisInclude(source: string, variantName: DesktopVariantName): string {
   const variant = DESKTOP_VARIANTS[variantName];
@@ -211,28 +226,35 @@ export function createVariantNsisInclude(source: string, variantName: DesktopVar
 }
 
 export function createVariantPostInstall(source: string, variantName: DesktopVariantName): string {
-  const [shortName, longName] = DESKTOP_VARIANTS[variantName].cliCommandNames;
-  const withShortName = replaceRequired(
+  const { cliCommandName, retiredCliCommandNames } = DESKTOP_VARIANTS[variantName];
+  const withCommand = replaceRequired(
     source,
-    'ln -sf "$OK_WRAPPER" /usr/bin/ok',
-    `ln -sf "$OK_WRAPPER" /usr/bin/${shortName}`,
-    'the /usr/bin/ok install command in build/deb-postinst.sh',
+    /install_cli_link "\$OK_WRAPPER" \/usr\/bin\/openknowledge(?=\r?\n)/,
+    `install_cli_link "$OK_WRAPPER" /usr/bin/${cliCommandName}`,
+    'the /usr/bin/openknowledge install command in build/deb-postinst.sh',
   );
+  if (variantName === 'oss')
+    return replaceRequired(
+      withCommand,
+      /for RETIRED_LINK in [^\n]*\n[\s\S]*?\ndone\r?\n/,
+      '',
+      'retired link loop',
+    );
   return replaceRequired(
-    withShortName,
-    'ln -sf "$OK_WRAPPER" /usr/bin/open-knowledge',
-    `ln -sf "$OK_WRAPPER" /usr/bin/${longName}`,
-    'the /usr/bin/open-knowledge install command in build/deb-postinst.sh',
+    withCommand,
+    /for RETIRED_LINK in \/usr\/bin\/ok \/usr\/bin\/open-knowledge; do(?=\r?\n)/,
+    `for RETIRED_LINK in ${retiredCliCommandNames.map((name) => `/usr/bin/${name}`).join(' ')}; do`,
+    'the retired command link cleanup in build/deb-postinst.sh',
   );
 }
 
 export function createVariantPostRemove(source: string, variantName: DesktopVariantName): string {
-  const [shortName, longName] = DESKTOP_VARIANTS[variantName].cliCommandNames;
+  const { cliCommandName } = DESKTOP_VARIANTS[variantName];
   return replaceRequired(
     source,
-    'for link in /usr/bin/ok /usr/bin/open-knowledge; do',
-    `for link in /usr/bin/${shortName} /usr/bin/${longName}; do`,
-    'the Linux CLI removal loop in build/deb-postrm.sh',
+    /CLI_LINK=\/usr\/bin\/openknowledge(?=\r?\n)/,
+    `CLI_LINK=/usr/bin/${cliCommandName}`,
+    'the Linux CLI removal in build/deb-postrm.sh',
   );
 }
 
@@ -268,7 +290,30 @@ export function createLocalEntitlements(source: string): string {
   );
 }
 
-export function createVariantHelperInfo(source: string, variantName: DesktopVariantName): string {
+export function createSignedEntitlements(source: string, variantName: DesktopVariantName): string {
+  const { appId } = DESKTOP_VARIANTS[variantName];
+  return replaceRequired(
+    source,
+    /\n<\/dict>\s*<\/plist>\s*$/,
+    [
+      '',
+      '    <key>com.apple.application-identifier</key>',
+      `    <string>${APPLE_TEAM_ID}.${appId}</string>`,
+      '    <key>com.apple.developer.team-identifier</key>',
+      `    <string>${APPLE_TEAM_ID}</string>`,
+      '</dict>',
+      '</plist>',
+      '',
+    ].join('\n'),
+    'the closing dict of build/entitlements.mac.plist',
+  );
+}
+
+export function createVariantHelperInfo(
+  source: string,
+  variantName: DesktopVariantName,
+  version: string,
+): string {
   const variant = DESKTOP_VARIANTS[variantName];
   const withAppId = replaceAllRequired(
     source,
@@ -276,16 +321,16 @@ export function createVariantHelperInfo(source: string, variantName: DesktopVari
     `${variant.appId}.server`,
     'the helper bundle identifier in build/helper-bundle/Info.plist',
   );
-  const withServerName = replaceAllRequired(
+  const withExecutable = replaceAllRequired(
     withAppId,
-    'OpenKnowledge Server',
-    `${variant.productName} Server`,
-    'the helper bundle name in build/helper-bundle/Info.plist',
+    '<string>OpenKnowledge Helper</string>',
+    `<string>${variant.productName} Helper</string>`,
+    'the helper executable name in build/helper-bundle/Info.plist',
   );
   return replaceAllRequired(
-    withServerName,
-    'OpenKnowledge Helper',
-    `${variant.productName} Helper`,
-    'the helper executable name in build/helper-bundle/Info.plist',
+    replaceAllRequired(withExecutable, '@OK_BUILD_VERSION@', version, 'the helper build version'),
+    '<string>OpenKnowledge</string>',
+    `<string>${variant.productName}</string>`,
+    'the helper bundle names in build/helper-bundle/Info.plist',
   );
 }

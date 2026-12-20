@@ -1,5 +1,6 @@
 import type { ChildProcess } from 'node:child_process';
 import { spawn } from 'node:child_process';
+import { type ShellCommandFamily, shellCommandFamily } from '@inkeep/openknowledge-core';
 import {
   composeOkChildEnv,
   hasNoResolvableOkHome,
@@ -9,11 +10,7 @@ import {
   okChildPathEntries,
   okManagedBinDirs,
 } from '../shared/ok-child-env.ts';
-import {
-  commandWithManagedPath,
-  type ShellCommandFamily,
-  shellCommandFamily,
-} from '../shared/terminal-shell.ts';
+import { commandWithManagedPath, posixScriptLaunch } from '../shared/terminal-shell.ts';
 import type { ProbeChild, ProbeTimers } from './claude-readiness.ts';
 import { getLogger } from './desktop-logger.ts';
 
@@ -21,6 +18,7 @@ export type ProbeReassert = 'applied' | 'skipped-shape' | 'skipped-win32';
 
 export interface ProbeSpawnArgv {
   readonly args: readonly string[];
+  readonly env?: Readonly<Record<string, string>>;
   readonly reassert: ProbeReassert;
   readonly family: ShellCommandFamily | undefined;
 }
@@ -32,11 +30,13 @@ export type ProbeEnvVerdict =
   | 'injected';
 
 const VERDICT_MESSAGES: Record<ProbeEnvVerdict, string> = {
-  'not-applicable': 'no OK-managed bin dir applies to CLI-presence probe children',
+  'not-applicable': 'no OpenKnowledge-managed bin dir applies to CLI-presence probe children',
   'not-applicable-no-home':
-    'home directory unresolvable, so CLI-presence probe children get no OK-managed bin dir',
-  inherited: 'CLI-presence probe children inherit the OK-managed bin dir from the app PATH',
-  injected: 'CLI-presence probe children get the OK-managed bin dir added to the app PATH',
+    'home directory unresolvable, so CLI-presence probe children get no OpenKnowledge-managed bin dir',
+  inherited:
+    'CLI-presence probe children inherit the OpenKnowledge-managed bin dir from the app PATH',
+  injected:
+    'CLI-presence probe children get the OpenKnowledge-managed bin dir added to the app PATH',
 };
 
 const VERDICT_LOG_LEVELS: Record<ProbeEnvVerdict, 'warn' | 'info'> = {
@@ -49,7 +49,7 @@ const VERDICT_LOG_LEVELS: Record<ProbeEnvVerdict, 'warn' | 'info'> = {
 const REASSERT_WARNINGS: Record<ProbeReassert, string | null> = {
   applied: null,
   'skipped-shape':
-    'POSIX probe argv does not end in -c <command>, so the OK-managed bin dir was not reasserted after shell startup files ran',
+    'POSIX probe argv does not end in -c <command>, so the OpenKnowledge-managed bin dir was not reasserted after shell startup files ran',
   'skipped-win32': null,
 };
 
@@ -104,11 +104,12 @@ export function probeSpawnArgs(
   const family = shellCommandFamily(shell);
   const command = spawnArgs.at(-2) === '-c' ? spawnArgs.at(-1) : undefined;
   if (command === undefined) return { args: spawnArgs, reassert: 'skipped-shape', family };
+  const script = commandWithManagedPath(shell, command, okManagedBinDirs(options));
+  if (family === 'fallback') {
+    return { ...posixScriptLaunch(options.platform, shell, script), reassert: 'applied', family };
+  }
   return {
-    args: [
-      ...spawnArgs.slice(0, -1),
-      commandWithManagedPath(shell, command, okManagedBinDirs(options)),
-    ],
+    args: [...spawnArgs.slice(0, -1), script],
     reassert: 'applied',
     family,
   };
@@ -148,12 +149,29 @@ export function realProbeSpawn(file: string, spawnArgs: readonly string[]): Prob
       reassertWarning,
     );
   }
-  const child = spawn(file, [...argv.args], {
+  return {
+    ...spawnProbeChild(
+      file,
+      argv.args,
+      { ...okProbeSpawnEnv(options, argv), ...argv.env },
+      options.platform,
+    ),
+    spawnedArgs: argv.args,
+  };
+}
+
+export function spawnProbeChild(
+  file: string,
+  args: readonly string[],
+  env: Record<string, string>,
+  platform: NodeJS.Platform,
+): ProbeChild {
+  const child = spawn(file, [...args], {
     stdio: 'ignore',
     shell: false,
-    detached: probeSpawnDetached(options.platform),
+    detached: probeSpawnDetached(platform),
     windowsHide: true,
-    env: okProbeSpawnEnv(options, argv),
+    env,
   });
   return {
     onExit: (cb) => {
@@ -164,7 +182,7 @@ export function realProbeSpawn(file: string, spawnArgs: readonly string[]): Prob
     },
     kill: () => {
       if (child.pid === undefined) return;
-      if (!probeSpawnDetached(options.platform)) {
+      if (!probeSpawnDetached(platform)) {
         child.kill('SIGKILL');
         return;
       }

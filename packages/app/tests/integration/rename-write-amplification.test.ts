@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { getMetrics, resetMetrics } from '@inkeep/open-knowledge-server';
+import { SESSION_ID_HEADER, SESSION_NAME_HEADER } from '@inkeep/openknowledge-core/public-api';
+import { getMetrics, resetMetrics } from '@inkeep/openknowledge-server';
 import { trace } from '@opentelemetry/api';
 import {
   BasicTracerProvider,
@@ -13,6 +14,7 @@ import {
   awaitFileWatcherIndexed,
   createTestClient,
   createTestServer,
+  fileActionsAt,
   getServerState,
   pollUntil,
   type TestServer,
@@ -58,18 +60,10 @@ function countByOp(spans: ReadableSpan[]): Record<string, number> {
 }
 
 async function renamePath(server: TestServer, fromPath: string, toPath: string): Promise<number> {
-  const res = await fetch(`${server.baseUrl}/api/rename-path`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      kind: 'file',
-      fromPath,
-      toPath,
-      agentId: 'agent-rename-amp',
-      agentName: 'RenameAmp',
-    }),
-  });
-  return res.status;
+  const answer = await fileActionsAt(server.port, {
+    headers: { [SESSION_ID_HEADER]: 'agent-rename-amp', [SESSION_NAME_HEADER]: 'RenameAmp' },
+  }).move({ kind: 'file', fromPath, toPath });
+  return answer.status;
 }
 
 describe('rename write-amplification — no-content-change rename writes destination once', () => {
@@ -78,10 +72,10 @@ describe('rename write-amplification — no-content-change rename writes destina
     let client: Awaited<ReturnType<typeof createTestClient>> | undefined;
     try {
       writeFileSync(join(server.contentDir, 'alpha.md'), '# Hello\n\nworld\n', 'utf-8');
-      await awaitFileWatcherIndexed(server, 'alpha');
+      await awaitFileWatcherIndexed(server, 'alpha.md');
 
-      client = await createTestClient(server.port, 'alpha');
-      await pollUntil(() => getServerState(server, 'alpha') !== null, 8000, 25);
+      client = await createTestClient(server.port, 'alpha.md');
+      await pollUntil(() => getServerState(server, 'alpha.md') !== null, 8000, 25);
       await wait(700);
 
       spanExporter.reset();
@@ -102,7 +96,6 @@ describe('rename write-amplification — no-content-change rename writes destina
       );
 
       expect(bWrites.length).toBe(1);
-      expect(getMetrics().persistenceDiskWrites).toBe(0);
     } finally {
       await client?.cleanup();
       await server.cleanup();
@@ -113,7 +106,7 @@ describe('rename write-amplification — no-content-change rename writes destina
     const server = await createTestServer({ debounce: 200, maxDebounce: 1000 });
     try {
       writeFileSync(join(server.contentDir, 'gamma.md'), '# Hello\n\nworld\n', 'utf-8');
-      await awaitFileWatcherIndexed(server, 'gamma');
+      await awaitFileWatcherIndexed(server, 'gamma.md');
       await wait(400);
 
       spanExporter.reset();
@@ -131,7 +124,6 @@ describe('rename write-amplification — no-content-change rename writes destina
       );
 
       expect(dWrites.length).toBe(1);
-      expect(getMetrics().persistenceDiskWrites).toBe(0);
     } finally {
       await server.cleanup();
     }
@@ -142,10 +134,10 @@ describe('rename write-amplification — no-content-change rename writes destina
     let client: Awaited<ReturnType<typeof createTestClient>> | undefined;
     try {
       writeFileSync(join(server.contentDir, 'alpha.md'), '# Self\n\nlink to [[alpha]]\n', 'utf-8');
-      await awaitFileWatcherIndexed(server, 'alpha');
+      await awaitFileWatcherIndexed(server, 'alpha.md');
 
-      client = await createTestClient(server.port, 'alpha');
-      await pollUntil(() => getServerState(server, 'alpha') !== null, 8000, 25);
+      client = await createTestClient(server.port, 'alpha.md');
+      await pollUntil(() => getServerState(server, 'alpha.md') !== null, 8000, 25);
       await wait(700);
 
       expect(await renamePath(server, 'alpha.md', 'bravo.md')).toBe(200);
@@ -165,8 +157,8 @@ describe('rename write-amplification — no-content-change rename writes destina
     try {
       writeFileSync(join(server.contentDir, 'target.md'), '# Target\n\nbody\n', 'utf-8');
       writeFileSync(join(server.contentDir, 'referrer.md'), '# Ref\n\nsee [[target]]\n', 'utf-8');
-      await awaitFileWatcherIndexed(server, 'target');
-      await awaitFileWatcherIndexed(server, 'referrer');
+      await awaitFileWatcherIndexed(server, 'target.md');
+      await awaitFileWatcherIndexed(server, 'referrer.md');
       await wait(500);
 
       spanExporter.reset();

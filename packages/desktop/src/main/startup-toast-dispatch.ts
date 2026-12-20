@@ -42,7 +42,7 @@ export function dispatchStartupToastAcrossLoads(
       sendToRenderer(wc, 'ok:onboarding:toast', payload);
       deliveries += 1;
     } catch (err) {
-      deps.warn('[main] startup reclaim toast send failed', { err });
+      deps.warn('[main] startup toast send failed', { err });
     }
   };
 

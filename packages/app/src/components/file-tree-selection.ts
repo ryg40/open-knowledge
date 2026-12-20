@@ -1,21 +1,21 @@
-import { isEditableTextDocFile } from '@inkeep/open-knowledge-core/constants/code-languages';
+import { isEditableTextDocFile } from '@inkeep/openknowledge-core/constants/code-languages';
 import {
   isDocumentOverOpenByteLimit,
   TEXT_DOC_OPEN_BYTE_LIMIT,
-} from '@inkeep/open-knowledge-core/constants/document-open';
-import type { InlineAssetMediaKind } from '@inkeep/open-knowledge-core/constants/upload';
-import { assetTabId, docTabId } from '@/editor/editor-tabs';
-import { hashFromAssetPath } from '@/lib/doc-hash';
+} from '@inkeep/openknowledge-core/constants/document-open';
 import {
-  findEntryByTreePath,
-  treeFilePathToDocumentDocName,
-  treePathToAppPath,
-} from './file-tree-adapter';
-import type { DocumentEntry, FileEntry } from './file-tree-utils';
+  type InlineAssetMediaKind,
+  isTextDocumentName,
+} from '@inkeep/openknowledge-core/constants/upload';
+import { assetTabId, docTabId } from '@/editor/editor-tabs';
+import { brainCapabilities } from '@/lib/brain-capabilities';
+import { hashFromAssetPath } from '@/lib/doc-hash';
+import { fileEntryToTreePath, findEntryByTreePath, stripTrailingSlash } from './file-tree-adapter';
+import type { FileEntry } from './file-tree-utils';
 import { isAssetEntry, isDocumentEntry, isFolderEntry } from './file-tree-utils';
 import {
-  docNameForNavigationTarget,
-  okContentNavigationTarget,
+  configContentNavigationTarget,
+  documentPathForNavigationTarget,
   type ResolvedNavigationTarget,
 } from './navigation-targets';
 
@@ -26,44 +26,48 @@ interface FileTreeSelection {
 }
 
 interface ResolveFileTreeSelectionOptions {
-  isKnownDocument?: (docName: string) => boolean;
+  isKnownDocument?: (documentPath: string) => boolean;
+}
+
+interface ResolveFileTreeSelectionActionOptions {
+  readonly catalogDocuments?: boolean;
 }
 
 type FileTreeSelectionAction =
-  | { kind: 'none' }
+  | { kind: 'none'; reason?: 'unsupported-link' }
   | { kind: 'asset'; path: string; hash: string; mediaKind: InlineAssetMediaKind | null }
   | { kind: 'document'; path: string }
   | { kind: 'folder'; path: string };
 
-function documentSelection(docName: string | null): FileTreeSelection {
+function documentSelection(documentPath: string | null): FileTreeSelection {
   return {
-    selectedFilePath: docName,
+    selectedFilePath: documentPath,
     selectedFolderPath: null,
-    navigationPath: docName,
+    navigationPath: documentPath,
   };
 }
 
 export function resolveFileTreeSelection(
   activeTarget: ResolvedNavigationTarget | null,
-  activeDocName: string | null,
+  activePath: string | null,
   options: ResolveFileTreeSelectionOptions = {},
 ): FileTreeSelection {
   if (!activeTarget) {
-    return documentSelection(activeDocName);
+    return documentSelection(activePath);
   }
 
-  const targetDocName = docNameForNavigationTarget(activeTarget);
-  if (activeDocName && targetDocName !== activeDocName) {
-    return documentSelection(activeDocName);
+  const targetPath = documentPathForNavigationTarget(activeTarget);
+  if (activePath && targetPath !== activePath) {
+    return documentSelection(activePath);
   }
 
   switch (activeTarget.kind) {
     case 'doc': {
-      const docName = activeDocName ?? activeTarget.docName;
-      return documentSelection(docName);
+      const documentPath = activePath ?? activeTarget.documentPath;
+      return documentSelection(documentPath);
     }
     case 'large-file':
-      return documentSelection(activeTarget.docName);
+      return documentSelection(activeTarget.documentPath);
     case 'folder':
     case 'folder-index':
       return {
@@ -72,8 +76,8 @@ export function resolveFileTreeSelection(
         navigationPath: activeTarget.folderPath,
       };
     case 'missing':
-      if (activeDocName && options.isKnownDocument?.(activeDocName)) {
-        return documentSelection(activeDocName);
+      if (activePath && options.isKnownDocument?.(activePath)) {
+        return documentSelection(activePath);
       }
       return {
         selectedFilePath: null,
@@ -92,55 +96,77 @@ export function resolveFileTreeSelection(
   }
 }
 
+function listsDocument(entries: readonly FileEntry[]): (path: string) => boolean {
+  return (path) => entries.some((item) => isDocumentEntry(item) && item.documentPath === path);
+}
+
+function assetSelection(entry: Extract<FileEntry, { kind: 'asset' }>): FileTreeSelectionAction {
+  return {
+    kind: 'asset',
+    path: entry.path,
+    hash: hashFromAssetPath(entry.path),
+    mediaKind: entry.mediaKind,
+  };
+}
+
 export function resolveFileTreeSelectionAction(
   selectedPath: string | undefined,
   entries: readonly FileEntry[],
+  {
+    catalogDocuments = brainCapabilities().textDocuments === 'catalog',
+  }: ResolveFileTreeSelectionActionOptions = {},
 ): FileTreeSelectionAction {
   if (!selectedPath) return { kind: 'none' };
 
   const entry = findEntryByTreePath(selectedPath, entries);
-  const appPath = treePathToAppPath(selectedPath);
-  const documentDocName = selectedPath.endsWith('/')
-    ? appPath
-    : treeFilePathToDocumentDocName(selectedPath, entries);
-  if (documentDocName !== appPath) {
-    return { kind: 'document', path: documentDocName };
+  if (entry?.link?.unsupported) return { kind: 'none', reason: 'unsupported-link' };
+  if (catalogDocuments && entry && isAssetEntry(entry)) {
+    return assetSelection(entry);
   }
+  const appPath = stripTrailingSlash(selectedPath);
   if (entry && isAssetEntry(entry)) {
     if (
-      entry.mediaKind === 'mermaid' ||
-      entry.mediaKind === 'excalidraw' ||
-      (isEditableTextDocFile(entry.path) &&
-        !isDocumentOverOpenByteLimit(entry.size, TEXT_DOC_OPEN_BYTE_LIMIT))
+      isTextDocumentName(entry.path) &&
+      !(
+        isEditableTextDocFile(entry.path) &&
+        isDocumentOverOpenByteLimit(entry.size, TEXT_DOC_OPEN_BYTE_LIMIT)
+      )
     ) {
       return { kind: 'document', path: entry.path };
     }
-    return {
-      kind: 'asset',
-      path: entry.path,
-      hash: hashFromAssetPath(entry.path),
-      mediaKind: entry.mediaKind,
-    };
+    return assetSelection(entry);
   }
   if (entry && isDocumentEntry(entry)) {
-    return { kind: 'document', path: entry.docName };
+    return { kind: 'document', path: entry.documentPath };
   }
 
   if (selectedPath.endsWith('/')) {
     const hasFolderEntry = entries.some((item) => {
       if (isFolderEntry(item)) return item.path === appPath || item.path.startsWith(`${appPath}/`);
-      const path = isAssetEntry(item) ? item.path : item.docName;
+      const path = isAssetEntry(item) ? item.path : item.documentPath;
       return path.startsWith(`${appPath}/`);
     });
     if (!hasFolderEntry) return { kind: 'none' };
     return { kind: 'folder', path: appPath };
   }
 
-  if (!entries.some((item) => isDocumentEntry(item) && item.docName === appPath)) {
+  if (!entries.some((item) => isDocumentEntry(item) && item.documentPath === appPath)) {
     return { kind: 'none' };
   }
 
   return { kind: 'document', path: appPath };
+}
+
+export function treePathForDocument(
+  path: string,
+  entries: readonly FileEntry[],
+  {
+    catalogDocuments = brainCapabilities().textDocuments === 'catalog',
+  }: ResolveFileTreeSelectionActionOptions = {},
+): string {
+  if (catalogDocuments || !isTextDocumentName(path) || listsDocument(entries)(path)) return path;
+  const assetEntry = entries.find((item) => isAssetEntry(item) && item.path === path);
+  return assetEntry === undefined ? path : fileEntryToTreePath(assetEntry);
 }
 
 export function previewTabIdForTreePath(
@@ -151,11 +177,8 @@ export function previewTabIdForTreePath(
   const action = resolveFileTreeSelectionAction(treePath, entries);
   if (action.kind === 'asset') return assetTabId(action.path);
   if (action.kind !== 'document') return null;
-  const docEntry = entries.find(
-    (item): item is DocumentEntry => isDocumentEntry(item) && item.docName === action.path,
-  );
-  const okTarget = okContentNavigationTarget(action.path, { pages, docExt: docEntry?.docExt });
-  if (okTarget?.kind === 'asset') return assetTabId(okTarget.assetPath);
-  if (okTarget?.kind === 'doc') return docTabId(okTarget.docName);
+  const configTarget = configContentNavigationTarget(action.path, { pages });
+  if (configTarget?.kind === 'asset') return assetTabId(configTarget.assetPath);
+  if (configTarget?.kind === 'doc') return docTabId(configTarget.documentPath);
   return docTabId(action.path);
 }

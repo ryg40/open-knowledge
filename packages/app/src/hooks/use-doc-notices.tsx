@@ -1,52 +1,98 @@
 import {
-  DismissDocNoticeSuccessSchema,
-  DocNoticesSuccessSchema,
-  type DocNoticeWire,
-} from '@inkeep/open-knowledge-core/schemas/api';
-import { createContext, type ReactNode, use, useEffect, useRef, useState } from 'react';
-import { subscribeToBranchChanged, subscribeToDocumentsChanged } from '@/lib/documents-events';
+  classifyPublicApiError,
+  knownRows,
+  PAGE_LIMIT_MAX,
+  paginate,
+} from '@inkeep/openknowledge-core/public-api';
+import type { DocNoticeListed } from '@inkeep/openknowledge-core/schemas/api';
+import { createContext, type ReactNode, use, useEffect, useState } from 'react';
+import { isTransientFailure } from '@/lib/data/resource-error';
+import { subscribeToDocumentsChanged } from '@/lib/documents-events';
+import { connectLocalApi } from '@/lib/local-api-client';
+import { abortableDelay } from '@/lib/publish/abortable-delay';
+import { compareTimes } from '@/lib/time';
 
 const DOC_NOTICES_REQUEST_TIMEOUT_MS = 5_000;
+export const DOC_NOTICES_PAGE_TRIES = 3;
+export const DOC_NOTICES_PAGE_RETRY_MS = 1_000;
 
-export async function fetchDocNotices(): Promise<DocNoticeWire[] | null> {
-  try {
-    const res = await fetch('/api/doc-notices', {
-      signal: AbortSignal.timeout(DOC_NOTICES_REQUEST_TIMEOUT_MS),
-    });
-    const parsed = DocNoticesSuccessSchema.safeParse(await res.json().catch(() => null));
-    if (!res.ok || !parsed.success) {
-      console.warn(
-        JSON.stringify({
-          event: 'doc-notices-fetch-failed',
-          status: res.status,
-          detail: res.ok ? 'schema-drift' : undefined,
-        }),
-      );
-      return null;
+function connectDocNoticesApi() {
+  return connectLocalApi({ validation: 'full', timeoutMs: DOC_NOTICES_REQUEST_TIMEOUT_MS });
+}
+
+export type KnownDocNotice = Exclude<DocNoticeListed, { kind: 'unknown' }>;
+
+interface DocNoticesRead {
+  readonly notices: DocNoticeListed[];
+  readonly complete: boolean;
+}
+
+function warnNoticesUnread(err: unknown) {
+  const failure = classifyPublicApiError(err);
+  console.warn(
+    JSON.stringify({
+      event: 'doc-notices-fetch-failed',
+      status: failure.status ?? null,
+      code: failure.code ?? null,
+      detail: err instanceof Error ? err.message : String(err),
+    }),
+  );
+}
+
+async function withPageRetries<Page>(
+  read: () => Promise<Page>,
+  signal: AbortSignal | undefined,
+): Promise<Page> {
+  for (let tried = 1; ; tried++) {
+    try {
+      signal?.throwIfAborted();
+      return await read();
+    } catch (err) {
+      const { source, status } = classifyPublicApiError(err);
+      const transient = isTransientFailure({ status: status ?? null, source });
+      if (signal?.aborted || tried >= DOC_NOTICES_PAGE_TRIES || !transient) throw err;
+      await abortableDelay(DOC_NOTICES_PAGE_RETRY_MS, signal);
     }
-    return parsed.data.notices;
-  } catch (err) {
-    console.warn(
-      JSON.stringify({
-        event: 'doc-notices-fetch-failed',
-        status: null,
-        detail: err instanceof Error ? err.message : String(err),
-      }),
-    );
-    return null;
   }
 }
 
-export async function dismissDocNotice(docName: string, id: string): Promise<boolean> {
+async function readDocNotices(signal?: AbortSignal): Promise<DocNoticesRead | null> {
+  const notices: DocNoticeListed[] = [];
+  let answered = false;
   try {
-    const res = await fetch('/api/doc-notices/dismiss', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ docName, id }),
-      signal: AbortSignal.timeout(DOC_NOTICES_REQUEST_TIMEOUT_MS),
-    });
-    const parsed = DismissDocNoticeSuccessSchema.safeParse(await res.json().catch(() => null));
-    return res.ok && parsed.success;
+    const api = await connectDocNoticesApi();
+    if (api === undefined) return { notices, complete: true };
+    const pages = paginate(
+      async (input) => {
+        const page = await withPageRetries(
+          () => api.docNotices.list(input, signal === undefined ? {} : { signal }),
+          signal,
+        );
+        answered = true;
+        return page;
+      },
+      { limit: PAGE_LIMIT_MAX },
+    );
+    for await (const notice of pages) notices.push(notice);
+    return { notices, complete: true };
+  } catch (err) {
+    if (signal?.aborted) return null;
+    warnNoticesUnread(err);
+    return answered ? { notices, complete: false } : null;
+  }
+}
+
+export async function fetchDocNotices(): Promise<DocNoticeListed[] | null> {
+  const read = await readDocNotices();
+  return read?.complete ? read.notices : null;
+}
+
+export async function dismissDocNotice(documentPath: string, id: string): Promise<boolean> {
+  try {
+    const api = await connectDocNoticesApi();
+    if (api === undefined) return false;
+    const { dismissed } = await api.docNotices.dismiss({ path: documentPath, id });
+    return dismissed;
   } catch (err) {
     console.warn(
       JSON.stringify({
@@ -58,79 +104,152 @@ export async function dismissDocNotice(docName: string, id: string): Promise<boo
   }
 }
 
-type NoticesByDocName = ReadonlyMap<string, readonly DocNoticeWire[]>;
+interface NoticesByPath {
+  readonly known: ReadonlyMap<string, readonly KnownDocNotice[]>;
+  readonly unknownPaths: ReadonlySet<string | null>;
+}
 
 interface DocNoticesContextValue {
-  byDocName: NoticesByDocName;
-  dismiss: (notice: DocNoticeWire) => void;
+  byPath: NoticesByPath;
+  dismiss: (notice: KnownDocNotice) => void;
 }
 
 const DocNoticesContext = createContext<DocNoticesContextValue | null>(null);
 
-const NO_NOTICES: readonly DocNoticeWire[] = [];
+const NO_NOTICES: readonly KnownDocNotice[] = [];
 
-function indexByDocName(notices: readonly DocNoticeWire[]): NoticesByDocName {
-  const byDocName = new Map<string, DocNoticeWire[]>();
-  for (const notice of notices) {
-    const forDoc = byDocName.get(notice.docName) ?? [];
-    forDoc.push(notice);
-    byDocName.set(notice.docName, forDoc);
-  }
-  for (const forDoc of byDocName.values()) {
-    forDoc.sort((a, b) => Number(b.kind === 'save-held') - Number(a.kind === 'save-held'));
-  }
-  return byDocName;
+function heldNoticeFirst(a: KnownDocNotice, b: KnownDocNotice): number {
+  return Number(b.kind === 'save_held') - Number(a.kind === 'save_held');
 }
 
-export function DocNoticesProvider({ children }: { children: ReactNode }) {
-  const [byDocName, setByDocName] = useState<NoticesByDocName>(() => new Map());
-  const latestRequestId = useRef(0);
+function latestEventFirst(a: KnownDocNotice, b: KnownDocNotice): number {
+  return heldNoticeFirst(a, b) || compareTimes(b.lastAt, a.lastAt);
+}
 
-  function refresh() {
-    const requestId = ++latestRequestId.current;
-    void fetchDocNotices().then((notices) => {
-      if (notices === null || requestId !== latestRequestId.current) return;
-      setByDocName(indexByDocName(notices));
-    });
+function withNoticesRead(shown: NoticesByPath, read: readonly KnownDocNotice[]): KnownDocNotice[] {
+  const readIds = new Set(read.map((notice) => notice.id));
+  return [...[...shown.known.values()].flat().filter((notice) => !readIds.has(notice.id)), ...read];
+}
+
+function indexByPath(
+  notices: readonly KnownDocNotice[],
+  unknownPaths: ReadonlySet<string | null>,
+): NoticesByPath {
+  const byPath = new Map<string, KnownDocNotice[]>();
+  for (const notice of notices) {
+    const forDoc = byPath.get(notice.path) ?? [];
+    forDoc.push(notice);
+    byPath.set(notice.path, forDoc);
   }
+  for (const forDoc of byPath.values()) {
+    forDoc.sort(latestEventFirst);
+  }
+  return { known: byPath, unknownPaths };
+}
 
-  function dismiss(notice: DocNoticeWire) {
-    latestRequestId.current++;
-    setByDocName((previous) => {
-      const next = new Map(previous);
-      const remaining = (next.get(notice.docName) ?? NO_NOTICES).filter(
+export function DocNoticesProvider({
+  children,
+  enabled = true,
+}: {
+  children: ReactNode;
+  enabled?: boolean;
+}) {
+  return enabled ? (
+    <BrainDocNoticesProvider>{children}</BrainDocNoticesProvider>
+  ) : (
+    <DocNoticesContext value={null}>{children}</DocNoticesContext>
+  );
+}
+
+function noticeReader(publish: (update: (shown: NoticesByPath) => NoticesByPath) => void) {
+  let reading: AbortController | null = null;
+  let stopped = false;
+  const dismissing = new Set<string>();
+  const refresh = (): void => {
+    if (stopped) return;
+    reading?.abort();
+    const current = new AbortController();
+    reading = current;
+    void readDocNotices(current.signal).then((read) => {
+      if (read === null || current.signal.aborted) return;
+      const notices = knownRows(read.notices).filter((notice) => !dismissing.has(notice.id));
+      const paths = new Set<string | null>();
+      for (const notice of read.notices) {
+        if (notice.kind !== 'unknown') continue;
+        const path = notice.raw.path;
+        paths.add(typeof path === 'string' && path.length > 0 ? path : null);
+      }
+      publish((shown) =>
+        read.complete
+          ? indexByPath(notices, paths)
+          : indexByPath(
+              withNoticesRead(shown, notices),
+              new Set([...shown.unknownPaths, ...paths]),
+            ),
+      );
+    });
+  };
+  const dismissed = (notice: KnownDocNotice, settle: Promise<boolean>) => {
+    dismissing.add(notice.id);
+    void settle.then(() => {
+      dismissing.delete(notice.id);
+      refresh();
+    });
+  };
+  const start = () => {
+    stopped = false;
+    refresh();
+  };
+  const stop = () => {
+    stopped = true;
+    reading?.abort();
+  };
+  return { start, refresh, stop, dismissed };
+}
+
+function BrainDocNoticesProvider({ children }: { children: ReactNode }) {
+  const [byPath, setByPath] = useState<NoticesByPath>(() => indexByPath([], new Set()));
+  const [reader] = useState(() => noticeReader(setByPath));
+
+  function dismiss(notice: KnownDocNotice) {
+    setByPath((previous) => {
+      const next = new Map(previous.known);
+      const remaining = (next.get(notice.path) ?? NO_NOTICES).filter(
         (shown) => shown.id !== notice.id,
       );
-      if (remaining.length === 0) next.delete(notice.docName);
-      else next.set(notice.docName, remaining);
-      return next;
+      if (remaining.length === 0) next.delete(notice.path);
+      else next.set(notice.path, remaining);
+      return { ...previous, known: next };
     });
-    void dismissDocNotice(notice.docName, notice.id).then((dismissed) => {
-      if (!dismissed) refresh();
-    });
+    reader.dismissed(notice, dismissDocNotice(notice.path, notice.id));
   }
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh is intentionally stable (defined in hook scope)
   useEffect(() => {
-    refresh();
-    const unsubscribeChannels = subscribeToDocumentsChanged((channels) => {
-      if (channels.includes('sync-status')) refresh();
+    reader.start();
+    const unsubscribe = subscribeToDocumentsChanged((channels) => {
+      if (channels.includes('sync-status')) reader.refresh();
     });
-    const unsubscribeBranch = subscribeToBranchChanged(() => refresh());
     return () => {
-      unsubscribeChannels();
-      unsubscribeBranch();
+      unsubscribe();
+      reader.stop();
     };
-  }, []);
+  }, [reader]);
 
-  return <DocNoticesContext value={{ byDocName, dismiss }}>{children}</DocNoticesContext>;
+  return <DocNoticesContext value={{ byPath, dismiss }}>{children}</DocNoticesContext>;
 }
 
-export function useDocNotices(docName: string | null): {
-  notices: readonly DocNoticeWire[];
-  dismiss: (notice: DocNoticeWire) => void;
+export function useDocNotices(documentPath: string | null): {
+  notices: readonly KnownDocNotice[];
+  hasUnknownNotice: boolean;
+  dismiss: (notice: KnownDocNotice) => void;
 } {
   const value = use(DocNoticesContext);
-  if (value === null || docName === null) return { notices: NO_NOTICES, dismiss: () => {} };
-  return { notices: value.byDocName.get(docName) ?? NO_NOTICES, dismiss: value.dismiss };
+  if (value === null || documentPath === null)
+    return { notices: NO_NOTICES, hasUnknownNotice: false, dismiss: () => {} };
+  const { known, unknownPaths } = value.byPath;
+  return {
+    notices: known.get(documentPath) ?? NO_NOTICES,
+    hasUnknownNotice: unknownPaths.has(null) || unknownPaths.has(documentPath),
+    dismiss: value.dismiss,
+  };
 }

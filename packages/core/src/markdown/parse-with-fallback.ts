@@ -4,7 +4,15 @@ import {
   incrementWholeDocBudgetFallback,
   incrementWholeDocFallback,
 } from '../metrics/parse-health.ts';
-import { findFencedRegions, isInsideFence } from './fence-regions.ts';
+import {
+  carriedLeadingEmpties,
+  LEADING_LINE_BREAKS_RE,
+  MIN_CARRIED_TRAILING_EMPTIES,
+  splitUncarriedDocHead,
+  type UncarriedDocHead,
+} from './doc-edge-blank-runs.ts';
+import { findFencedRegions, isInsideFence, type SortedRegions } from './fence-regions.ts';
+import { blankLineParagraphCount } from './interior-blank-runs.ts';
 import { hoistRefDefs } from './ref-def-hoist.ts';
 
 export const MAX_SPLIT_DEPTH = 20;
@@ -15,32 +23,27 @@ interface ParseWithFallbackOptions {
   parse: ParseFn;
 }
 
-const MAX_PARSE_WALLCLOCK_MS = 500;
-const MAX_TOTAL_PARSE_CALLS = 1000;
+export const MAX_FALLBACK_PARSE_CHARS = 256 * 1024;
+export const MAX_TOTAL_PARSE_CALLS = 1000;
+
+const BUDGET_EXHAUSTED = 'parse budget exhausted';
 
 interface ParseBudget {
-  startMs: number;
   calls: number;
+  reparsedChars: number;
 }
 
 export function parseWithFallback(source: string, opts: ParseWithFallbackOptions): JSONContent {
-  const budget: ParseBudget = {
-    startMs:
-      typeof performance !== 'undefined' && typeof performance.now === 'function'
-        ? performance.now()
-        : Date.now(),
-    calls: 0,
-  };
-  return parseRecursive(source, opts.parse, 0, budget);
+  return parseRecursive(source, opts.parse, 0, { calls: 0, reparsedChars: 0 });
 }
 
 function budgetExhausted(budget: ParseBudget): boolean {
-  if (budget.calls >= MAX_TOTAL_PARSE_CALLS) return true;
-  const now =
-    typeof performance !== 'undefined' && typeof performance.now === 'function'
-      ? performance.now()
-      : Date.now();
-  return now - budget.startMs >= MAX_PARSE_WALLCLOCK_MS;
+  return budget.calls >= MAX_TOTAL_PARSE_CALLS || budget.reparsedChars >= MAX_FALLBACK_PARSE_CHARS;
+}
+
+function chargeBudget(budget: ParseBudget, parsedSource: string, isFirstParse: boolean): void {
+  budget.calls += 1;
+  if (!isFirstParse) budget.reparsedChars += parsedSource.length;
 }
 
 const MAX_ERROR_MESSAGE_LEN = 500;
@@ -64,108 +67,163 @@ export function parseRecursive(
   parse: ParseFn,
   depth: number,
   budget?: ParseBudget,
+  hoistedRefDefs = '',
 ): JSONContent {
   if (depth > MAX_SPLIT_DEPTH) {
     incrementWholeDocFallback();
     console.warn(
       JSON.stringify({ event: 'mdx-whole-doc-fallback', reason: 'MAX_SPLIT_DEPTH exceeded' }),
     );
-    return wholeDocRawText(source);
+    return rawSourceDoc(source, 'MAX_SPLIT_DEPTH exceeded');
   }
 
+  const parseInput = hoistedRefDefs + source;
   if (budget) {
     if (budgetExhausted(budget)) {
-      incrementWholeDocBudgetFallback();
-      console.warn(
-        JSON.stringify({
-          event: 'mdx-whole-doc-fallback',
-          reason: 'parse budget exhausted',
-          calls: budget.calls,
-        }),
-      );
-      return wholeDocRawText(source);
+      warnBudgetExhausted(budget);
+      return rawSourceDoc(source, BUDGET_EXHAUSTED);
     }
-    budget.calls += 1;
+    chargeBudget(budget, parseInput, depth === 0);
   }
 
   try {
-    return parse(source);
+    return parseCarryingDefinitions(parse, parseInput, hoistedRefDefs);
   } catch (e: unknown) {
-    const offset = extractErrorOffset(e);
-    const payload = errorPayload(e);
-    if (offset === undefined) {
-      if (depth === 0) {
-        const perBlock = tryPerBlockFallback(source, parse, e, budget);
-        if (perBlock) return perBlock;
-      }
-      incrementWholeDocFallback();
-      console.warn(
-        JSON.stringify({
-          event: 'mdx-whole-doc-fallback',
-          reason: payload.message,
-          error: payload,
-        }),
-      );
-      return wholeDocRawText(source);
-    }
+    if (depth > 0) return recoverFromParseError(source, parse, depth, e, budget, hoistedRefDefs);
+    const head = splitUncarriedDocHead(source);
+    return withUncarriedDocHead(
+      recoverFromParseError(source.slice(head.bom.length), parse, depth, e, budget, hoistedRefDefs),
+      head,
+    );
+  }
+}
 
-    incrementBlockFallback();
+function recoverFromParseError(
+  source: string,
+  parse: ParseFn,
+  depth: number,
+  err: unknown,
+  budget: ParseBudget | undefined,
+  hoistedRefDefs: string,
+): JSONContent {
+  const inputOffset = extractErrorOffset(err);
+  const payload = errorPayload(err);
+  if (inputOffset === undefined) {
+    if (depth === 0) {
+      const perBlock = tryPerBlockFallback(source, parse, err, budget);
+      if (perBlock) return perBlock;
+    }
+    incrementWholeDocFallback();
     console.warn(
       JSON.stringify({
-        event: 'mdx-block-fallback',
-        offset,
+        event: 'mdx-whole-doc-fallback',
         reason: payload.message,
         error: payload,
       }),
     );
-
-    try {
-      const region = findFallbackRegion(source, offset);
-      const brokenSrc = source.slice(region.start, region.end);
-      const beforeSrc = source.slice(0, region.start).replace(/\n+$/, '');
-      const afterSrc = source.slice(region.end).replace(/^\n+/, '');
-
-      const beforeDoc = beforeSrc.trim()
-        ? parseRecursive(beforeSrc, parse, depth + 1, budget)
-        : { type: 'doc' as const, content: [] };
-      const afterDoc = afterSrc.trim()
-        ? parseRecursive(hoistRefDefs(beforeSrc) + afterSrc, parse, depth + 1, budget)
-        : { type: 'doc' as const, content: [] };
-
-      const fallbackNode: JSONContent = {
-        type: 'rawMdxFallback',
-        attrs: {
-          reason: payload.message,
-          originalSpan: { start: region.start, end: region.end },
-        },
-        content: brokenSrc ? [{ type: 'text', text: brokenSrc }] : [],
-      };
-
-      const merged: JSONContent[] = [
-        ...((beforeDoc.content as JSONContent[]) ?? []),
-        fallbackNode,
-        ...((afterDoc.content as JSONContent[]) ?? []),
-      ];
-
-      return {
-        type: 'doc',
-        content: merged.length > 0 ? merged : [{ type: 'paragraph', content: [] }],
-      };
-    } catch (recoveryErr) {
-      incrementWholeDocFallback();
-      const recoveryPayload = errorPayload(recoveryErr);
-      console.warn(
-        JSON.stringify({
-          event: 'mdx-whole-doc-fallback',
-          reason: `Recovery failed: ${recoveryPayload.message}`,
-          recoveryPath: 'block-split-then-rejoin',
-          error: recoveryPayload,
-          originalError: payload,
-        }),
-      );
-      return wholeDocRawText(source);
-    }
+    return rawSourceDoc(source, payload.message);
   }
+
+  const offset = inputOffset - hoistedRefDefs.length;
+  incrementBlockFallback();
+  console.warn(
+    JSON.stringify({
+      event: 'mdx-block-fallback',
+      offset,
+      reason: payload.message,
+      error: payload,
+    }),
+  );
+
+  try {
+    const region = findFallbackRegion(source, offset);
+    const brokenSrc = source.slice(region.start, region.end);
+    const beforeRaw = source.slice(0, region.start);
+    const afterRaw = source.slice(region.end);
+    const beforeSrc = beforeRaw.replace(/(?<!\n)\n+$/, '');
+    const afterSrc = afterRaw.replace(/^(?:\r?\n)+/, '');
+
+    const beforeContent = beforeSrc.trim()
+      ? [
+          ...(parseRecursive(beforeSrc, parse, depth + 1, budget, hoistedRefDefs).content ?? []),
+          ...blankParagraphs(blankLineParagraphCount(beforeRaw.slice(beforeSrc.length))),
+        ]
+      : blankParagraphs(carriedLeadingEmpties(beforeRaw));
+    const afterContent = afterSrc.trim()
+      ? [
+          ...blankParagraphs(
+            blankLineParagraphCount(afterRaw.slice(0, afterRaw.length - afterSrc.length)),
+          ),
+          ...(parseRecursive(
+            afterSrc,
+            parse,
+            depth + 1,
+            budget,
+            hoistedRefDefs + hoistRefDefs(beforeSrc),
+          ).content ?? []),
+        ]
+      : blankParagraphs(trailingBlankParagraphCount(afterRaw));
+
+    const fallbackNode = rawFallbackNode(brokenSrc, region.start, region.end, payload.message);
+
+    const merged: JSONContent[] = [...beforeContent, fallbackNode, ...afterContent];
+
+    return {
+      type: 'doc',
+      content: merged.length > 0 ? merged : [{ type: 'paragraph', content: [] }],
+    };
+  } catch (recoveryErr) {
+    incrementWholeDocFallback();
+    const recoveryPayload = errorPayload(recoveryErr);
+    console.warn(
+      JSON.stringify({
+        event: 'mdx-whole-doc-fallback',
+        reason: `Recovery failed: ${recoveryPayload.message}`,
+        recoveryPath: 'block-split-then-rejoin',
+        error: recoveryPayload,
+        originalError: payload,
+      }),
+    );
+    return rawSourceDoc(source, `Recovery failed: ${recoveryPayload.message}`);
+  }
+}
+
+function rawBlockOpensWith(doc: JSONContent, text: string): boolean {
+  const first = doc.content?.[0];
+  return first?.type === 'rawMdxFallback' && first.content?.[0]?.text?.startsWith(text) === true;
+}
+
+function withUncarriedDocHead(doc: JSONContent, head: UncarriedDocHead): JSONContent {
+  const leading =
+    head.leading === '\n' && !rawBlockOpensWith(doc, head.leading) ? head.leading : '';
+  if (head.bom === '' && leading === '') return doc;
+  return {
+    ...doc,
+    attrs: {
+      ...doc.attrs,
+      sourceDocBoundary: {
+        ...(head.bom !== '' ? { bom: true } : {}),
+        ...(leading !== '' ? { leading } : {}),
+      },
+    },
+  };
+}
+
+function parseCarryingDefinitions(
+  parse: ParseFn,
+  parseInput: string,
+  hoistedRefDefs: string,
+): JSONContent {
+  const doc = parse(parseInput);
+  if (!hoistedRefDefs) return doc;
+  const carried = (parse(hoistedRefDefs).content ?? []).filter(
+    (node) => node.type !== 'paragraph' || (node.content?.length ?? 0) > 0,
+  );
+  const content = doc.content ?? [];
+  if (JSON.stringify(content.slice(0, carried.length)) === JSON.stringify(carried)) {
+    return { ...doc, content: content.slice(carried.length) };
+  }
+  return parse(parseInput.slice(hoistedRefDefs.length));
 }
 
 interface VFilePlace {
@@ -191,22 +249,33 @@ interface Region {
   end: number;
 }
 
-function nearestBlankLineBefore(src: string, offset: number): number | null {
+function blankLineSpans(src: string): Region[] {
   const BLANK_RE = /\n\s*\n/g;
-  let best: number | null = null;
-  for (const match of src.matchAll(BLANK_RE)) {
-    if (match.index >= offset) break;
-    best = match.index + match[0].length;
-  }
-  return best;
+  return Array.from(src.matchAll(BLANK_RE), (match) => ({
+    start: match.index,
+    end: match.index + match[0].length,
+  }));
 }
 
-function nearestBlankLineAfter(src: string, offset: number): number | null {
-  const BLANK_RE = /\n\s*\n/g;
-  for (const match of src.matchAll(BLANK_RE)) {
-    if (match.index >= offset) return match.index;
+function firstSpanFrom(spans: Region[], offset: number): number {
+  let lo = 0;
+  let hi = spans.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (spans[mid].start >= offset) hi = mid;
+    else lo = mid + 1;
   }
-  return null;
+  return lo;
+}
+
+function nearestBlankLineBefore(spans: Region[], offset: number): number | null {
+  const next = firstSpanFrom(spans, offset);
+  return next > 0 ? spans[next - 1].end : null;
+}
+
+function nearestBlankLineAfter(spans: Region[], offset: number): number | null {
+  const next = firstSpanFrom(spans, offset);
+  return next < spans.length ? spans[next].start : null;
 }
 
 export interface TagEvent {
@@ -223,94 +292,141 @@ interface FallbackRegion {
 }
 
 const MAX_TAG_SCAN_SPAN = 32 * 1024;
+const TAG_START_RE = /<(\/?)([A-Z][A-Za-z0-9.]*)/g;
 
-export function scanTagEvents(src: string, fences: Array<[number, number]>): TagEvent[] {
-  const events: TagEvent[] = [];
-  const TAG_START_RE = /<(\/?)([A-Z][A-Za-z0-9.]*)/g;
+interface PendingTags {
+  first: number;
+  last: number;
+}
 
-  for (const match of src.matchAll(TAG_START_RE)) {
-    const tagStartPos = match.index;
-    if (isInsideFence(tagStartPos, fences)) continue;
+function tagEnds(src: string): Uint32Array {
+  const starts = new RegExp(TAG_START_RE);
+  let count = 0;
+  while (starts.test(src)) count++;
 
-    const isClose = match[1] === '/';
-    const name = match[2];
-    const scanStart = tagStartPos + match[0].length;
-    const scanEnd = Math.min(src.length, scanStart + MAX_TAG_SCAN_SPAN);
-    let inDoubleQuote = false;
-    let braceDepth = 0;
-    let terminatorPos = -1;
-    let isSelfClosing = false;
+  const ends = new Uint32Array(count);
+  if (count === 0) return ends;
+  const nextTag = new Uint32Array(count);
+  const primary = { level: 0, pending: new Map<number, PendingTags>() };
+  const secondary = { level: 0, pending: new Map<number, PendingTags>() };
+  let unquoted = primary;
 
-    for (let i = scanStart; i < scanEnd; i++) {
-      const ch = src[i];
-      if (inDoubleQuote) {
-        if (ch === '"') inDoubleQuote = false;
-        if (ch === '\\' && i + 1 < scanEnd) i++;
-        continue;
-      }
-      if (ch === '"') {
-        inDoubleQuote = true;
-        continue;
-      }
-      if (ch === '{') {
-        braceDepth++;
-        continue;
-      }
-      if (ch === '}' && braceDepth > 0) {
-        braceDepth--;
-        continue;
-      }
-      if (braceDepth > 0) continue;
-      if (ch === '>') {
-        terminatorPos = i;
-        if (i > 0 && src[i - 1] === '/') isSelfClosing = true;
-        break;
-      }
-    }
-
-    if (terminatorPos === -1) continue;
-
-    const tagEnd = terminatorPos + 1;
-
-    if (isClose) {
-      events.push({ kind: 'close', name, start: tagStartPos, end: tagEnd });
-    } else if (isSelfClosing) {
-      events.push({ kind: 'self-close', name, start: tagStartPos, end: tagEnd });
+  function joinPendingTags(
+    pending: Map<number, PendingTags>,
+    level: number,
+    first: number,
+    last: number,
+  ): void {
+    const group = pending.get(level);
+    if (group) {
+      nextTag[group.last] = first;
+      group.last = last;
     } else {
-      events.push({ kind: 'open', name, start: tagStartPos, end: tagEnd });
+      pending.set(level, { first, last });
     }
   }
 
+  let index = 0;
+  let tagStart = starts.exec(src)?.index;
+  for (let pos = 0; pos < src.length; pos++) {
+    const ch = src[pos];
+    const { level, pending } = unquoted;
+    if (pos === tagStart) {
+      joinPendingTags(pending, level, index, index);
+      index++;
+      tagStart = starts.exec(src)?.index;
+    } else if (ch === '"') {
+      let slashes = 0;
+      while (src[pos - slashes - 1] === '\\') slashes++;
+      if (slashes % 2 === 0) {
+        unquoted = unquoted === primary ? secondary : primary;
+        continue;
+      }
+      for (const [startLevel, tags] of secondary.pending) {
+        const depth = secondary.level - startLevel;
+        joinPendingTags(primary.pending, primary.level - depth, tags.first, tags.last);
+      }
+      secondary.pending.clear();
+      unquoted = secondary;
+    } else if (ch === '{') {
+      unquoted.level++;
+    } else if (ch === '}') {
+      unquoted.level--;
+      const atZero = pending.get(level);
+      if (atZero) {
+        pending.delete(level);
+        joinPendingTags(pending, unquoted.level, atZero.first, atZero.last);
+      }
+    } else if (ch === '>') {
+      const group = pending.get(level);
+      if (!group) continue;
+      for (let i = group.first; ; i = nextTag[i]) {
+        ends[i] = pos + 1;
+        if (i === group.last) break;
+      }
+      pending.delete(level);
+    }
+  }
+  return ends;
+}
+
+export function scanTagEvents(src: string, fences: SortedRegions): TagEvent[] {
+  const events: TagEvent[] = [];
+  const ends = tagEnds(src);
+  let index = 0;
+  let fence = 0;
+  for (const match of src.matchAll(TAG_START_RE)) {
+    const start = match.index;
+    const end = ends[index++];
+    if (!end || end > start + match[0].length + MAX_TAG_SCAN_SPAN) continue;
+    while (fence < fences.length && fences[fence][1] <= start) fence++;
+    if (fence < fences.length && fences[fence][0] <= start) continue;
+
+    const kind = match[1] === '/' ? 'close' : src[end - 2] === '/' ? 'self-close' : 'open';
+    events.push({ kind, name: match[2], start, end });
+  }
   return events;
 }
 
 export function enumerateFallbackRegions(src: string): FallbackRegion[] {
+  return fallbackRegionsOver(src, blankLineSpans(src));
+}
+
+function fallbackRegionsOver(src: string, blankLines: Region[]): FallbackRegion[] {
   const fences = findFencedRegions(src);
   const events = scanTagEvents(src, fences);
-  const stack: TagEvent[] = [];
+  const stack: { open: TagEvent; indices: number[]; blankCap: number }[] = [];
+  let blank = 0;
+  const openIndices = new Map<string, number[]>();
   const regions: FallbackRegion[] = [];
 
   for (const ev of events) {
     if (ev.kind === 'self-close') continue;
 
     if (ev.kind === 'open') {
-      stack.push(ev);
+      let indices = openIndices.get(ev.name);
+      if (!indices) {
+        indices = [];
+        openIndices.set(ev.name, indices);
+      }
+      indices.push(stack.length);
+      while (blank < blankLines.length && blankLines[blank].start < ev.start) blank++;
+      const blankCap = blank < blankLines.length ? blankLines[blank].start : src.length;
+      stack.push({ open: ev, indices, blankCap });
       continue;
     }
 
-    let matchIdx = -1;
-    for (let i = stack.length - 1; i >= 0; i--) {
-      if (stack[i].name === ev.name) {
-        matchIdx = i;
+    const matchIdx = openIndices.get(ev.name)?.at(-1);
+    if (matchIdx === undefined) continue;
+
+    for (let i = stack.length - 1; i >= matchIdx; i--) {
+      const { open, indices, blankCap } = stack[i];
+      indices.pop();
+      if (indices.length === 0) openIndices.delete(open.name);
+      if (i === matchIdx) {
+        regions.push({ start: open.start, end: ev.end, source: 'pair' });
         break;
       }
-    }
-
-    if (matchIdx === -1) continue;
-
-    for (let i = stack.length - 1; i > matchIdx; i--) {
-      const open = stack[i];
-      const blankCap = nearestBlankLineAfter(src, open.start) ?? src.length;
       regions.push({
         start: open.start,
         end: Math.min(ev.start, blankCap),
@@ -318,20 +434,13 @@ export function enumerateFallbackRegions(src: string): FallbackRegion[] {
       });
     }
 
-    regions.push({
-      start: stack[matchIdx].start,
-      end: ev.end,
-      source: 'pair',
-    });
-
     stack.length = matchIdx;
   }
 
-  for (const open of stack) {
-    const blankCap = nearestBlankLineAfter(src, open.start) ?? src.length;
+  for (const { open, blankCap } of stack) {
     regions.push({
       start: open.start,
-      end: Math.min(src.length, blankCap),
+      end: blankCap,
       source: 'unmatched',
     });
   }
@@ -340,7 +449,8 @@ export function enumerateFallbackRegions(src: string): FallbackRegion[] {
 }
 
 function findFallbackRegion(src: string, errorOffset: number): Region {
-  const regions = enumerateFallbackRegions(src);
+  const blankLines = blankLineSpans(src);
+  const regions = fallbackRegionsOver(src, blankLines);
 
   let best: FallbackRegion | null = null;
   for (const r of regions) {
@@ -350,8 +460,8 @@ function findFallbackRegion(src: string, errorOffset: number): Region {
   }
   if (best) return { start: best.start, end: best.end };
 
-  const blockStart = nearestBlankLineBefore(src, errorOffset) ?? 0;
-  const blockEnd = nearestBlankLineAfter(src, errorOffset) ?? src.length;
+  const blockStart = nearestBlankLineBefore(blankLines, errorOffset) ?? 0;
+  const blockEnd = nearestBlankLineAfter(blankLines, errorOffset) ?? src.length;
   return { start: blockStart, end: blockEnd };
 }
 
@@ -363,24 +473,26 @@ interface SourceBlock {
 
 function splitSourceIntoBlocks(source: string): SourceBlock[] {
   const fences = findFencedRegions(source);
-  const BLANK_RE = /\n[ \t]*\n/g;
-  const boundaries: number[] = [0];
-  for (const match of source.matchAll(BLANK_RE)) {
-    const blankStart = match.index;
-    if (isInsideFence(blankStart, fences)) continue;
-    boundaries.push(blankStart + match[0].length);
-  }
-  boundaries.push(source.length);
+  const BLANK_RUN_RE = /\n(?:[ \t]*\n)+/g;
   const blocks: SourceBlock[] = [];
-  for (let i = 0; i < boundaries.length - 1; i++) {
-    const start = boundaries[i];
-    const end = boundaries[i + 1];
-    if (end <= start) continue;
-    const src = source.slice(start, end);
-    if (!src.trim()) continue;
-    blocks.push({ src, start, end });
+  let start = 0;
+  for (const match of source.matchAll(BLANK_RUN_RE)) {
+    const runEnd = match.index + match[0].length;
+    if (runEnd === source.length || isInsideFence(match.index, fences)) continue;
+    blocks.push({ src: source.slice(start, match.index), start, end: match.index });
+    start = runEnd;
   }
-  return blocks;
+  blocks.push({ src: source.slice(start), start, end: source.length });
+  return blocks.filter((block) => block.src.trim());
+}
+
+function blankParagraphs(count: number): JSONContent[] {
+  return Array.from({ length: count }, () => ({ type: 'paragraph' }));
+}
+
+function trailingBlankParagraphCount(tail: string): number {
+  const empties = tail.length - 1;
+  return /^\n+$/.test(tail) && empties >= MIN_CARRIED_TRAILING_EMPTIES ? empties : 0;
 }
 
 function tryPerBlockFallback(
@@ -392,17 +504,38 @@ function tryPerBlockFallback(
   const blocks = splitSourceIntoBlocks(source);
   if (blocks.length < 2) return null;
 
-  const merged: JSONContent[] = [];
+  const gap = LEADING_LINE_BREAKS_RE.exec(source)?.[0] ?? '';
+  const leading = carriedLeadingEmpties(gap);
+  const first = blocks[0];
+  if (leading > 0 && first.start < gap.length) {
+    first.src = source.slice(gap.length, first.end);
+    first.start = gap.length;
+  }
+  const merged = blankParagraphs(leading);
+  const originalMsg = (originalErr as Error)?.message?.slice(0, 160) ?? 'unknown';
   let anySucceeded = false;
-  let anyFailed = false;
   let hoistedRefDefs = '';
 
-  for (const block of blocks) {
-    if (budget && budgetExhausted(budget)) break;
-    if (budget) budget.calls += 1;
+  for (const [index, block] of blocks.entries()) {
+    const previous = blocks[index - 1];
+    if (previous) {
+      merged.push(
+        ...blankParagraphs(blankLineParagraphCount(source.slice(previous.end, block.start))),
+      );
+    }
+    if (budget && budgetExhausted(budget)) {
+      if (!anySucceeded) {
+        warnBudgetExhausted(budget, { originalError: originalMsg });
+        return rawSourceDoc(source, BUDGET_EXHAUSTED);
+      }
+      warnBudgetExhausted(budget, { offset: block.start, originalError: originalMsg });
+      merged.push(unparsedRemainder(source, block.start));
+      break;
+    }
     const blockSource = hoistedRefDefs + block.src;
+    if (budget) chargeBudget(budget, blockSource, false);
     try {
-      const blockResult = parse(blockSource);
+      const blockResult = parseCarryingDefinitions(parse, blockSource, hoistedRefDefs);
       const children = (blockResult.content as JSONContent[] | undefined) ?? [];
       hoistedRefDefs += hoistRefDefs(block.src);
       const nonEmpty = children.filter(
@@ -417,7 +550,6 @@ function tryPerBlockFallback(
     } catch (blockErr) {
       incrementBlockFallback();
       const blockMsg = (blockErr as Error)?.message?.slice(0, 200) ?? 'unknown block error';
-      const originalMsg = (originalErr as Error)?.message?.slice(0, 160) ?? 'unknown';
       console.warn(
         JSON.stringify({
           event: 'mdx-block-fallback',
@@ -427,34 +559,45 @@ function tryPerBlockFallback(
           blockErrorName: (blockErr as Error)?.name,
         }),
       );
-      merged.push({
-        type: 'rawMdxFallback',
-        attrs: {
-          reason: blockMsg,
-          originalSpan: { start: block.start, end: block.end },
-        },
-        content: [{ type: 'text', text: block.src }],
-      });
-      anyFailed = true;
+      merged.push(rawFallbackNode(block.src, block.start, block.end, blockMsg));
     }
   }
 
   if (!anySucceeded) return null;
-  if (!anyFailed) {
-    return {
-      type: 'doc',
-      content: merged.length > 0 ? merged : [{ type: 'paragraph', content: [] }],
-    };
-  }
   return {
     type: 'doc',
     content: merged.length > 0 ? merged : [{ type: 'paragraph', content: [] }],
   };
 }
 
-function wholeDocRawText(source: string): JSONContent {
+function warnBudgetExhausted(
+  budget: ParseBudget,
+  detail: { offset?: number; originalError?: string } = {},
+): void {
+  incrementWholeDocBudgetFallback();
+  console.warn(
+    JSON.stringify({
+      event: 'mdx-whole-doc-fallback',
+      reason: BUDGET_EXHAUSTED,
+      calls: budget.calls,
+      reparsedChars: budget.reparsedChars,
+      ...detail,
+    }),
+  );
+}
+
+function unparsedRemainder(source: string, start: number): JSONContent {
+  return rawFallbackNode(source.slice(start), start, source.length, BUDGET_EXHAUSTED);
+}
+
+export function rawSourceDoc(source: string, reason: string): JSONContent {
+  return { type: 'doc', content: [rawFallbackNode(source, 0, source.length, reason)] };
+}
+
+function rawFallbackNode(text: string, start: number, end: number, reason: string): JSONContent {
   return {
-    type: 'doc',
-    content: [{ type: 'paragraph', content: [{ type: 'text', text: source }] }],
+    type: 'rawMdxFallback',
+    attrs: { reason, originalSpan: { start, end } },
+    content: text ? [{ type: 'text', text }] : [],
   };
 }

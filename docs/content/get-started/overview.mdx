@@ -1,30 +1,117 @@
 ---
 title: Overview
 icon: LuBookOpen
-description: Beautiful, AI-native markdown editor for humans and agents. Build knowledge bases, LLM wikis, and agent 2nd brains.
+description: Create a collection of Markdown pages, invite teammates and connect AI tools.
 footer: false
 ---
 
-OpenKnowledge is an IDE for co-creating markdown-based knowledge bases and documents with the agents you already use.
+OpenKnowledge lets you and your AI tools work on the same Markdown pages. Keep a collection of pages, called a brain, on your computer or in the cloud.
 
 <AgentIcons />
 
-Available as a [desktop app](https://openknowledge.ai/download) for macOS 13 or later, Windows, and Linux — or as a local web app and CLI (any platform, including Intel Macs).
+<PublicInstall>
+
+[Download the desktop app](https://openknowledge.com/download) for macOS 13 or later on Apple Silicon, Windows or Linux. You can also [start in a browser](/docs/get-started/sign-up).
+
+</PublicInstall>
 
 ## Three layers
 
-OpenKnowledge is three layers working together: a WYSIWYG editor for you, MCP and skills for agents, and your markdown files underneath.
+Write in the editor, connect agents through MCP and keep the results as Markdown files.
 
 <LayerStack />
 
-## Additional Features
-- **[Skills Studio](../features/skills/index.mdx)**: write reusable instructions for your AI tools, or find a skill in the catalog.
-- **[Ask AI](../features/editor.mdx#ask-ai)** experience: chat with your agent **in app** without leaving OpenKnowledge, or hand the work to an external agent app or the built-in **[TUI](../features/editor.mdx#terminal)** in the desktop app.
-- Annotate your knowledge base with **[comments](../features/comments.mdx)**, then resolve them with AI.
-- **[Auto-sync](../features/git/sync.mdx)** knowledge base changes with your team using Git.
-- Explore your knowledge base through **[graph and wiki-link visualizations](../reference/core-concepts.md#links-and-backlinks)**.
-- [Connect to OpenKnowledge](../remote-control/connecting-agents.mdx) remotely from local agents, remote agents, or other devices.
+## Additional features
+
+- [Ask an agent](../features/editor.mdx#ask-ai) to edit a page or answer a question.
+- [Save a skill](../features/skills/index.mdx) to reuse instructions across tasks.
+- [Discuss a passage](../features/comments.mdx) with teammates.
+- [Follow backlinks](../reference/core-concepts.md#links-and-backlinks) to related pages.
 
 ## Where to start
 
 <WhereToStart />
+
+## Get started
+
+<Cards>
+  <Card title="Sign up and create a brain" href="/docs/get-started/sign-up">
+    Create your account, your first brain and your first page.
+  </Card>
+  <Card title="Desktop app" href="/docs/get-started/desktop-app">
+    <PublicOnly otherwise="Sign in and open a brain.">Download the app, sign in, and open a brain.</PublicOnly>
+  </Card>
+</Cards>
+
+## Use the app
+
+<Cards>
+  <Card title="Write and edit pages" href="/docs/app/edit-pages">
+    The editor, links between pages, and uploads.
+  </Card>
+  <Card title="Comments" href="/docs/app/comments">
+    Discuss a passage, mention people, and resolve threads.
+  </Card>
+  <Card title="Version history" href="/docs/app/version-history">
+    See who changed what, compare versions, and restore one.
+  </Card>
+  <Card title="Sync a folder" href="/docs/app/folder-sync">
+    Keep a brain in a folder on your computer.
+  </Card>
+</Cards>
+
+## Teams and sharing
+
+<Cards>
+  <Card title="Workspaces and members" href="/docs/teams/workspaces-and-members">
+    Choose who can read and edit each brain.
+  </Card>
+  <Card title="Share a page" href="/docs/teams/share-a-page">
+    Share one document, or publish a page.
+  </Card>
+  <Card title="Plans and billing" href="/docs/teams/plans-and-billing">
+    Plans, trials and seats.
+  </Card>
+</Cards>
+
+## Connect AI tools
+
+<Cards>
+  <Card title="Connect over MCP" href="/docs/ai-tools/connect-mcp">
+    Add OpenKnowledge to Claude, ChatGPT, Codex or Cursor and sign in.
+  </Card>
+  <Card title="What the connector can do" href="/docs/ai-tools/mcp-tools">
+    Common MCP tools, what they read and write, and what they send to OpenKnowledge.
+  </Card>
+  <Card title="The CLI" href="/docs/ai-tools/cli">
+    <PublicOnly otherwise="Sign in and work with a brain from a terminal.">Install `openknowledge`, sign in, and work with a brain from a terminal.</PublicOnly>
+  </Card>
+  <Card title="Use a brain as agent memory" href="/docs/ai-tools/agent-memory">
+    Have your AI tool read, save and search what it learns.
+  </Card>
+  <Card title="Guide for AI agents" href="/docs/ai-tools/agent-guide">
+    What a brain is for, and how an AI agent should write pages that people read.
+  </Card>
+</Cards>
+
+## Migrate
+
+<Cards>
+  <Card title="Upgrade from v0 to v1" href="/docs/migrate/v0-to-v1">
+    Choose a migration path and check what carries over.
+  </Card>
+  <Card title="From Notion" href="/docs/migrate/notion">
+    Export a Notion workspace, have an agent clean it up into a brain, and move it to the cloud.
+  </Card>
+</Cards>
+
+## Help
+
+<Cards>
+  <Card title="Troubleshooting" href="/docs/help/troubleshooting">
+    Sign-in issues, missing-brain errors, permission refusals and write conflicts.
+  </Card>
+  <Card title="Security and privacy" href="/docs/help/security-and-privacy">
+    Privacy policy, terms, data processing and the security contact.
+  </Card>
+</Cards>

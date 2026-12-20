@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createRequire } from 'node:module';
@@ -111,8 +112,8 @@ interface WorkerInternals {
   TimeoutManagerError: new (...args: never[]) => Error;
 }
 
-// UPSTREAM(@playwright/test@1.63.0): a worker fixture's setup and teardown draw down one shared slot object
-const PLAYWRIGHT_WORKER_INTERNALS_VERIFIED_AT = '1.63.0';
+// UPSTREAM(@playwright/test@1.65.0): a worker fixture's setup and teardown draw down one shared slot object
+const PLAYWRIGHT_WORKER_INTERNALS_VERIFIED_AT = '1.65.0';
 
 const WORKER_BUNDLE_PATH = 'lib/worker/workerProcessEntry.js';
 const WORKER_BUNDLE_MODULE = `playwright/${WORKER_BUNDLE_PATH}`;
@@ -1316,7 +1317,7 @@ describe('worker-server fixture budget guards', () => {
     await expect(
       checkApiConfig(deadURL, PROBE_TIGHT_BOUND_MS),
       'a probe handed a real bound must reach its own network failure, not the missing-bound refusal',
-    ).rejects.toThrow(/\/api\/config did not respond within/);
+    ).rejects.toThrow(/\/v1\/brains\/local\/bootstrap did not respond within/);
 
     await expect(
       checkCollabSync(await getFreePort(), undefined as unknown as number),
@@ -1455,7 +1456,7 @@ describe('worker-server fixture budget behaviour', () => {
     const { TimeoutManagerError } = workerInternals();
     const unboundURL = `http://${LOOPBACK}:${await getFreePort()}`;
     const child = spawnStubDevCommand(IMMEDIATELY_EXITING_DEV_COMMAND);
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await once(child, 'exit');
 
     const driven = await driveWorkerFixture(async (_deps, use) => {
       await waitForHttpReady(unboundURL, GENEROUS_READINESS_SHARE_MS, child);
@@ -1527,7 +1528,7 @@ interface BudgetWiringSite {
   requires: BudgetRequirement;
 }
 
-/* precedent #42: the load-bearing half of this call-site rule matches a reserve key found in
+/* precedent #lint-rules-are-oxlint-plugins: the load-bearing half of this call-site rule matches a reserve key found in
    source against the value of a runtime-imported WORKER_SERVER_BUDGET_RESERVES, which an oxlint
    visitor cannot reach, so the smallest alternative that keeps one enforcement path is this scan. */
 const BUDGET_WIRING_SITES: readonly BudgetWiringSite[] = [
@@ -2792,7 +2793,7 @@ describe('worker-server fixture budget wiring', () => {
 
     expect(
       resolved.filter((call) => call.site === API_CONFIG_PROBE_SITE).length,
-      'the /api/config probe inside waitForServerReady was not found, so nothing about its bound was checked',
+      'the /v1/brains/local/bootstrap probe inside waitForServerReady was not found, so nothing about its bound was checked',
     ).toBe(1);
     expect(
       resolved.filter((call) => call.site === COLLAB_SYNC_PROBE_SITE).length,
@@ -2801,11 +2802,11 @@ describe('worker-server fixture budget wiring', () => {
 
     expect(
       findingsAt(findings, API_CONFIG_PROBE_SITE),
-      `the /api/config probe must spend ${DECLARED_RESERVES_EXPORT}.${API_CONFIG_RESERVE_KEY}. Dropping the argument reaches no typecheck — the Playwright runner transforms this file without checking its types and the package program does not include it — so the reserve table would silently over-state what the fixture spends while every other budget assertion stayed green`,
+      `the /v1/brains/local/bootstrap probe must spend ${DECLARED_RESERVES_EXPORT}.${API_CONFIG_RESERVE_KEY}. Dropping the argument reaches no typecheck — the Playwright runner transforms this file without checking its types and the package program does not include it — so the reserve table would silently over-state what the fixture spends while every other budget assertion stayed green`,
     ).toEqual([]);
     expect(
       findingsAt(findings, COLLAB_SYNC_PROBE_SITE),
-      `the collab-sync probe must spend ${DECLARED_RESERVES_EXPORT}.${COLLAB_SYNC_RESERVE_KEY}, for the same reason as the /api/config probe. Its two stress-spec callers pass a bound of their own, so a bound omitted here is invisible to them as well`,
+      `the collab-sync probe must spend ${DECLARED_RESERVES_EXPORT}.${COLLAB_SYNC_RESERVE_KEY}, for the same reason as the /v1/brains/local/bootstrap probe. Its two stress-spec callers pass a bound of their own, so a bound omitted here is invisible to them as well`,
     ).toEqual([]);
   });
 
@@ -3864,14 +3865,32 @@ function onlyOneInClientBundle<T>(found: readonly T[], what: string): T {
 
 function bundledClient(bundle: SourceFile) {
   const classes = bundle.getDescendantsOfKind(SyntaxKind.ClassExpression);
-  const assignedTo = (binding: string): ClassExpression =>
-    onlyOneInClientBundle(
-      classes.filter(
-        (candidate) =>
-          candidate.getParentIfKind(SyntaxKind.BinaryExpression)?.getLeft().getText() === binding,
-      ),
-      `the class assigned to ${binding}`,
+  const classesAssignedTo = (binding: string): ClassExpression[] =>
+    classes.filter(
+      (candidate) =>
+        candidate.getParentIfKind(SyntaxKind.BinaryExpression)?.getLeft().getText() === binding,
     );
+  const aliasAssignments = bundle
+    .getDescendantsOfKind(SyntaxKind.BinaryExpression)
+    .filter(
+      (assignment) =>
+        assignment.getOperatorToken().getKind() === SyntaxKind.EqualsToken &&
+        assignment.getRight().getKind() === SyntaxKind.Identifier,
+    );
+  const assignedTo = (binding: string): ClassExpression => {
+    const direct = classesAssignedTo(binding);
+    if (direct.length > 0) return onlyOneInClientBundle(direct, `the class assigned to ${binding}`);
+    const alias = onlyOneInClientBundle(
+      aliasAssignments.filter((assignment) => assignment.getLeft().getText() === binding),
+      `the class assigned to ${binding}, directly or through one alias`,
+    )
+      .getRight()
+      .getText();
+    return onlyOneInClientBundle(
+      classesAssignedTo(alias),
+      `the class assigned to ${alias}, which ${binding} aliases`,
+    );
+  };
   const constructedIn = (scope: Node | undefined, what: string): ClassExpression =>
     assignedTo(
       locatedInClientBundle(
@@ -3897,8 +3916,29 @@ function bundledClient(bundle: SourceFile) {
       typeDispatch?.getProperty(type),
       `the class the client connection constructs for a ${type}`,
     );
+  const commaOperands = (expression: Node): Node[] => {
+    const sequence = expression.asKind(SyntaxKind.BinaryExpression);
+    return sequence?.getOperatorToken().getKind() === SyntaxKind.CommaToken
+      ? [...commaOperands(sequence.getLeft()), ...commaOperands(sequence.getRight())]
+      : [expression];
+  };
+  const baseClassBinding = (declaration: ClassExpression): string | undefined => {
+    const heritage = declaration.getExtends()?.getExpression();
+    const decoratorLowering = heritage?.asKind(SyntaxKind.ParenthesizedExpression)?.getExpression();
+    if (decoratorLowering === undefined) return heritage?.getText();
+    const steps = commaOperands(decoratorLowering);
+    const evaluatesTo = steps.at(-1);
+    const baseTempAssignment = steps
+      .map((step) => step.asKind(SyntaxKind.BinaryExpression))
+      .find(
+        (assignment) =>
+          assignment?.getOperatorToken().getKind() === SyntaxKind.EqualsToken &&
+          (assignment === evaluatesTo || assignment.getLeft().getText() === evaluatesTo?.getText()),
+      );
+    return (baseTempAssignment?.getRight() ?? decoratorLowering).getText();
+  };
   const prototypeMethods = (declaration: ClassExpression): ReadonlySet<string> => {
-    const base = declaration.getExtends()?.getExpression().getText();
+    const base = baseClassBinding(declaration);
     return new Set([
       ...declaration.getInstanceMethods().map((method) => method.getName()),
       ...(base === undefined ? [] : prototypeMethods(assignedTo(base))),

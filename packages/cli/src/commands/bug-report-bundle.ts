@@ -9,20 +9,32 @@ import {
   statSync,
 } from 'node:fs';
 import { freemem, type as osType, platform, release, totalmem, uptime } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import {
   ACP_LAUNCH_FAILURE_LOG,
+  BRAIN_DIAGNOSTIC_FILES,
+  type BundleLogSelection,
   type BundleManifest,
   type BundleRedaction,
-  okUserHomeDisplayPath,
-  PROJECT_DIAGNOSTIC_FILES,
+  OPENKNOWLEDGE_DIR,
+  openKnowledgeUserHomeDisplayPath,
   REPORT_SENT_MARKER_SUFFIX,
   REPORT_SIDECAR_BUNDLE_DIR,
   SERVER_CRASH_LOG,
   SPAWN_ERROR_LOG,
-} from '@inkeep/open-knowledge-core';
-import { okProjectLogsDir, okUserHomeDir } from '@inkeep/open-knowledge-core/server';
-import { withHiddenWindowsConsole } from '@inkeep/open-knowledge-server';
+} from '@inkeep/openknowledge-core';
+import { brainStateRoot } from '@inkeep/openknowledge-core/brain-discovery';
+import { cloudStateDirectoryMode } from '@inkeep/openknowledge-core/constants/openknowledge-user-home';
+import { MAX_BUNDLED_LEDGER_REPORTS } from '@inkeep/openknowledge-core/logger-types';
+import {
+  BRAIN_LOGS_FOLDER,
+  EARLIER_PROJECT_LOGS_FOLDER,
+  okBrainLogsDir,
+  okEarlierProjectLogsDir,
+  openKnowledgeUserHomeDir,
+} from '@inkeep/openknowledge-core/server';
+import { errnoCodeOrUnknown } from '@inkeep/openknowledge-core/util/cause-code';
+import { withHiddenWindowsConsole } from '@inkeep/openknowledge-server/cli-support';
 import type { ZipFile } from 'yazl';
 import type { DesktopMetadata } from '../diagnose/bundle.ts';
 import {
@@ -40,7 +52,7 @@ import { redactContent, SECRET_PATTERN_NAMES } from './bug-report-redact.ts';
 import { DESKTOP_BUNDLE_ID } from './desktop-dispatch.ts';
 
 export function okBugReportsDir(): string {
-  return join(okUserHomeDir(), 'bug-reports');
+  return join(openKnowledgeUserHomeDir(), 'bug-reports');
 }
 
 export function defaultBugReportZipPath(now: Date = new Date()): string {
@@ -65,6 +77,30 @@ export interface BundleExtraFile {
   scrubbed?: Omit<BundleRedaction, 'file'>;
 }
 
+export interface BundleStateFile {
+  readonly name: string;
+  readonly content: string;
+}
+
+const HOST_STATE_FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+export function hostStateFileEntry(
+  stateFile: BundleStateFile,
+  taken: (entry: string) => boolean,
+  logger: BundleLogger | undefined,
+): string | null {
+  if (!HOST_STATE_FILE_NAME.test(stateFile.name)) {
+    logger?.warn({ reason: 'not-a-file-name' }, 'bug-report: skipped host state file');
+    return null;
+  }
+  const entry = `state/${stateFile.name}`;
+  if (taken(entry)) {
+    logger?.warn({ reason: 'name-taken' }, 'bug-report: skipped host state file');
+    return null;
+  }
+  return entry;
+}
+
 export function scrubbedExtraAudit(extra: BundleExtraFile, file: string): BundleRedaction | null {
   const { scrubbed } = extra;
   return scrubbed !== undefined && scrubbed.patterns.length > 0
@@ -73,9 +109,10 @@ export function scrubbedExtraAudit(extra: BundleExtraFile, file: string): Bundle
 }
 
 export interface CollectStandardBundleOptions {
-  projectDir?: string;
+  brainDir?: string;
+  brainKey?: string | null;
   redact: boolean;
-  revealDocNames?: boolean;
+  revealPaths?: boolean;
   outputPath: string;
   userLogsDir?: string;
   shipItLogFiles?: string[];
@@ -84,6 +121,7 @@ export interface CollectStandardBundleOptions {
   osTerminationEvidence?: OsTerminationEvidence;
   note?: string;
   extraFiles?: BundleExtraFile[];
+  stateFiles?: readonly BundleStateFile[];
   desktop?: DesktopMetadata | null;
   language?: LanguageMetadata | null;
   logger?: BundleLogger;
@@ -91,6 +129,7 @@ export interface CollectStandardBundleOptions {
 
 interface StandardBundleSummary {
   projectSlug: string | null;
+  logSelection: BundleLogSelection;
   files: string[];
   redactions: BundleRedaction[];
   redactedLineCount: number;
@@ -100,28 +139,6 @@ interface StandardBundleSummary {
 export interface StandardBundleResult {
   zipPath: string;
   summary: StandardBundleSummary;
-}
-
-export function resolveProjectSlug(cwd: string, logger?: BundleLogger): string | null {
-  const configPath = join(cwd, '.ok', 'config.yml');
-  if (existsSync(configPath)) {
-    try {
-      const content = readFileSync(configPath, 'utf8');
-      const nameMatch = content.match(/^\s*name:\s*['"]?(.+?)['"]?\s*$/m);
-      if (nameMatch?.[1]) return nameMatch[1];
-    } catch (err) {
-      logger?.warn(
-        { configPath, err },
-        'bug-report: failed to read .ok/config.yml for project slug; using path-hash fallback',
-      );
-    }
-  }
-
-  if (existsSync(join(cwd, '.ok'))) {
-    return createHash('sha256').update(resolve(cwd)).digest('hex').slice(0, 12);
-  }
-
-  return null;
 }
 
 function collectSysinfo(): Record<string, unknown> {
@@ -160,18 +177,19 @@ function collectSysinfo(): Record<string, unknown> {
 }
 
 const USER_LOG_FAMILIES = [
-  { prefix: 'cli', projectTagged: true },
-  { prefix: 'desktop', projectTagged: false },
-  { prefix: 'mcp', projectTagged: false },
-] as const satisfies readonly { prefix: string; projectTagged: boolean }[];
+  { prefix: 'cli', brainTagged: true },
+  { prefix: 'desktop', brainTagged: false },
+  { prefix: 'mcp', brainTagged: false },
+] as const satisfies readonly { prefix: string; brainTagged: boolean }[];
 
-function isProjectTaggable(file: string): boolean {
+function isBrainTaggable(file: string): boolean {
   const name = basename(file);
-  return USER_LOG_FAMILIES.some((f) => f.projectTagged && name.startsWith(`${f.prefix}.`));
+  return USER_LOG_FAMILIES.some((f) => f.brainTagged && name.startsWith(`${f.prefix}.`));
 }
 
-export function collectUserLogFiles(projectSlug: string | null, logsDir: string): string[] {
-  return collectLogs(projectSlug, logsDir).files;
+export interface CollectedLogs {
+  files: string[];
+  matchingFiles: string[];
 }
 
 export { DESKTOP_BUNDLE_ID };
@@ -221,65 +239,76 @@ function readMtimeMs(path: string): number {
   }
 }
 
-export const MAX_BUNDLED_LEDGER_REPORTS = 25;
-
-export function collectBugReportLedgerFiles(bugReportsDir: string): string[] {
-  if (!existsSync(bugReportsDir)) return [];
+export function collectBugReportLedgerFiles(
+  bugReportsDir: string,
+  logger?: BundleLogger,
+): string[] {
+  let names: string[];
   try {
-    const byReport = new Map<string, string[]>();
-    for (const name of readdirSync(bugReportsDir)
-      .filter((name) => name.endsWith('.yaml'))
-      .sort()) {
-      const base = name.endsWith(REPORT_SENT_MARKER_SUFFIX)
-        ? name.slice(0, -REPORT_SENT_MARKER_SUFFIX.length)
-        : name.slice(0, -'.yaml'.length);
-      const files = byReport.get(base);
-      if (files === undefined) byReport.set(base, [name]);
-      else files.push(name);
+    names = readdirSync(bugReportsDir);
+  } catch (err) {
+    const errCode = errnoCodeOrUnknown(err);
+    if (errCode !== 'ENOENT') {
+      logger?.warn({ errCode }, 'bug-report: could not read the bug-report ledger');
     }
-    return [...byReport.values()]
-      .slice(-MAX_BUNDLED_LEDGER_REPORTS)
-      .flat()
-      .map((name) => join(bugReportsDir, name));
-  } catch {
     return [];
   }
+  const byReport = new Map<string, string[]>();
+  for (const name of names.filter((name) => name.endsWith('.yaml')).sort()) {
+    const base = name.endsWith(REPORT_SENT_MARKER_SUFFIX)
+      ? name.slice(0, -REPORT_SENT_MARKER_SUFFIX.length)
+      : name.slice(0, -'.yaml'.length);
+    const files = byReport.get(base);
+    if (files === undefined) byReport.set(base, [name]);
+    else files.push(name);
+  }
+  return [...byReport.values()]
+    .slice(-MAX_BUNDLED_LEDGER_REPORTS)
+    .flat()
+    .map((name) => join(bugReportsDir, name));
 }
 
-function collectLogs(
-  projectSlug: string | null,
-  logsDir: string,
-): { files: string[]; excludedByProjectSlug: number } {
-  if (!existsSync(logsDir)) return { files: [], excludedByProjectSlug: 0 };
+export function collectUserLogs(brainSlug: string | null, logsDir: string): CollectedLogs {
+  if (!existsSync(logsDir)) return { files: [], matchingFiles: [] };
 
   const files = readdirSync(logsDir)
     .filter((f) => f.endsWith('.log') || /\.log\.\d+$/.test(f))
     .map((f) => join(logsDir, f));
 
-  if (!projectSlug) return { files, excludedByProjectSlug: 0 };
+  if (!brainSlug) return { files, matchingFiles: [] };
 
-  const taggable = files.filter(isProjectTaggable);
+  const taggable = files.filter(isBrainTaggable);
   const unreadable: string[] = [];
   const matching = taggable.filter((f) => {
     try {
-      return readFileSync(f, 'utf8').includes(`"project":"${projectSlug}"`);
+      const text = readFileSync(f, 'utf8');
+      return text.includes(`"brain":"${brainSlug}"`);
     } catch {
       unreadable.push(f);
       return false;
     }
   });
 
-  if (matching.length === 0) return { files, excludedByProjectSlug: 0 };
+  if (matching.length === 0) return { files, matchingFiles: [] };
 
   const kept = new Set([...matching, ...unreadable]);
   return {
-    files: files.filter((f) => !isProjectTaggable(f) || kept.has(f)),
-    excludedByProjectSlug: taggable.length - kept.size,
+    files: files.filter((f) => !isBrainTaggable(f) || kept.has(f)),
+    matchingFiles: matching,
   };
 }
 
+export function getLogSelection(
+  brainSlug: string | null,
+  matchingFiles: readonly string[],
+  includedFiles: readonly string[],
+): BundleLogSelection {
+  if (brainSlug === null) return 'unscoped';
+  return matchingFiles.some((file) => includedFiles.includes(file)) ? 'matched' : 'widened';
+}
+
 function collectLockDir(cwd: string): { files: string[] } {
-  const lockDir = join(cwd, '.ok', 'local');
+  const lockDir = join(brainStateRoot(cwd), OPENKNOWLEDGE_DIR, 'local');
   if (!existsSync(lockDir)) return { files: [] };
 
   const candidates = ['server.lock', SERVER_CRASH_LOG, ACP_LAUNCH_FAILURE_LOG];
@@ -288,41 +317,63 @@ function collectLockDir(cwd: string): { files: string[] } {
   return { files: found };
 }
 
-function collectProjectDiagnostics(
-  projectDir: string,
+interface BrainDiagnostics {
+  readonly files: string[];
+  readonly earlierFiles: string[];
+  readonly legacyFiles: string[];
+}
+
+const NO_BRAIN_DIAGNOSTICS: BrainDiagnostics = { files: [], earlierFiles: [], legacyFiles: [] };
+
+function collectBrainDiagnostics(
+  brainDir: string,
   filenames: readonly string[],
   legacyDir: string,
-): { files: string[]; legacyFiles: string[] } {
-  const currentDir = okProjectLogsDir(projectDir);
+): BrainDiagnostics {
+  const currentDir = okBrainLogsDir(brainDir);
+  const earlierDir = okEarlierProjectLogsDir(brainDir);
   const files: string[] = [];
+  const earlierFiles: string[] = [];
   const legacyFiles: string[] = [];
   for (const filename of filenames) {
     const current = join(currentDir, filename);
+    const earlier = join(earlierDir, filename);
     const legacy = join(legacyDir, filename);
     const hasCurrent = existsSync(current);
+    const hasEarlier = existsSync(earlier);
     if (hasCurrent) files.push(current);
-    if (existsSync(legacy)) (hasCurrent ? legacyFiles : files).push(legacy);
+    if (hasEarlier) (hasCurrent ? earlierFiles : files).push(earlier);
+    if (existsSync(legacy)) (hasCurrent || hasEarlier ? legacyFiles : files).push(legacy);
   }
-  return { files, legacyFiles };
+  return { files, earlierFiles, legacyFiles };
 }
 
-function pseudonymizeDocNames(content: string): { text: string; count: number } {
+const SWEPT_NAME_KEYS: ReadonlySet<string> = new Set([
+  'docName',
+  'documentPath',
+  'doc.name',
+  'documentName',
+]);
+
+function pseudonymizePaths(content: string): { text: string; count: number } {
   let count = 0;
   const digests = new Map<string, string>();
+  const swept = new Map<string, string>();
   let text = content.replace(
-    /("(?:docName|doc\.name|documentName)"\s*:\s*")((?:[^"\\]|\\.)*)"/g,
-    (_match, prefix: string, value: string) => {
+    /("(docName|documentPath|doc\.name|documentName|assetName|assetPath|targetFolder)"\s*:\s*")((?:[^"\\]|\\.)*)"/g,
+    (_match, prefix: string, key: string, value: string) => {
       count += 1;
       let digest = digests.get(value);
       if (digest === undefined) {
         digest = `doc#${createHash('sha256').update(value).digest('hex').slice(0, 12)}`;
         digests.set(value, digest);
       }
+      if (SWEPT_NAME_KEYS.has(key)) swept.set(value, digest);
       return `${prefix}${digest}"`;
     },
   );
 
-  for (const [value, digest] of [...digests].sort(([a], [b]) => b.length - a.length)) {
+  for (const [value, digest] of [...swept].sort(([a], [b]) => b.length - a.length)) {
     if (value.length === 0 || !text.includes(value)) continue;
     const parts = text.split(value);
     count += parts.length - 1;
@@ -337,11 +388,11 @@ function addTextEntry(args: {
   name: string;
   content: string;
   redact: boolean;
-  revealDocNames?: boolean;
+  revealPaths?: boolean;
   bundleFiles: string[];
   redactions: BundleRedaction[];
 }): void {
-  const content = args.revealDocNames ? args.content : pseudonymizeDocNames(args.content).text;
+  const content = args.revealPaths ? args.content : pseudonymizePaths(args.content).text;
   if (args.redact) {
     const { redacted, patterns, lineCount } = redactContent(content);
     args.zipfile.addBuffer(Buffer.from(redacted, 'utf8'), args.name);
@@ -360,7 +411,7 @@ function addContentFiles(args: {
   files: string[];
   prefix: string;
   redact: boolean;
-  revealDocNames?: boolean;
+  revealPaths?: boolean;
   bundleFiles: string[];
   redactions: BundleRedaction[];
   logger?: BundleLogger;
@@ -373,7 +424,7 @@ function addContentFiles(args: {
         name: `${args.prefix}/${basename(file)}`,
         content: file.endsWith('.ips') ? prepareDiagnosticReportText(raw) : raw,
         redact: args.redact,
-        revealDocNames: args.revealDocNames,
+        revealPaths: args.revealPaths,
         bundleFiles: args.bundleFiles,
         redactions: args.redactions,
       });
@@ -383,213 +434,53 @@ function addContentFiles(args: {
   }
 }
 
-export async function collectStandardBundle(
-  opts: CollectStandardBundleOptions,
-): Promise<StandardBundleResult> {
-  const { redact, outputPath, logger } = opts;
-  const revealDocNames = opts.revealDocNames ?? false;
-  const userLogsDir = opts.userLogsDir ?? join(okUserHomeDir(), 'logs');
-  const projectSlug = opts.projectDir ? resolveProjectSlug(opts.projectDir, logger) : null;
+export interface BugReportReadmeInput {
+  readonly generatedAt: string;
+  readonly brainSlug: string | null;
+  readonly logSelection: BundleLogSelection;
+  readonly hasBrain: boolean;
+  readonly versionLine: string;
+  readonly manifestName: string;
+  readonly files: readonly string[];
+  readonly userLogFiles: readonly string[];
+  readonly shipItLogFiles: readonly string[];
+  readonly bugReportLedgerFiles: readonly string[];
+  readonly diagnosticReportFiles: readonly string[];
+  readonly osTerminationEvidence: OsTerminationEvidence | undefined;
+  readonly revealPaths: boolean;
+  readonly redact: boolean;
+  readonly redactions: readonly BundleRedaction[];
+}
 
-  mkdirSync(dirname(outputPath), { recursive: true });
+const DETAILED_ENTRY = /^(?:earlier\/|legacy\/)?(?:telemetry|state)\//;
 
-  logger?.info({ projectSlug }, 'gathering diagnostic data');
-
-  const sysinfo = collectSysinfo();
-  sysinfo.desktop = opts.desktop ?? null;
-  sysinfo.language = opts.language ?? null;
-  const { files: logFiles, excludedByProjectSlug: logFilesExcludedByProjectSlug } = collectLogs(
-    projectSlug,
-    userLogsDir,
-  );
-  const { files: lockFiles } = opts.projectDir ? collectLockDir(opts.projectDir) : { files: [] };
-  const { files: localSinkFiles, legacyFiles: legacyLocalSinkFiles } = opts.projectDir
-    ? collectProjectDiagnostics(
-        opts.projectDir,
-        [PROJECT_DIAGNOSTIC_FILES.logsCurrent, PROJECT_DIAGNOSTIC_FILES.logsPrevious],
-        join(opts.projectDir, '.ok', 'local', 'logs'),
-      )
-    : { files: [], legacyFiles: [] };
-  const { files: spawnErrorFiles, legacyFiles: legacySpawnErrorFiles } = opts.projectDir
-    ? collectProjectDiagnostics(
-        opts.projectDir,
-        [SPAWN_ERROR_LOG],
-        join(opts.projectDir, '.ok', 'local'),
-      )
-    : { files: [], legacyFiles: [] };
-  const shipItFiles = opts.shipItLogFiles ?? [];
-  const diagnosticReportFiles = opts.diagnosticReports?.files ?? [];
-
-  logger?.info(
-    {
-      logFileCount: logFiles.length,
-      logFilesExcludedByProjectSlug,
-      lockFileCount: lockFiles.length + spawnErrorFiles.length + legacySpawnErrorFiles.length,
-      localSinkFileCount: localSinkFiles.length + legacyLocalSinkFiles.length,
-      shipItLogFileCount: shipItFiles.length,
-      diagnosticReportCount: diagnosticReportFiles.length,
-    },
-    'files collected',
-  );
-
-  const redactions: BundleRedaction[] = [];
-  const bundleFiles: string[] = [];
-
-  const { ZipFile } = await import('yazl');
-  const zipfile = new ZipFile();
-
-  addContentFiles({
-    zipfile,
-    files: [...logFiles, ...shipItFiles],
-    prefix: 'logs',
-    redact,
-    revealDocNames,
-    bundleFiles,
-    redactions,
-    logger,
-  });
-  addContentFiles({
-    zipfile,
-    files: [...lockFiles, ...spawnErrorFiles],
-    prefix: 'lockdir',
-    redact,
-    revealDocNames,
-    bundleFiles,
-    redactions,
-    logger,
-  });
-  addContentFiles({
-    zipfile,
-    files: localSinkFiles,
-    prefix: 'local-logs',
-    redact,
-    revealDocNames,
-    bundleFiles,
-    redactions,
-    logger,
-  });
-  addContentFiles({
-    zipfile,
-    files: legacyLocalSinkFiles,
-    prefix: 'legacy/local-logs',
-    redact,
-    revealDocNames,
-    bundleFiles,
-    redactions,
-    logger,
-  });
-  addContentFiles({
-    zipfile,
-    files: legacySpawnErrorFiles,
-    prefix: 'legacy/lockdir',
-    redact,
-    revealDocNames,
-    bundleFiles,
-    redactions,
-    logger,
-  });
-  addContentFiles({
-    zipfile,
-    files: opts.bugReportLedgerFiles ?? [],
-    prefix: REPORT_SIDECAR_BUNDLE_DIR,
-    redact,
-    revealDocNames,
-    bundleFiles,
-    redactions,
-    logger,
-  });
-
-  addContentFiles({
-    zipfile,
-    files: diagnosticReportFiles,
-    prefix: 'diagnostic-reports',
-    redact,
-    revealDocNames,
-    bundleFiles,
-    redactions,
-    logger,
-  });
-
-  for (const extra of opts.extraFiles ?? []) {
-    try {
-      const raw = readFileSync(extra.sourcePath);
-      const name = `extra/${extra.zipName ?? basename(extra.sourcePath)}`;
-      zipfile.addBuffer(raw, name);
-      bundleFiles.push(name);
-      const audit = scrubbedExtraAudit(extra, name);
-      if (audit !== null) redactions.push(audit);
-    } catch (err) {
-      logger?.warn(
-        { sourcePath: extra.sourcePath, err },
-        'extra file unreadable; omitted from bundle',
-      );
-    }
-  }
-
-  if (opts.note) {
-    addTextEntry({
-      zipfile,
-      name: 'note.txt',
-      content: opts.note,
-      redact,
-      revealDocNames,
-      bundleFiles,
-      redactions,
-    });
-  }
-
-  const diagnosticReportEntryNames = new Set(
-    diagnosticReportFiles.map((f) => `diagnostic-reports/${basename(f)}`),
-  );
-  const diagnosticReportEntries = bundleFiles.filter((f) => diagnosticReportEntryNames.has(f));
-  const diagnosticReportsStatus =
-    opts.diagnosticReports === undefined
-      ? 'not-collected (no collection attempted)'
-      : renderDiagnosticReportsStatus(opts.diagnosticReports, diagnosticReportEntries.length);
-  zipfile.addBuffer(
-    Buffer.from(`${diagnosticReportsStatus}\n`, 'utf8'),
-    'state/diagnostic-reports-status.txt',
-  );
-  bundleFiles.push('state/diagnostic-reports-status.txt');
-  addTextEntry({
-    zipfile,
-    name: OS_TERMINATION_EVIDENCE_PATH,
-    content: renderOsTerminationEvidence(opts.osTerminationEvidence),
-    redact,
-    revealDocNames: true,
-    bundleFiles,
-    redactions,
-  });
-
-  const sysinfoJson = JSON.stringify(sysinfo, null, 2);
-  zipfile.addBuffer(Buffer.from(sysinfoJson, 'utf8'), 'sysinfo.json');
-  bundleFiles.push('sysinfo.json');
-
-  const manifest: BundleManifest = {
-    generatedAt: new Date().toISOString(),
-    disciplineVersion: '1.0.0',
-    projectSlug,
-    files: bundleFiles,
-    redactions,
-    sysinfo: sysinfo as Record<string, import('@inkeep/open-knowledge-core').Loggable>,
+export function renderBugReportReadme(input: BugReportReadmeInput): string {
+  const { files, brainSlug, logSelection, redact, redactions } = input;
+  const entriesFrom = (sources: readonly string[], prefix: string): string[] => {
+    const names = new Set(sources.map((f) => `${prefix}/${basename(f)}`));
+    return files.filter((f) => names.has(f));
   };
-  zipfile.addBuffer(Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'), 'MANIFEST.json');
 
   const totalRedacted = redactions.reduce((sum, r) => sum + r.lineCount, 0);
 
-  const shipItEntryNames = new Set(shipItFiles.map((f) => `logs/${basename(f)}`));
-  const installerLogEntries = bundleFiles.filter((f) => shipItEntryNames.has(f));
+  const installerLogEntries = entriesFrom(input.shipItLogFiles, 'logs');
+  const shipItEntryNames = new Set(installerLogEntries);
+  const ledgerEntries = entriesFrom(input.bugReportLedgerFiles, REPORT_SIDECAR_BUNDLE_DIR);
+  const diagnosticReportEntries = entriesFrom(input.diagnosticReportFiles, 'diagnostic-reports');
+  const osTerminationEvidenceDisclosed = (input.osTerminationEvidence?.events.length ?? 0) > 0;
 
-  const ledgerEntryNames = new Set(
-    (opts.bugReportLedgerFiles ?? []).map((f) => `${REPORT_SIDECAR_BUNDLE_DIR}/${basename(f)}`),
-  );
-  const ledgerEntries = bundleFiles.filter((f) => ledgerEntryNames.has(f));
+  const userWideLogEntries =
+    input.hasBrain || logSelection !== 'unscoped'
+      ? entriesFrom(input.userLogFiles, 'logs').filter(
+          (f) => !shipItEntryNames.has(f) && (logSelection !== 'matched' || !isBrainTaggable(f)),
+        )
+      : [];
 
-  const userWideLogEntries = projectSlug
-    ? bundleFiles.filter(
-        (f) => f.startsWith('logs/') && !isProjectTaggable(f) && !shipItEntryNames.has(f),
-      )
-    : [];
+  const disclosedElsewhere = new Set([
+    ...ledgerEntries,
+    ...(osTerminationEvidenceDisclosed ? [OS_TERMINATION_EVIDENCE_PATH] : []),
+  ]);
+  const detailedEntries = files.filter((f) => DETAILED_ENTRY.test(f) && !disclosedElsewhere.has(f));
 
   const diagnosticReportCaveat =
     diagnosticReportEntries.length > 0
@@ -611,24 +502,56 @@ export async function collectStandardBundle(
         ]
       : ['Redaction was disabled for this bundle; file contents are unmodified.'];
 
-  const readme = [
+  return [
     '# Bug Report Bundle',
     '',
-    `Generated: ${manifest.generatedAt}`,
-    `Project: ${projectSlug ?? '(unscoped)'}`,
-    ...(opts.projectDir
+    `Generated: ${input.generatedAt}`,
+    `Project: ${brainSlug ?? '(unscoped)'}`,
+    ...(logSelection === 'unscoped'
+      ? ['This collection was not scoped to a brain. Every eligible log was collected.']
+      : [
+          'This report was requested for the brain identified by the key above.',
+          ...(logSelection === 'matched'
+            ? [
+                'The listed CLI logs mention the requested brain. Each is a whole file and can contain records from other brains.',
+                'CLI logs that do not mention the requested brain were left out.',
+              ]
+            : [
+                'No CLI log mentioned the requested brain, so every eligible log was collected. The collected logs are whole files and can contain records from other brains.',
+              ]),
+        ]),
+    ...(input.hasBrain
       ? [
-          `Project diagnostic source: ${okUserHomeDisplayPath('logs', 'projects')} (current product only).`,
+          `Project diagnostic source: ${openKnowledgeUserHomeDisplayPath('logs', BRAIN_LOGS_FOLDER)}, and ${openKnowledgeUserHomeDisplayPath('logs', EARLIER_PROJECT_LOGS_FOLDER)} from earlier releases (current product only).`,
+          `Entries under earlier/ come from ${openKnowledgeUserHomeDisplayPath('logs', EARLIER_PROJECT_LOGS_FOLDER)} and entries under legacy/ from the project's own .openknowledge/local folder. An entry with neither prefix comes from ${openKnowledgeUserHomeDisplayPath('logs', BRAIN_LOGS_FOLDER)}; when that folder has no copy it comes from ${openKnowledgeUserHomeDisplayPath('logs', EARLIER_PROJECT_LOGS_FOLDER)}, then from the project's .openknowledge/local folder.`,
         ]
       : []),
-    `Discipline version: ${manifest.disciplineVersion}`,
+    input.versionLine,
     '',
     '## Contents',
     '',
-    ...bundleFiles.map((f) => `- ${f}`),
+    ...files.map((f) => `- ${f}`),
     '',
     '## Privacy',
     '',
+    ...(input.revealPaths
+      ? [
+          'Full level: this bundle carries more than a standard-level bundle.',
+          'Where they were available, it adds the telemetry this project',
+          'recorded, the state of its running server, and runtime details such',
+          'as the app and Node.js versions. Document names are not redacted:',
+          'they appear in cleartext throughout this bundle, in logs, telemetry',
+          'and state alike, where a standard-level bundle replaces the document',
+          'names it finds with a digest.',
+          ...(detailedEntries.length > 0
+            ? [
+                'Telemetry and state entries not named below:',
+                ...detailedEntries.map((f) => `- ${f}`),
+              ]
+            : []),
+          '',
+        ]
+      : []),
     ...(userWideLogEntries.length > 0
       ? [
           'Scope: some collected logs are user-wide rather than project-scoped.',
@@ -667,7 +590,7 @@ export async function collectStandardBundle(
           '',
         ]
       : []),
-    ...((opts.osTerminationEvidence?.events.length ?? 0) > 0
+    ...(osTerminationEvidenceDisclosed
       ? [
           "Termination records: read from the operating system's own logs, covering",
           'the last 7 days, to explain an exit the app could not record itself. On',
@@ -688,10 +611,11 @@ export async function collectStandardBundle(
       ? [
           'Send history: a small record for each bug report previously generated',
           'on this machine — when it was generated, whether sending it',
-          'succeeded, and why it failed if it did. This is what makes a failed',
-          'send diagnosable at all. It is machine-wide rather than scoped to',
-          'this project, so it names the other projects reports were filed',
-          'from. It carries no document content:',
+          'succeeded, why it failed if it did, and the secret-scrubbed note',
+          'written for it. This is what makes a failed send diagnosable at all.',
+          'It is machine-wide rather than scoped to this project, so it',
+          'names the other projects reports were filed from and carries their',
+          'notes, including notes of reports that were never sent:',
           ...ledgerEntries.map((f) => `- ${f}`),
           '',
         ]
@@ -703,13 +627,276 @@ export async function collectStandardBundle(
           totalRedacted > 0
             ? `${totalRedacted} line(s) were scrubbed across ${redactions.length} file(s).`
             : 'No redactions were needed.',
-          'See MANIFEST.json for the full redaction audit report.',
+          `See ${input.manifestName} for the full redaction audit report.`,
           ...diagnosticReportCaveat,
-          '',
-          'This bundle is safe to attach to a GitHub issue.',
+          ...(input.revealPaths ? [] : ['', 'This bundle is safe to attach to a GitHub issue.']),
         ]
       : noRedactDisclosure),
   ].join('\n');
+}
+
+export async function collectStandardBundle(
+  opts: CollectStandardBundleOptions,
+): Promise<StandardBundleResult> {
+  const { redact, outputPath, logger } = opts;
+  const revealPaths = opts.revealPaths ?? false;
+  const userLogsDir = opts.userLogsDir ?? join(openKnowledgeUserHomeDir(), 'logs');
+  const brainSlug = opts.brainKey ?? null;
+
+  mkdirSync(dirname(outputPath), {
+    recursive: true,
+    mode: cloudStateDirectoryMode(dirname(outputPath)),
+  });
+
+  logger?.info({ projectSlug: brainSlug }, 'gathering diagnostic data');
+
+  const sysinfo = collectSysinfo();
+  sysinfo.desktop = opts.desktop ?? null;
+  sysinfo.language = opts.language ?? null;
+  const { files: logFiles, matchingFiles } = collectUserLogs(brainSlug, userLogsDir);
+  const { files: lockFiles } = opts.brainDir ? collectLockDir(opts.brainDir) : { files: [] };
+  const {
+    files: localSinkFiles,
+    earlierFiles: earlierLocalSinkFiles,
+    legacyFiles: legacyLocalSinkFiles,
+  } = opts.brainDir
+    ? collectBrainDiagnostics(
+        opts.brainDir,
+        [BRAIN_DIAGNOSTIC_FILES.logsCurrent, BRAIN_DIAGNOSTIC_FILES.logsPrevious],
+        join(opts.brainDir, OPENKNOWLEDGE_DIR, 'local', 'logs'),
+      )
+    : NO_BRAIN_DIAGNOSTICS;
+  const {
+    files: spawnErrorFiles,
+    earlierFiles: earlierSpawnErrorFiles,
+    legacyFiles: legacySpawnErrorFiles,
+  } = opts.brainDir
+    ? collectBrainDiagnostics(
+        opts.brainDir,
+        [SPAWN_ERROR_LOG],
+        join(opts.brainDir, OPENKNOWLEDGE_DIR, 'local'),
+      )
+    : NO_BRAIN_DIAGNOSTICS;
+  const shipItFiles = opts.shipItLogFiles ?? [];
+  const diagnosticReportFiles = opts.diagnosticReports?.files ?? [];
+
+  logger?.info(
+    {
+      logFileCount: logFiles.length,
+      lockFileCount:
+        lockFiles.length +
+        spawnErrorFiles.length +
+        earlierSpawnErrorFiles.length +
+        legacySpawnErrorFiles.length,
+      localSinkFileCount:
+        localSinkFiles.length + earlierLocalSinkFiles.length + legacyLocalSinkFiles.length,
+      shipItLogFileCount: shipItFiles.length,
+      diagnosticReportCount: diagnosticReportFiles.length,
+    },
+    'files collected',
+  );
+
+  const redactions: BundleRedaction[] = [];
+  const bundleFiles: string[] = [];
+
+  const { ZipFile } = await import('yazl');
+  const zipfile = new ZipFile();
+
+  addContentFiles({
+    zipfile,
+    files: [...logFiles, ...shipItFiles],
+    prefix: 'logs',
+    redact,
+    revealPaths,
+    bundleFiles,
+    redactions,
+    logger,
+  });
+  const selectedLogSelection = getLogSelection(
+    brainSlug,
+    matchingFiles,
+    logFiles.filter((file) => bundleFiles.includes(`logs/${basename(file)}`)),
+  );
+  addContentFiles({
+    zipfile,
+    files: [...lockFiles, ...spawnErrorFiles],
+    prefix: 'lockdir',
+    redact,
+    revealPaths,
+    bundleFiles,
+    redactions,
+    logger,
+  });
+  addContentFiles({
+    zipfile,
+    files: localSinkFiles,
+    prefix: 'local-logs',
+    redact,
+    revealPaths,
+    bundleFiles,
+    redactions,
+    logger,
+  });
+  addContentFiles({
+    zipfile,
+    files: earlierLocalSinkFiles,
+    prefix: 'earlier/local-logs',
+    redact,
+    revealPaths,
+    bundleFiles,
+    redactions,
+    logger,
+  });
+  addContentFiles({
+    zipfile,
+    files: earlierSpawnErrorFiles,
+    prefix: 'earlier/lockdir',
+    redact,
+    revealPaths,
+    bundleFiles,
+    redactions,
+    logger,
+  });
+  addContentFiles({
+    zipfile,
+    files: legacyLocalSinkFiles,
+    prefix: 'legacy/local-logs',
+    redact,
+    revealPaths,
+    bundleFiles,
+    redactions,
+    logger,
+  });
+  addContentFiles({
+    zipfile,
+    files: legacySpawnErrorFiles,
+    prefix: 'legacy/lockdir',
+    redact,
+    revealPaths,
+    bundleFiles,
+    redactions,
+    logger,
+  });
+  addContentFiles({
+    zipfile,
+    files: opts.bugReportLedgerFiles ?? [],
+    prefix: REPORT_SIDECAR_BUNDLE_DIR,
+    redact,
+    revealPaths,
+    bundleFiles,
+    redactions,
+    logger,
+  });
+
+  addContentFiles({
+    zipfile,
+    files: diagnosticReportFiles,
+    prefix: 'diagnostic-reports',
+    redact,
+    revealPaths,
+    bundleFiles,
+    redactions,
+    logger,
+  });
+
+  for (const extra of opts.extraFiles ?? []) {
+    try {
+      const raw = readFileSync(extra.sourcePath);
+      const name = `extra/${extra.zipName ?? basename(extra.sourcePath)}`;
+      zipfile.addBuffer(raw, name);
+      bundleFiles.push(name);
+      const audit = scrubbedExtraAudit(extra, name);
+      if (audit !== null) redactions.push(audit);
+    } catch (err) {
+      logger?.warn(
+        { sourcePath: extra.sourcePath, err },
+        'extra file unreadable; omitted from bundle',
+      );
+    }
+  }
+
+  if (opts.note) {
+    addTextEntry({
+      zipfile,
+      name: 'note.txt',
+      content: opts.note,
+      redact,
+      revealPaths,
+      bundleFiles,
+      redactions,
+    });
+  }
+
+  const diagnosticReportEntryNames = new Set(
+    diagnosticReportFiles.map((f) => `diagnostic-reports/${basename(f)}`),
+  );
+  const diagnosticReportEntries = bundleFiles.filter((f) => diagnosticReportEntryNames.has(f));
+  const diagnosticReportsStatus =
+    opts.diagnosticReports === undefined
+      ? 'not-collected (no collection attempted)'
+      : renderDiagnosticReportsStatus(opts.diagnosticReports, diagnosticReportEntries.length);
+  zipfile.addBuffer(
+    Buffer.from(`${diagnosticReportsStatus}\n`, 'utf8'),
+    'state/diagnostic-reports-status.txt',
+  );
+  bundleFiles.push('state/diagnostic-reports-status.txt');
+  addTextEntry({
+    zipfile,
+    name: OS_TERMINATION_EVIDENCE_PATH,
+    content: renderOsTerminationEvidence(opts.osTerminationEvidence),
+    redact,
+    revealPaths: true,
+    bundleFiles,
+    redactions,
+  });
+  for (const stateFile of opts.stateFiles ?? []) {
+    const entry = hostStateFileEntry(stateFile, (name) => bundleFiles.includes(name), logger);
+    if (entry === null) continue;
+    addTextEntry({
+      zipfile,
+      name: entry,
+      content: stateFile.content,
+      redact,
+      revealPaths: true,
+      bundleFiles,
+      redactions,
+    });
+  }
+
+  const sysinfoJson = JSON.stringify(sysinfo, null, 2);
+  zipfile.addBuffer(Buffer.from(sysinfoJson, 'utf8'), 'sysinfo.json');
+  bundleFiles.push('sysinfo.json');
+
+  const manifest: BundleManifest = {
+    generatedAt: new Date().toISOString(),
+    disciplineVersion: '1.0.0',
+    projectSlug: brainSlug,
+    logSelection: selectedLogSelection,
+    files: bundleFiles,
+    redactions,
+    sysinfo: sysinfo as Record<string, import('@inkeep/openknowledge-core').Loggable>,
+  };
+  zipfile.addBuffer(Buffer.from(JSON.stringify(manifest, null, 2), 'utf8'), 'MANIFEST.json');
+
+  const totalRedacted = redactions.reduce((sum, r) => sum + r.lineCount, 0);
+
+  const readme = renderBugReportReadme({
+    generatedAt: manifest.generatedAt,
+    brainSlug,
+    logSelection: selectedLogSelection,
+    hasBrain: Boolean(opts.brainDir),
+    versionLine: `Discipline version: ${manifest.disciplineVersion}`,
+    manifestName: 'MANIFEST.json',
+    files: bundleFiles,
+    userLogFiles: logFiles,
+    shipItLogFiles: shipItFiles,
+    bugReportLedgerFiles: opts.bugReportLedgerFiles ?? [],
+    diagnosticReportFiles,
+    osTerminationEvidence: opts.osTerminationEvidence,
+    revealPaths,
+    redact,
+    redactions,
+  });
   zipfile.addBuffer(Buffer.from(readme, 'utf8'), 'README.md');
 
   zipfile.end();
@@ -728,7 +915,8 @@ export async function collectStandardBundle(
   return {
     zipPath: outputPath,
     summary: {
-      projectSlug,
+      projectSlug: brainSlug,
+      logSelection: selectedLogSelection,
       files: bundleFiles,
       redactions,
       redactedLineCount: totalRedacted,

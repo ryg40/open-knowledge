@@ -1,5 +1,5 @@
 import { autoUpdate, computePosition, flip, offset, shift, size } from '@floating-ui/dom';
-import { isExternalHref } from '@inkeep/open-knowledge-core/utils/link-targets';
+import { isExternalHref } from '@inkeep/openknowledge-core/utils/link-targets';
 import { useLingui } from '@lingui/react/macro';
 import {
   type ComponentProps,
@@ -13,8 +13,10 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import { FileEntryIcon } from '@/components/file-entry-icon';
-import { Button } from '@/components/ui/button';
+import { Button } from '@/components/ui/base-button';
 import { Input } from '@/components/ui/input';
+import { LIST_ITEM_HIGHLIGHT_CLASSES } from '@/components/ui/list-item-states';
+import { pageExtensionOf } from '@/lib/listed-entry';
 import { cn } from '@/lib/utils';
 import {
   buildLinkPathSuggestions,
@@ -25,25 +27,17 @@ import {
 
 export type { LinkPathSuggestion } from './link-path-suggestions-core';
 
-const LINK_PATH_SUGGESTION_PANEL_SELECTOR = '[data-ok-link-path-suggestion-panel]';
-
-export function isLinkPathSuggestionPanelTarget(target: EventTarget | null): boolean {
-  return target instanceof Element && target.closest(LINK_PATH_SUGGESTION_PANEL_SELECTOR) !== null;
-}
-
-export function preventLinkPathSuggestionDialogDismiss(event: {
-  target: EventTarget | null;
-  preventDefault: () => void;
-}) {
-  if (isLinkPathSuggestionPanelTarget(event.target)) {
-    event.preventDefault();
-  }
-}
-
 function suggestionIcon(suggestion: LinkPathSuggestion) {
   switch (suggestion.kind) {
     case 'page':
-      return <FileEntryIcon className="size-3.5" docExt=".md" kind="file" path={suggestion.path} />;
+      return (
+        <FileEntryIcon
+          className="size-3.5"
+          docExt={pageExtensionOf(suggestion.path)}
+          kind="file"
+          path={suggestion.path}
+        />
+      );
     case 'folder':
       return <FileEntryIcon className="size-3.5" kind="folder" path={suggestion.path} />;
     case 'asset':
@@ -170,7 +164,7 @@ export function LinkPathSuggestionInput({
         placement: 'bottom-start',
         strategy: 'fixed',
         middleware: [
-          offset(4),
+          offset(8),
           flip({ padding: 8 }),
           shift({ padding: 8 }),
           size({
@@ -268,7 +262,6 @@ export function LinkPathSuggestionInput({
       role="listbox"
       aria-label={t`Path suggestions`}
       data-ok-layer-spawned=""
-      data-ok-link-path-suggestion-panel=""
       className="fixed z-70 max-h-52 overflow-y-auto overscroll-y-contain rounded-md border border-border bg-popover p-1 text-popover-foreground shadow-md subtle-scrollbar pointer-events-auto"
       onWheel={(event) => {
         event.stopPropagation();
@@ -289,10 +282,12 @@ export function LinkPathSuggestionInput({
               role="option"
               aria-label={`/${suggestion.path} ${kindLabel}`}
               aria-selected={selected}
+              data-selected={selected}
               variant="ghost"
               className={cn(
                 'h-auto w-full justify-start gap-2 rounded-sm px-2 py-1.5 text-left font-normal',
                 selected && 'bg-accent text-accent-foreground',
+                LIST_ITEM_HIGHLIGHT_CLASSES,
               )}
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => selectSuggestion(suggestion)}

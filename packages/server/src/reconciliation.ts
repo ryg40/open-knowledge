@@ -1,17 +1,11 @@
-import { type LineEnding, spellLineEndings } from '@inkeep/open-knowledge-core';
-import {
-  isConfigDoc,
-  isEditableTextDoc,
-  isExcalidrawDoc,
-  isMermaidDoc,
-  isSystemDoc,
-} from './cc1-broadcast.ts';
+import { type LineEnding, spellLineEndings } from '@inkeep/openknowledge-core';
+import { isSystemDoc, isTextOnlyDoc } from './cc1-broadcast.ts';
 import { getLogger } from './logger.ts';
 import { mdManager } from './md-manager.ts';
 import { incrementReconcileConstructCheckSkipped } from './metrics.ts';
 
 export interface ReconcileInput {
-  docName: string;
+  documentPath: string;
   base: string;
   ours: string;
   theirs: string;
@@ -194,15 +188,12 @@ function mergeOutputLineEnding(base: string, ours: string, theirs: string): Line
   return null;
 }
 
-export function reconcile(input: ReconcileInput): ReconcileOutcome {
-  if (
-    isSystemDoc(input.docName) ||
-    isConfigDoc(input.docName) ||
-    isMermaidDoc(input.docName) ||
-    isExcalidrawDoc(input.docName) ||
-    isEditableTextDoc(input.docName)
-  )
-    return { kind: 'noop' };
+interface ReconcileOptions {
+  readonly withoutBase?: 'refuse' | 'combine';
+}
+
+export function reconcile(input: ReconcileInput, options: ReconcileOptions = {}): ReconcileOutcome {
+  if (isSystemDoc(input.documentPath) || isTextOnlyDoc(input.documentPath)) return { kind: 'noop' };
   const { base, ours, theirs } = input;
 
   if (containsConflictMarkers(theirs)) {
@@ -218,7 +209,8 @@ export function reconcile(input: ReconcileInput): ReconcileOutcome {
   }
 
   const baseDoc = readBlockDocument(base);
-  if (baseDoc.blocks.every((block) => block.text.trim() === '')) {
+  const withoutBase = baseDoc.blocks.every((block) => block.text.trim() === '');
+  if (withoutBase && options.withoutBase !== 'combine') {
     return { kind: 'refused', reason: 'no-base' };
   }
 
@@ -227,7 +219,8 @@ export function reconcile(input: ReconcileInput): ReconcileOutcome {
 
   if (
     (baseDoc.blocks.length + 1) * (ourDoc.blocks.length + 1) > MAX_LCS_CELLS ||
-    (baseDoc.blocks.length + 1) * (theirDoc.blocks.length + 1) > MAX_LCS_CELLS
+    (baseDoc.blocks.length + 1) * (theirDoc.blocks.length + 1) > MAX_LCS_CELLS ||
+    (withoutBase && (ourDoc.blocks.length + 1) * (theirDoc.blocks.length + 1) > MAX_LCS_CELLS)
   ) {
     return { kind: 'refused', reason: 'too-large' };
   }
@@ -243,7 +236,7 @@ export function reconcile(input: ReconcileInput): ReconcileOutcome {
   });
   if (verdict.failure) return { kind: 'refused', reason: 'check-failed', failure: verdict.failure };
   if (verdict.constructCheck !== 'ran') {
-    reportConstructCheckSkipped(input.docName, verdict.constructCheck);
+    reportConstructCheckSkipped(input.documentPath, verdict.constructCheck);
   }
 
   if (merge.kept.length > 0) {
@@ -844,13 +837,13 @@ function coveringTypes(
 }
 
 function reportConstructCheckSkipped(
-  docName: string,
+  documentPath: string,
   reason: Exclude<ConstructCheckRun, 'ran'>,
 ): void {
   incrementReconcileConstructCheckSkipped();
   getLogger('reconcile').info(
-    { docName, reason, limitBytes: MAX_CONSTRUCT_CHECK_BYTES },
-    `[reconcile] ${docName} construct check skipped (${reason}); the byte checks still ran`,
+    { documentPath, reason, limitBytes: MAX_CONSTRUCT_CHECK_BYTES },
+    `[reconcile] ${documentPath} construct check skipped (${reason}); the byte checks still ran`,
   );
 }
 

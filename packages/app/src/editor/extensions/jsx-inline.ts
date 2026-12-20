@@ -1,13 +1,13 @@
-import { JsxInline as BaseJsxInline } from '@inkeep/open-knowledge-core/extensions/jsx-inline';
+import { JsxInline as BaseJsxInline } from '@inkeep/openknowledge-core/extensions/jsx-inline';
 import { NodeSelection, Plugin } from '@tiptap/pm/state';
 import { ReactNodeViewRenderer } from '@tiptap/react';
 import { JsxInlineView } from './JsxInlineView';
 
-export const JsxInline = BaseJsxInline.extend<{ docName: string }>({
+export const JsxInline = BaseJsxInline.extend<{ documentPath: string }>({
   addOptions() {
     return {
       ...this.parent?.(),
-      docName: '',
+      documentPath: '',
     };
   },
 

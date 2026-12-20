@@ -6,7 +6,7 @@ const FIXTURE = loadLargeRealistic();
 const AGENT_WRITE_PROPAGATION_BUDGET_MS = 30_000;
 const KEYSTROKE_TO_YTEXT_DRAIN_BUDGET_MS = 30_000;
 
-test('S6: multi-turn stress — large content + user edits', async ({ page, api, baseURL }) => {
+test('S6: multi-turn stress — large content + user edits', async ({ page, api }) => {
   const logs: Array<{ type: string; text: string; url?: string; line?: number }> = [];
   page.on('console', (m) => {
     const loc = m.location();
@@ -14,11 +14,11 @@ test('S6: multi-turn stress — large content + user edits', async ({ page, api,
   });
   page.on('pageerror', (e) => logs.push({ type: 'uncaught', text: e.message }));
 
-  const docName = `test-crdtstress-${randomUUID().slice(0, 8)}`;
-  await api.createPage(`${docName}.md`);
-  await api.testReset(docName);
+  const documentPath = `test-crdtstress-${randomUUID().slice(0, 8)}`;
+  await api.createPage(`${documentPath}.md`);
+  await api.testReset(documentPath);
 
-  await page.goto(`/#/${docName}`);
+  await page.goto(`/#/${documentPath}.md`);
   await page.waitForFunction(() => Boolean(window.__activeProvider), null, {
     timeout: 15_000,
   });
@@ -35,12 +35,7 @@ test('S6: multi-turn stress — large content + user edits', async ({ page, api,
       return len;
     });
 
-    const writeRes = await fetch(`${baseURL}/api/agent-write-md`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ docName, markdown: FIXTURE }),
-    });
-    expect(writeRes.ok).toBe(true);
+    await api.appendDoc(documentPath, FIXTURE);
 
     await page.waitForFunction(
       (expected: number) =>

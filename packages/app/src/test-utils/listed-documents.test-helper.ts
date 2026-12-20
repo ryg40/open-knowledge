@@ -1,0 +1,22 @@
+import { storedDocumentPath } from '@inkeep/openknowledge-core/document-path';
+import { documentIndexOf } from '@/editor/document-index';
+import { pageListRefreshInFlightAttempt, setPageListCache } from '@/editor/page-list-cache';
+import { brainDirectoryScope } from '@/lib/brain-directory-scope';
+
+export function publishListedDocuments(
+  paths: readonly string[],
+  options: { readonly authoritative?: boolean; readonly pending?: readonly string[] } = {},
+): void {
+  const documentPaths = new Set(paths.map(storedDocumentPath));
+  const inFlight = pageListRefreshInFlightAttempt();
+  setPageListCache(
+    {
+      pages: new Set([...documentPaths, ...(options.pending ?? [])]),
+      folderPaths: new Set(),
+      pagesBySlug: new Map(),
+      documentIndex: documentIndexOf(documentPaths, options.authoritative ?? true),
+      scope: brainDirectoryScope(),
+    },
+    inFlight === null ? [] : [inFlight],
+  );
+}

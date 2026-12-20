@@ -1,7 +1,10 @@
+import { storedDocumentPath } from '@inkeep/openknowledge-core/document-path';
+import { createTargetNamespace } from '@inkeep/openknowledge-core/utils/target-namespace';
 import { Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
 import StarterKit from '@tiptap/starter-kit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test, vi } from 'vitest';
+import { documentIndexOf } from '../document-index';
 import { getInteractionLayer } from '../interaction-layer-host';
 import {
   __resetPageListCacheForTests,
@@ -27,12 +30,13 @@ afterAll(() => {
 
 const liveEditors = new Set<Editor>();
 
-const PAGES = new Set(['NonMd', 'docs/guide']);
+const PAGES = createTargetNamespace('document', ['NonMd.md', 'docs/guide.md']);
 
 beforeEach(() => {
   __resetPageListCacheForTests();
   setPageListCache({
     pages: PAGES,
+    documentIndex: documentIndexOf(new Set(Array.from(PAGES, storedDocumentPath)), true),
     folderPaths: new Set(['docs', 'media']),
     assetPaths: new Set(['media/photo.png']),
     filePaths: new Set(['docs/Makefile', 'docs/script.py']),
@@ -59,7 +63,7 @@ function mountLink(href: string): {
     content: `<p><a href="${href}">go</a></p>`,
     extensions: [
       StarterKit.configure({ link: false }),
-      InternalLink.configure({ docName: 'NonMd' }),
+      InternalLink.configure({ documentPath: 'NonMd.md' }),
     ],
   });
   liveEditors.add(editor);
@@ -120,6 +124,6 @@ describe('WYSIWYG markdown link to a tracked file with no page behind it', () =>
     const { activate, currentHash } = mountLink('docs/guide');
 
     expect(activate(false)).toBe(true);
-    expect(currentHash()).toBe('#/docs/guide');
+    expect(currentHash()).toBe('#/docs/guide.md');
   });
 });

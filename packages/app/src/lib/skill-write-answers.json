@@ -1,0 +1,238 @@
+{
+  "rawKept": {
+    "status": 500,
+    "body": {
+      "type": "urn:openknowledge:error:internal",
+      "title": "Skill renamed to \"new-name\" in only some of its folders; .claude/skills/old-name kept the old name.",
+      "status": 500,
+      "detail": "The new skill folder already exists.",
+      "committed": true,
+      "renamed": [
+        {
+          "fromPath": ".agents/skills/old-name",
+          "toPath": ".agents/skills/new-name"
+        }
+      ],
+      "stranded": [".claude/skills/old-name"]
+    }
+  },
+  "publicKept": {
+    "status": 503,
+    "body": {
+      "code": "SERVICE_UNAVAILABLE",
+      "message": "Skill renamed to \"new-name\" in only some of its folders; .claude/skills/old-name kept the old name. The new skill folder already exists.",
+      "data": {
+        "reason": "unavailable",
+        "type": "urn:openknowledge:error:internal",
+        "committed": true,
+        "renamedPaths": [
+          {
+            "fromPath": ".agents/skills/old-name",
+            "toPath": ".agents/skills/new-name"
+          }
+        ],
+        "kept": [".claude/skills/old-name"]
+      }
+    }
+  },
+  "placement": {
+    "status": 503,
+    "body": {
+      "code": "SERVICE_UNAVAILABLE",
+      "message": "A later step failed after the change committed.",
+      "data": {
+        "reason": "storage_error",
+        "committed": true,
+        "renamedPaths": [
+          {
+            "fromPath": ".agents/skills/old-name",
+            "toPath": ".agents/skills/new-name"
+          },
+          {
+            "fromPath": ".claude/skills/old-name",
+            "toPath": ".claude/skills/new-name"
+          }
+        ],
+        "kept": [],
+        "type": "urn:openknowledge:error:storage-error"
+      }
+    }
+  },
+  "rawPlacement": {
+    "status": 500,
+    "body": {
+      "type": "urn:openknowledge:error:internal",
+      "title": "Internal server error.",
+      "status": 500,
+      "renamed": [
+        {
+          "fromPath": ".agents/skills/old-name",
+          "toPath": ".agents/skills/new-name"
+        },
+        {
+          "fromPath": ".claude/skills/old-name",
+          "toPath": ".claude/skills/new-name"
+        }
+      ],
+      "stranded": [],
+      "stoppedAt": "copy-placement",
+      "committed": true
+    }
+  },
+  "reserved": {
+    "status": 400,
+    "body": {
+      "code": "BAD_REQUEST",
+      "message": "open-knowledge-notes is reserved for OpenKnowledge's own skills.",
+      "data": {
+        "reason": "invalid_request",
+        "type": "urn:openknowledge:error:invalid-request"
+      }
+    }
+  },
+  "gone": {
+    "status": 404,
+    "body": {
+      "code": "NOT_FOUND",
+      "message": "Skill not found.",
+      "data": {
+        "type": "urn:openknowledge:error:not-found"
+      }
+    }
+  },
+  "forbidden": {
+    "status": 403,
+    "body": {
+      "code": "FORBIDDEN",
+      "message": "Project access denied",
+      "data": {
+        "type": "urn:openknowledge:error:forbidden"
+      }
+    }
+  },
+  "machine": {
+    "status": 500,
+    "body": {
+      "committed": true,
+      "type": "urn:openknowledge:error:internal",
+      "title": "Skill renamed to \"new-name\", but updating its SKILL.md failed \u2014 its name frontmatter may not match the new directory.",
+      "status": 500,
+      "detail": "READ_ERROR"
+    }
+  },
+  "machineReserved": {
+    "status": 400,
+    "body": {
+      "type": "urn:openknowledge:error:invalid-request",
+      "title": "Invalid skill name.",
+      "status": 400
+    }
+  },
+  "machineFrontmatter": {
+    "status": 400,
+    "body": {
+      "type": "urn:openknowledge:error:invalid-request",
+      "title": "The frontmatter of \"old-name\" does not parse, so the skill was not renamed. Fix its SKILL.md, then rename it again.",
+      "status": 400,
+      "detail": "parse_failed (frontmatter region unparseable: fm region unparseable)"
+    }
+  },
+  "exists": {
+    "status": 409,
+    "body": {
+      "type": "urn:openknowledge:error:document-already-exists",
+      "title": "A skill file already exists at that path.",
+      "status": 409
+    }
+  },
+  "conflict": {
+    "status": 409,
+    "body": {
+      "type": "urn:openknowledge:error:concurrent-operation",
+      "title": "This file changed since the edit started, so nothing was written. Read its current text and save again.",
+      "status": 409
+    }
+  },
+  "missingSkill": {
+    "status": 404,
+    "body": {
+      "type": "urn:openknowledge:error:not-found",
+      "title": "Skill not found.",
+      "status": 404
+    }
+  },
+  "invalidFile": {
+    "status": 400,
+    "body": {
+      "type": "urn:openknowledge:error:invalid-request",
+      "title": "Skill file needs a name before its \".md\" suffix: references/.md",
+      "status": 400
+    }
+  },
+  "projectWarnings": {
+    "status": 200,
+    "body": {
+      "name": "new-name",
+      "description": null,
+      "path": ".agents/skills/new-name/SKILL.md",
+      "hosts": ["agents"],
+      "symlinkedHosts": [],
+      "forks": [],
+      "filePaths": [],
+      "size": null,
+      "unservableReason": null,
+      "managed": false,
+      "origin": null,
+      "modified": false,
+      "revertable": false,
+      "plugin": null,
+      "warnings": [
+        {
+          "code": "incomplete",
+          "detail": "The link .claude/skills/old-name could not be renamed to .claude/skills/new-name (name-taken), so it keeps its name."
+        },
+        {
+          "code": "incomplete",
+          "detail": "The link notes/skill-link could not be pointed at the renamed skill (not-found), so it no longer resolves."
+        },
+        {
+          "code": "incomplete",
+          "detail": "The skill was renamed to \"new-name\", but its import record could not be moved (import record unavailable): the record stays under \"old-name\", and \"new-name\" lists no import source and cannot be updated from one. To move the record, rename the skill back to \"old-name\" and again to \"new-name\"."
+        }
+      ]
+    }
+  },
+  "machineClean": {
+    "status": 200,
+    "body": {
+      "from": ".agents/skills/old-name",
+      "to": ".agents/skills/new-name",
+      "committed": false
+    }
+  },
+  "machineWarnings": {
+    "status": 200,
+    "body": {
+      "from": ".agents/skills/old-name",
+      "to": ".agents/skills/new-name",
+      "committed": false,
+      "warnings": [
+        "The skill was renamed to \"new-name\", but this server could not remove its old \"old-name\" copies in claude (EACCES, Permission denied: '/test-home/.claude/skills/old-name'). Delete those copies to keep only the renamed skill.",
+        "The skill was renamed to \"new-name\", but this server could not re-create its editor copies in claude (EACCES, Permission denied '/test-home/.claude/skills/new-name'). Install it in those editors again to restore them."
+      ]
+    }
+  },
+  "machineUnfinishedWarnings": {
+    "status": 500,
+    "body": {
+      "committed": true,
+      "warnings": [
+        "The skill was renamed to \"new-name\", but this server could not re-create its editor copies in claude (new-name/SKILL.md is missing after the move.). Install it in those editors again to restore them."
+      ],
+      "type": "urn:openknowledge:error:internal",
+      "title": "Skill renamed to \"new-name\", but updating its SKILL.md failed — its name frontmatter may not match the new directory.",
+      "status": 500,
+      "detail": "READ_ERROR"
+    }
+  }
+}

@@ -38,7 +38,7 @@ test('a single client duplicating a paragraph forward-propagates both copies int
   });
   await awaitDocQuiescence(client.doc, { timeoutMs: 10_000, idleTicks: 5 });
 
-  const mid = getServerState(server, client.docName);
+  const mid = getServerState(server, client.documentPath);
   expect(mid?.ytext.toString().match(/This is a pasted body paragraph\./g)?.length).toBe(1);
 
   client.doc.transact(() => {
@@ -46,7 +46,7 @@ test('a single client duplicating a paragraph forward-propagates both copies int
   });
   await awaitDocQuiescence(client.doc, { timeoutMs: 15_000, idleTicks: 10 });
 
-  const post = getServerState(server, client.docName);
+  const post = getServerState(server, client.documentPath);
   expect(post).not.toBeNull();
   const bytes = post?.ytext.toString() ?? '';
   expect(bytes.match(/This is a pasted body paragraph\./g)?.length ?? 0).toBe(2);
@@ -54,12 +54,12 @@ test('a single client duplicating a paragraph forward-propagates both copies int
 
 test('pasting a duplicate of a SERVER-DERIVED component block forward-propagates (shape agrees)', async () => {
   const client3 = await createTestClient(server.port, undefined, { skipInvariantWatcher: true });
-  const steps = '<Steps>\n\n<Step>\n\nCloned step body content.\n\n</Step>\n\n</Steps>\n';
+  const steps = '<Tabs>\n\n<Tab>\n\nCloned step body content.\n\n</Tab>\n\n</Tabs>\n';
   try {
     client3.doc.transact(() => client3.ytext.insert(0, steps));
     await awaitDocQuiescence(client3.doc, { timeoutMs: 10_000, idleTicks: 5 });
 
-    const seeded = getServerState(server, client3.docName);
+    const seeded = getServerState(server, client3.documentPath);
     expect(seeded?.ytext.toString().match(/Cloned step body content\./g)?.length).toBe(1);
 
     const component = client3.fragment
@@ -71,10 +71,10 @@ test('pasting a duplicate of a SERVER-DERIVED component block forward-propagates
     });
     await awaitDocQuiescence(client3.doc, { timeoutMs: 15_000, idleTicks: 10 });
 
-    const post = getServerState(server, client3.docName);
+    const post = getServerState(server, client3.documentPath);
     const bytes = post?.ytext.toString() ?? '';
     expect(bytes.match(/Cloned step body content\./g)?.length ?? 0).toBe(2);
-    expect(bytes.match(/<Steps>/g)?.length ?? 0).toBe(2);
+    expect(bytes.match(/<Tabs>/g)?.length ?? 0).toBe(2);
   } finally {
     await client3.cleanup();
   }
@@ -87,7 +87,7 @@ test('pasting a duplicate of SERVER-DERIVED content still forward-propagates (sh
     client2.doc.transact(() => client2.ytext.insert(0, `${marker}\n`));
     await awaitDocQuiescence(client2.doc, { timeoutMs: 10_000, idleTicks: 5 });
 
-    const seeded = getServerState(server, client2.docName);
+    const seeded = getServerState(server, client2.documentPath);
     expect(seeded?.ytext.toString().match(/source-authored body paragraph/g)?.length).toBe(1);
 
     client2.doc.transact(() => {
@@ -97,7 +97,7 @@ test('pasting a duplicate of SERVER-DERIVED content still forward-propagates (sh
     });
     await awaitDocQuiescence(client2.doc, { timeoutMs: 15_000, idleTicks: 10 });
 
-    const post = getServerState(server, client2.docName);
+    const post = getServerState(server, client2.documentPath);
     const n = post?.ytext.toString().match(/source-authored body paragraph/g)?.length ?? 0;
     expect(n).toBe(2);
   } finally {

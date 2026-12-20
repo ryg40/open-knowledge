@@ -25,7 +25,7 @@ function exchangeUpdates(a: Y.Doc, b: Y.Doc): void {
   Y.applyUpdate(a, bDiff);
 }
 
-describe('applyAgentMarkdownWrite(replace) — CRDT-level convergence (PRD-6667)', () => {
+describe('applyAgentMarkdownWrite(replace) — CRDT-level convergence', () => {
   test('single-writer convergence: peer fully synced before replace, converged Y.Text equals agent payload', () => {
     const server = new Y.Doc();
     server.transact(() => {

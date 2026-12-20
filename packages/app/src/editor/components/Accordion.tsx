@@ -1,23 +1,17 @@
 /**
  * Body renders inside `.accordion-body` unconditionally — browsers display:none the content when
- * `[open]` is unset, but PM's DOM is retained so children stay live per Precedent #30 (all user
+ * `[open]` is unset, but PM's DOM is retained so children stay live per Precedent #no-hidden-content (all user
  * content visible / editable).
  */
 
+import { useLingui } from '@lingui/react/macro';
 import { ChevronRight } from 'lucide-react';
+import type { AccordionProps } from './default-components.tsx';
+import { InlinePropText } from './InlineTextEdit.tsx';
 import { resolveLucideIcon } from './lucide-icon-allowlist.ts';
 
-interface AccordionProps {
-  title?: string;
-  defaultOpen?: boolean;
-  icon?: string;
-  description?: string;
-  id?: string;
-  name?: string;
-  children?: React.ReactNode;
-}
-
 export function Accordion(props: AccordionProps) {
+  const { t } = useLingui();
   const IconOverride = resolveLucideIcon(props.icon);
 
   return (
@@ -34,9 +28,23 @@ export function Accordion(props: AccordionProps) {
           <IconOverride size={16} className="accordion-icon" aria-hidden="true" />
         ) : null}
         <span className="accordion-title-group">
-          <span className="accordion-title">{props.title ?? 'Accordion'}</span>
+          <InlinePropText
+            propName="title"
+            value={props.title}
+            fallback="Accordion"
+            className="accordion-title"
+            ariaLabel={t`Title`}
+            insideSummary
+            restoreWhenEmpty
+          />
           {props.description ? (
-            <span className="accordion-description">{props.description}</span>
+            <InlinePropText
+              propName="description"
+              value={props.description}
+              className="accordion-description"
+              ariaLabel={t`Description`}
+              insideSummary
+            />
           ) : null}
         </span>
       </summary>

@@ -2,13 +2,23 @@ import { describe, expect, test } from 'vitest';
 import {
   ASSET_EXTENSIONS,
   AUDIO_EXTENSIONS,
+  CLOUD_IMPORT_MAX_CONCURRENT_UPLOADS,
+  CLOUD_IMPORT_SHARED_UPLOAD_MAX_BYTES,
+  CLOUD_IMPORT_UPLOAD_SLOTS,
+  CLOUD_INTAKE_MAX_ASSET_BYTES,
+  CLOUD_UPLOAD_SINGLE_PART_MAX_BYTES,
+  CLOUD_UPLOAD_SLOT_HOLD_SECONDS,
+  cloudImportUploadHoldSeconds,
+  cloudUploadHoldSeconds,
   EXCALIDRAW_FILE_EXTENSIONS,
   FILE_ATTACHMENT_EXTENSIONS,
+  hasTextDocumentExtension,
   IMAGE_EXTENSIONS,
   INLINE_RENDERABLE_EXTENSIONS,
   isExcalidrawDocFile,
   isMarkdownDocFile,
   isMermaidDocFile,
+  isTextDocumentName,
   LINKABLE_ASSET_EXTENSIONS,
   MERMAID_FILE_EXTENSIONS,
   mediaKindForSidebarAssetExtension,
@@ -16,6 +26,44 @@ import {
   VIDEO_EXTENSIONS,
   WIKI_EMBED_EXTENSIONS,
 } from './upload.ts';
+
+describe('cloud upload intake and slot holds', () => {
+  test('import and local-project intake accept at most 20 MiB', () => {
+    expect(CLOUD_INTAKE_MAX_ASSET_BYTES).toBe(20 * 1024 * 1024);
+  });
+
+  test('the default slot hold is 168 s, one 20 MiB single-part body at 1 Mbit/s', () => {
+    expect(CLOUD_UPLOAD_SINGLE_PART_MAX_BYTES).toBe(20 * 1024 * 1024);
+    expect(CLOUD_UPLOAD_SLOT_HOLD_SECONDS).toBe(168);
+  });
+
+  test('a hold lasts the body’s seconds at 1 Mbit/s, rounded up, never under one second', () => {
+    expect(cloudUploadHoldSeconds(0)).toBe(1);
+    expect(cloudUploadHoldSeconds(125_000)).toBe(1);
+    expect(cloudUploadHoldSeconds(125_001)).toBe(2);
+    expect(cloudUploadHoldSeconds(8 * 1024 * 1024)).toBe(68);
+    expect(cloudUploadHoldSeconds(5 * 1024 * 1024 * 1024)).toBe(42_950);
+  });
+
+  test('a moving brain leaves one import slot spare, and its shared uploads finish within a quarter of their hold at 1 Mbit/s', () => {
+    expect(CLOUD_IMPORT_MAX_CONCURRENT_UPLOADS).toBeLessThan(CLOUD_IMPORT_UPLOAD_SLOTS);
+    expect(
+      cloudUploadHoldSeconds(
+        CLOUD_IMPORT_MAX_CONCURRENT_UPLOADS * CLOUD_IMPORT_SHARED_UPLOAD_MAX_BYTES,
+      ) * 4,
+    ).toBeLessThanOrEqual(cloudImportUploadHoldSeconds(CLOUD_IMPORT_SHARED_UPLOAD_MAX_BYTES));
+  });
+
+  test('an import upload holds its slot four times as long as its body takes at 1 Mbit/s shared by every import slot, between 15 s and the default hold', () => {
+    expect(cloudImportUploadHoldSeconds(0)).toBe(15);
+    expect(cloudImportUploadHoldSeconds(20_000)).toBe(15);
+    expect(cloudImportUploadHoldSeconds(200_000)).toBe(28);
+    expect(cloudImportUploadHoldSeconds(1024 * 1024)).toBe(136);
+    expect(cloudImportUploadHoldSeconds(CLOUD_INTAKE_MAX_ASSET_BYTES)).toBe(
+      CLOUD_UPLOAD_SLOT_HOLD_SECONDS,
+    );
+  });
+});
 
 describe('upload extension sets', () => {
   test('VIDEO_EXTENSIONS contains expected browser-renderable containers', () => {
@@ -99,6 +147,7 @@ describe('mediaKindForSidebarAssetExtension', () => {
     ['gif', 'image'],
     ['webp', 'image'],
     ['avif', 'image'],
+    ['svg', 'image'],
     ['mp4', 'video'],
     ['webm', 'video'],
     ['mov', 'video'],
@@ -232,7 +281,7 @@ describe('mediaKindForSidebarAssetExtension', () => {
     expect(mediaKindForSidebarAssetExtension('LOCK')).toBe('text');
   });
 
-  test.each(['csv', 'docx', 'zip', 'mkv', 'svg', 'tiff'])(
+  test.each(['csv', 'docx', 'zip', 'mkv', 'tiff'])(
     'returns null for non-sidebar-renderable extension %s',
     (ext) => {
       expect(mediaKindForSidebarAssetExtension(ext)).toBeNull();
@@ -269,7 +318,7 @@ describe('isMermaidDocFile', () => {
 });
 
 describe('isMarkdownDocFile', () => {
-  test('true for extension-less docNames and markdown extensions (any casing)', () => {
+  test('true for extension-less documentPaths and markdown extensions (any casing)', () => {
     expect(isMarkdownDocFile('notes/today')).toBe(true);
     expect(isMarkdownDocFile('a.md')).toBe(true);
     expect(isMarkdownDocFile('a.mdx')).toBe(true);
@@ -282,8 +331,16 @@ describe('isMarkdownDocFile', () => {
     expect(isMarkdownDocFile('notes.txt')).toBe(false);
   });
 
-  test('dotfile basename classifies as markdown (dual-editor dispatch parity)', () => {
-    expect(isMarkdownDocFile('.gitignore')).toBe(true);
+  test('allowlisted extensionless text names are not markdown', () => {
+    for (const path of ['.gitignore', 'Makefile', 'docker/Dockerfile', 'LICENSE', 'README']) {
+      expect(isMarkdownDocFile(path), path).toBe(false);
+    }
+  });
+
+  test('unlisted extensionless names and dotfiles stay markdown', () => {
+    expect(isMarkdownDocFile('.prettierrc.json.bak')).toBe(true);
+    expect(isMarkdownDocFile('notes/README-old')).toBe(true);
+    expect(isMarkdownDocFile('.hidden')).toBe(true);
   });
 
   test('dotted stems without a recognized doc-class extension are markdown', () => {
@@ -294,5 +351,66 @@ describe('isMarkdownDocFile', () => {
   test('classifies by basename, not by dots in directory segments', () => {
     expect(isMarkdownDocFile('a.md/util.ts')).toBe(false);
     expect(isMarkdownDocFile('flow.mmd.md')).toBe(true);
+  });
+});
+
+describe('isTextDocumentName', () => {
+  test('names a text document by extension, diagram kind or the extensionless allowlist', () => {
+    for (const path of [
+      'src/app.ts',
+      'config.yaml',
+      'flow.mmd',
+      'board.excalidraw',
+      'Makefile',
+      'Dockerfile',
+      'LICENSE',
+      'README',
+      '.gitignore',
+    ]) {
+      expect(isTextDocumentName(path), path).toBe(true);
+    }
+  });
+
+  test('leaves pages, SVG, secrets and unlisted bare names out', () => {
+    for (const path of ['README.md', 'notes.mdx', 'arch.svg', '.env', '.npmrc', 'notes']) {
+      expect(isTextDocumentName(path), path).toBe(false);
+    }
+  });
+});
+
+describe('hasTextDocumentExtension', () => {
+  test('a name ending in a known text, Mermaid or Excalidraw extension has one, in any case', () => {
+    for (const path of [
+      'test.py',
+      'src/app.ts',
+      'config.yaml',
+      'notes/data.JSON',
+      'flow.mmd',
+      'diagrams/board.excalidraw',
+      'Release v1.2/run.sh',
+    ]) {
+      expect(hasTextDocumentExtension(path), path).toBe(true);
+    }
+  });
+
+  test('dotted titles, bare text names, pages, SVG and other files have none', () => {
+    for (const path of [
+      'Release v1.2',
+      'v2.final',
+      'Meeting 10.22 notes',
+      'Dr. Smith',
+      'notes',
+      'Makefile',
+      'README',
+      '.gitignore',
+      '.mmd',
+      'notes.md',
+      'guide.mdx',
+      'arch.svg',
+      'photo.png',
+      'src.py/notes',
+    ]) {
+      expect(hasTextDocumentExtension(path), path).toBe(false);
+    }
   });
 });

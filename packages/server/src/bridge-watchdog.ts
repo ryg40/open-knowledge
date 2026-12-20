@@ -1,10 +1,9 @@
 /**
- * Lives in its own module because precedent #13(b) bans wall-clock SCHEDULING (`setTimeout`,
- * `setInterval`) in `server-observers.ts` — see `bridge-no-wallclock.test.ts` for the enforced
- * gate's `FORBIDDEN` regex array.
+ * Lives in its own module because precedent #bridge-invariants-enforced(settlement-based-propagation) bans wall-clock SCHEDULING (`setTimeout`,
+ * `setInterval`) in `server-observers.ts` — see `noWallClockInBridgeObservers` in `oxlint.config.ts`
+ * for the enforced ban.
  */
 
-import type { MarkdownManager } from '@inkeep/open-knowledge-core';
 import {
   type BridgeInvariantSite,
   type BridgeInvariantViolation,
@@ -16,9 +15,9 @@ import {
   locateBridgeDivergence,
   normalizeBridge,
   PARSE_EQUIVALENCE_TOLERANCE,
+  type RespelledMarkupReader,
   toBridgeInvariantLog,
-} from '@inkeep/open-knowledge-core';
-import { getLogger } from './logger.ts';
+} from '@inkeep/openknowledge-core';
 import {
   incrementBridgeInvariantViolations,
   incrementBridgeInvariantViolationsSuppressed,
@@ -26,6 +25,7 @@ import {
   incrementBridgeToleranceApplied,
   incrementObserverAPathBFiresSuppressed,
 } from './metrics.ts';
+import { getLogger } from './runtime-logger.ts';
 
 const log = getLogger('bridge-watchdog');
 
@@ -59,16 +59,16 @@ function readDebounceMs(): number {
   return parsed * 1000;
 }
 
-function rateKey(site: BridgeInvariantSite, docName: string | undefined): string {
-  return `${site}::${docName ?? '__nodoc__'}`;
+function rateKey(site: BridgeInvariantSite, documentPath: string | undefined): string {
+  return `${site}::${documentPath ?? '__nodoc__'}`;
 }
 
 export function shouldEmitBridgeInvariantViolation(
   site: BridgeInvariantSite,
-  docName: string | undefined,
+  documentPath: string | undefined,
   nowMs: number = Date.now(),
 ): boolean {
-  const key = rateKey(site, docName);
+  const key = rateKey(site, documentPath);
   const last = lastEmitMs.get(key);
   const debounceMs = readDebounceMs();
   if (last !== undefined && nowMs - last < debounceMs) return false;
@@ -95,10 +95,10 @@ export function shouldEmitBridgeToleranceApplied(
 }
 
 export function shouldEmitObserverAPathBFired(
-  docName: string | undefined,
+  documentPath: string | undefined,
   nowMs: number = Date.now(),
 ): boolean {
-  const key = docName ?? '__nodoc__';
+  const key = documentPath ?? '__nodoc__';
   const last = lastPathBEmitMs.get(key);
   const debounceMs = readDebounceMs();
   if (last !== undefined && nowMs - last < debounceMs) return false;
@@ -111,13 +111,13 @@ export function shouldEmitObserverAPathBFired(
   return true;
 }
 
-export function emitObserverAPathBFired(docName: string | undefined, nowMs?: number): boolean {
-  const shouldEmit = shouldEmitObserverAPathBFired(docName, nowMs);
+export function emitObserverAPathBFired(documentPath: string | undefined, nowMs?: number): boolean {
+  const shouldEmit = shouldEmitObserverAPathBFired(documentPath, nowMs);
   if (!shouldEmit) {
     incrementObserverAPathBFiresSuppressed();
   } else {
     log.debug(
-      { docName },
+      { documentPath },
       '[bridge-watchdog] Observer A Path B fired (slow-path Y.Text divergence merge)',
     );
   }
@@ -126,10 +126,10 @@ export function emitObserverAPathBFired(docName: string | undefined, nowMs?: num
 
 export function shouldEmitBridgeSplitBrainRederive(
   site: BridgeSplitBrainSite,
-  docName: string | undefined,
+  documentPath: string | undefined,
   nowMs: number = Date.now(),
 ): boolean {
-  const key = `${site}::${docName ?? '__nodoc__'}`;
+  const key = `${site}::${documentPath ?? '__nodoc__'}`;
   const last = lastSplitBrainEmitMs.get(key);
   const debounceMs = readDebounceMs();
   if (last !== undefined && nowMs - last < debounceMs) return false;
@@ -144,14 +144,14 @@ export function shouldEmitBridgeSplitBrainRederive(
 
 export function emitBridgeSplitBrainRederive(
   site: BridgeSplitBrainSite,
-  docName: string | undefined,
+  documentPath: string | undefined,
   nowMs?: number,
 ): boolean {
-  const shouldEmit = shouldEmitBridgeSplitBrainRederive(site, docName, nowMs);
+  const shouldEmit = shouldEmitBridgeSplitBrainRederive(site, documentPath, nowMs);
   if (!shouldEmit) {
     incrementBridgeSplitBrainRederivesSuppressed();
   } else {
-    log.debug({ site, docName }, '[bridge-watchdog] split-brain re-derive detected');
+    log.debug({ site, documentPath }, '[bridge-watchdog] split-brain re-derive detected');
   }
   return shouldEmit;
 }
@@ -177,40 +177,21 @@ export function shouldThrowOnBridgeInvariantViolation(
   return env.NODE_ENV === 'test' || env.OK_BRIDGE_THROW_ON_VIOLATION === '1';
 }
 
-type DocParseSurface = Pick<
-  NonNullable<Parameters<MarkdownManager['parseWithFallback']>[1]>,
-  'resolveEmbed' | 'resolveSize'
-> & { docName?: string };
+type ParseEquivalenceFallback =
+  | { canonicalizeBody?: undefined; readRespelledMarkup?: undefined }
+  | {
+      canonicalizeBody: (body: string) => string;
+      readRespelledMarkup: RespelledMarkupReader;
+    };
 
-export function createDocCanonicalizer(
-  mdManager: MarkdownManager,
-  opts: DocParseSurface,
-): (body: string) => string {
-  const parseOpts =
-    opts.resolveEmbed && opts.docName
-      ? {
-          resolveEmbed: opts.resolveEmbed,
-          resolveSize: opts.resolveSize,
-          sourcePath: opts.docName,
-        }
-      : undefined;
-  return (body: string): string =>
-    mdManager.serialize(mdManager.parseWithFallback(body, parseOpts));
-}
-
-interface AssertBridgeInvariantOpts {
+type AssertBridgeInvariantOpts = {
+  telemetry?: boolean;
   site: BridgeInvariantSite;
-  docName?: string;
+  documentPath?: string;
   origin?: unknown;
   nowMs?: number;
   suppressDevThrow?: boolean;
-  /**
-   * Parse-equivalence fallback: when inputs diverge beyond every `normalizeBridge` byte class,
-   * canonicalize the ytext body through the caller's own parse-serialize pipeline and accept a
-   * match, since the fragment then IS `parse(ytext)` (precedent #38). Bind the doc's own options.
-   */
-  canonicalizeBody?: (body: string) => string;
-}
+} & ParseEquivalenceFallback;
 
 export function assertBridgeInvariant(
   ytextSnapshot: string,
@@ -218,15 +199,16 @@ export function assertBridgeInvariant(
   opts: AssertBridgeInvariantOpts,
 ): boolean {
   const reportTolerated = (classes: readonly BridgeToleranceSignal[]): void => {
+    if (opts.telemetry === false) return;
     const emittedClasses = classes.filter((cls) =>
       shouldEmitBridgeToleranceApplied(opts.site, cls, opts.nowMs),
     );
     if (classes.length > 0) {
-      emitToleranceFire(classes, ytextSnapshot, fragmentMdSnapshot, opts.docName);
+      emitToleranceFire(classes, ytextSnapshot, fragmentMdSnapshot, opts.documentPath);
     }
     if (emittedClasses.length > 0) {
       log.debug(
-        { site: opts.site, docName: opts.docName, classes: emittedClasses },
+        { site: opts.site, documentPath: opts.documentPath, classes: emittedClasses },
         '[bridge-watchdog] tolerance classes applied',
       );
     }
@@ -253,7 +235,12 @@ export function assertBridgeInvariant(
 
   if (
     opts.canonicalizeBody &&
-    isParseEquivalentBridge(ytextSnapshot, fragmentMdSnapshot, opts.canonicalizeBody)
+    isParseEquivalentBridge(
+      ytextSnapshot,
+      fragmentMdSnapshot,
+      opts.canonicalizeBody,
+      opts.readRespelledMarkup,
+    )
   ) {
     reportTolerated([
       ...detectAppliedToleranceClasses(ytextSnapshot, fragmentMdSnapshot),
@@ -265,7 +252,7 @@ export function assertBridgeInvariant(
   const violation: BridgeInvariantViolation = {
     site: opts.site,
     origin: opts.origin,
-    docName: opts.docName,
+    documentPath: opts.documentPath,
     ytextSnapshot,
     fragmentMdSnapshot,
     unifiedDiff: `  ytext: ${ytextNorm.slice(0, 300)}\n  frag:  ${fragNorm.slice(0, 300)}`,
@@ -276,7 +263,8 @@ export function assertBridgeInvariant(
     throw new BridgeInvariantViolationError(violation);
   }
 
-  const shouldEmit = shouldEmitBridgeInvariantViolation(opts.site, opts.docName, opts.nowMs);
+  if (opts.telemetry === false) return false;
+  const shouldEmit = shouldEmitBridgeInvariantViolation(opts.site, opts.documentPath, opts.nowMs);
   if (!shouldEmit) {
     incrementBridgeInvariantViolationsSuppressed();
     return false;
@@ -286,7 +274,7 @@ export function assertBridgeInvariant(
   log.warn(
     {
       site: opts.site,
-      docName: opts.docName,
+      documentPath: opts.documentPath,
       ytextBytes: ytextSnapshot.length,
       fragmentBytes: fragmentMdSnapshot.length,
       normalizedYtextBytes: ytextNorm.length,
@@ -299,7 +287,7 @@ export function assertBridgeInvariant(
       precedingLineKind: divergence.precedingLineKind,
     },
     `[bridge-watchdog] bridge invariant violation at ${opts.site}${
-      opts.docName ? ` for '${opts.docName}'` : ''
+      opts.documentPath ? ` for '${opts.documentPath}'` : ''
     }`,
   );
   const verbose = process.env.OK_TELEMETRY_VERBOSE === '1';

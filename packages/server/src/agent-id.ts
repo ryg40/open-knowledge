@@ -1,60 +1,32 @@
+import {
+  agentPresenceKey,
+  GENERIC_AGENT_NAME,
+  isPrincipalWriterId,
+} from '@inkeep/openknowledge-core';
 import { sanitizeGitIdentity } from './git-identity-sanitize.ts';
-import { getLogger } from './logger.ts';
+import { isOwnEntrySession } from './own-entry-sessions.ts';
+import { getLogger } from './runtime-logger.ts';
 
-export const AGENT_ID_RE = /^[a-zA-Z0-9_-]+$/;
+export { AGENT_ID_MAX_LEN, AGENT_ID_RE, validateAgentId } from './agent-id-validation.ts';
 
-export const AGENT_ID_MAX_LEN = 64;
-
-type AgentIdRejection = 'not-a-string' | 'empty' | 'too-long' | 'charset';
-
-function classifyAgentIdRejection(suppliedAgentId: unknown): AgentIdRejection | null {
-  if (typeof suppliedAgentId !== 'string') return 'not-a-string';
-  if (suppliedAgentId.length === 0) return 'empty';
-  if (suppliedAgentId.length > AGENT_ID_MAX_LEN) return 'too-long';
-  if (!AGENT_ID_RE.test(suppliedAgentId)) return 'charset';
-  return null;
-}
-
-export function validateAgentId(rawAgentId: string | undefined | null): string | null {
-  if (typeof rawAgentId !== 'string') return null;
-  return classifyAgentIdRejection(rawAgentId) === null ? rawAgentId : null;
-}
+import { AGENT_ID_MAX_LEN, classifyAgentIdRejection } from './agent-id-validation.ts';
 
 export function toBroadcasterKey(rawAgentId: string): string {
-  if (rawAgentId.startsWith('agent-')) return rawAgentId;
-  return `agent-${rawAgentId}`;
+  return agentPresenceKey(rawAgentId);
 }
 
-/**
- * Form-write handlers attribute writes to `principal-<UUID>` (precedent #25 writer-ID taxonomy) —
- * the local human editing their own properties is the principal, not an agent.
- */
+export function agentWriteSession(rawAgentId: string | undefined): string {
+  if (rawAgentId === undefined) return crypto.randomUUID();
+  return isOwnEntrySession(rawAgentId) ? toBroadcasterKey(rawAgentId) : rawAgentId;
+}
+
 export function isPresenceEligibleAgentId(agentId: string): boolean {
-  return !agentId.startsWith('principal-');
-}
-
-export function resolveAgentType(clientName: string | undefined): string {
-  if (!clientName) return 'bot';
-  const lower = clientName.toLowerCase();
-  if (lower.includes('claude')) return 'claude';
-  if (lower.startsWith('local-agent-mode-')) return 'claude';
-  if (lower.includes('cursor')) return 'cursor';
-  if (lower.includes('codex')) return 'codex';
-  if (lower.includes('cline')) return 'cline';
-  if (lower.includes('windsurf')) return 'windsurf';
-  return 'bot';
+  return !isPrincipalWriterId(agentId);
 }
 
 export const AGENT_NAME_MAX_LEN = 128;
 
-export const ANONYMOUS_WRITER_ID = 'principal-anonymous';
-
 export const UNIDENTIFIED_WRITER_ID = 'claude-1';
-
-const IDENTITY_ABSENT_WRITER_IDS: ReadonlySet<string> = new Set([
-  ANONYMOUS_WRITER_ID,
-  UNIDENTIFIED_WRITER_ID,
-]);
 
 export type RawWriterId = string & { readonly __brand: 'RawWriterId' };
 
@@ -63,7 +35,7 @@ function brandWriterId(writerId: string): RawWriterId {
 }
 
 export function sessionWriterId(session: { agentId: string }): RawWriterId | undefined {
-  if (IDENTITY_ABSENT_WRITER_IDS.has(session.agentId)) return undefined;
+  if (session.agentId === UNIDENTIFIED_WRITER_ID) return undefined;
   return brandWriterId(session.agentId);
 }
 
@@ -99,7 +71,7 @@ export function parseAgentBodyFields(body: Record<string, unknown>): AgentBodyFi
     rawAgentId !== undefined ? brandWriterId(toBroadcasterKey(rawAgentId)) : undefined;
 
   const displayName =
-    typeof body.agentName === 'string' ? sanitizeGitIdentity(body.agentName) : 'Claude';
+    typeof body.agentName === 'string' ? sanitizeGitIdentity(body.agentName) : GENERIC_AGENT_NAME;
 
   const clientName =
     typeof body.clientName === 'string' ? sanitizeGitIdentity(body.clientName) : undefined;

@@ -10,17 +10,14 @@ import {
   planIntents,
   type SatisfierId,
   type StepExecutor,
-} from '@inkeep/open-knowledge-core';
+} from '@inkeep/openknowledge-core';
 import { getLogger } from './logger.ts';
-import { BUNDLE_SKILL_NAME } from './skill-bundles.ts';
-import { writeBundleDecision } from './skill-state.ts';
 
 const log = getLogger('agent-registry-apply');
 
 export interface AgentRegistryHostSeam {
   readonly execute?: StepExecutor;
   readonly probe?: ProbeResolver;
-  readonly userSkillPresentAnywhere?: (home: string) => boolean;
 }
 
 function emptyHostSnapshot(env: EnvTier): HostSnapshot {
@@ -28,7 +25,7 @@ function emptyHostSnapshot(env: EnvTier): HostSnapshot {
 }
 
 export const NO_WRITER_EXECUTOR: StepExecutor = () => ({
-  action: 'skipped-unsupported',
+  action: 'skipped_unsupported',
   errorId: 'no-writer',
 });
 
@@ -41,9 +38,6 @@ export interface AgentRegistryApplyOptions {
   readonly execute?: StepExecutor;
   readonly snapshot: () => Promise<HostSnapshot>;
   readonly env: EnvTier;
-  readonly decisionHome: string;
-  readonly userSkillPresentAnywhere?: (home: string) => boolean;
-  readonly projectDir?: string | null;
 }
 
 async function safeSnapshot(
@@ -75,32 +69,5 @@ export async function applyAgentRegistryIntents(
 
   const report = await executePlan(plan, options.execute ?? NO_WRITER_EXECUTOR);
 
-  const { decisionHome } = options;
-  const userSkill = userSkillOutcome(report);
-  const record =
-    userSkill === 'installed'
-      ? true
-      : userSkill === 'removed' &&
-          options.userSkillPresentAnywhere !== undefined &&
-          !options.userSkillPresentAnywhere(decisionHome)
-        ? false
-        : null;
-  if (record !== null) {
-    await writeBundleDecision(decisionHome, BUNDLE_SKILL_NAME.discovery, record).catch(
-      (err: unknown) => {
-        log.warn({ err }, 'user-skill decision not recorded');
-      },
-    );
-  }
-
   return { report, snapshot: await safeSnapshot(options.snapshot, options.env) };
-}
-
-function userSkillOutcome(report: ApplyReport): 'installed' | 'removed' | null {
-  const steps = report.actions.filter(
-    (action) => action.piece === 'skill' && action.scope === 'user',
-  );
-  if (steps.some((s) => s.action === 'written' || s.action === 'overwritten')) return 'installed';
-  if (steps.some((s) => s.action === 'removed')) return 'removed';
-  return null;
 }

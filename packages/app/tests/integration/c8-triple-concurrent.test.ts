@@ -1,12 +1,12 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { setTimeout as wait } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import * as Y from 'yjs';
 import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
 import {
   agentWriteMd,
   assertBridgeInvariant,
+  awaitConvergedServerText,
   createTestClient,
   createTestClients,
   createTestServer,
@@ -47,7 +47,7 @@ async function assertConverged(clients: TestClient[], markers: string[]): Promis
     }
   }
 
-  await wait(500);
+  for (const c of clients) await awaitConvergedServerText(server, c);
 
   for (const c of clients) {
     assertBridgeInvariant(c.ytext, c.fragment);
@@ -61,21 +61,23 @@ async function assertConverged(clients: TestClient[], markers: string[]): Promis
 
 describe('C8: triple concurrent write surfaces', () => {
   test('file-watcher + agent + WYSIWYG — all three contributions preserved', async () => {
-    const docName = `c8-triple-${crypto.randomUUID()}`;
-    const filePath = join(server.contentDir, `${docName}.md`);
+    const documentPath = `c8-triple-${crypto.randomUUID()}.md`;
+    const filePath = join(server.contentDir, documentPath);
     writeFileSync(filePath, '# C8 Triple Test\n\nSeed content.\n', 'utf-8');
 
-    await wait(500);
+    await server.settleLocalFiles();
 
-    const client = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const client = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
       await pollUntil(() => client.ytext.toString().includes('Seed content'), 5000);
-      await wait(500);
+      await awaitConvergedServerText(server, client);
 
       appendParagraph(client, 'C8-HUMAN-WYSIWYG-CONTENT');
 
       await agentWriteMd(server.port, '\n\nC8-AGENT-API-CONTENT\n', {
-        docName,
+        documentPath,
         position: 'append',
       });
 
@@ -85,9 +87,10 @@ describe('C8: triple concurrent write surfaces', () => {
           client.ytext.toString().includes('C8-AGENT-API-CONTENT'),
         5000,
       );
-      await wait(300);
+      await awaitConvergedServerText(server, client);
+      await server.settleLocalFiles();
 
-      const currentDisk = readTestDoc(server.contentDir, docName);
+      const currentDisk = readTestDoc(server.contentDir, documentPath);
       writeFileSync(filePath, `${currentDisk}\nC8-FILE-WATCHER-CONTENT\n`, 'utf-8');
 
       await pollUntil(() => client.ytext.toString().includes('C8-FILE-WATCHER-CONTENT'), 8000);
@@ -111,26 +114,26 @@ describe('C8: triple concurrent write surfaces', () => {
   });
 
   test('file-watcher + agent + WYSIWYG with two clients — convergence across all', async () => {
-    const docName = `c8-multi-${crypto.randomUUID()}`;
-    const filePath = join(server.contentDir, `${docName}.md`);
+    const documentPath = `c8-multi-${crypto.randomUUID()}.md`;
+    const filePath = join(server.contentDir, documentPath);
     writeFileSync(filePath, '# C8 Multi-Client\n\nBase.\n', 'utf-8');
-    await wait(500);
+    await server.settleLocalFiles();
 
     const clients = await createTestClients(server.port, {
       count: 2,
-      docName,
+      documentPath,
       perClientOptions: { skipInvariantWatcher: true },
     });
     try {
       for (const c of clients) {
         await pollUntil(() => c.ytext.toString().includes('Base'), 5000);
       }
-      await wait(500);
+      for (const c of clients) await awaitConvergedServerText(server, c);
 
       appendParagraph(clients[0], 'C8-MULTI-WYSIWYG-FROM-A');
 
       await agentWriteMd(server.port, '\n\nC8-MULTI-AGENT-WRITE\n', {
-        docName,
+        documentPath,
         position: 'append',
       });
 
@@ -140,9 +143,10 @@ describe('C8: triple concurrent write surfaces', () => {
           clients[1].ytext.toString().includes('C8-MULTI-WYSIWYG-FROM-A'),
         5000,
       );
-      await wait(300);
+      for (const c of clients) await awaitConvergedServerText(server, c);
+      await server.settleLocalFiles();
 
-      const currentDisk = readTestDoc(server.contentDir, docName);
+      const currentDisk = readTestDoc(server.contentDir, documentPath);
       writeFileSync(filePath, `${currentDisk}\nC8-MULTI-FILE-WATCHER\n`, 'utf-8');
 
       await assertConverged(clients, [
@@ -157,28 +161,31 @@ describe('C8: triple concurrent write surfaces', () => {
   });
 
   test('agent write then file-watcher overwrite — file-watcher content wins reconciliation', async () => {
-    const docName = `c8-overwrite-${crypto.randomUUID()}`;
-    const filePath = join(server.contentDir, `${docName}.md`);
+    const documentPath = `c8-overwrite-${crypto.randomUUID()}.md`;
+    const filePath = join(server.contentDir, documentPath);
     writeFileSync(filePath, '# C8 Overwrite\n\nOriginal.\n', 'utf-8');
-    await wait(500);
+    await server.settleLocalFiles();
 
-    const client = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const client = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
       await pollUntil(() => client.ytext.toString().includes('Original'), 5000);
-      await wait(500);
+      await awaitConvergedServerText(server, client);
 
       await agentWriteMd(server.port, '\n\nC8-AGENT-BEFORE-OVERWRITE\n', {
-        docName,
+        documentPath,
         position: 'append',
       });
       await pollUntil(() => client.ytext.toString().includes('C8-AGENT-BEFORE-OVERWRITE'), 5000);
-      await wait(300);
+      await awaitConvergedServerText(server, client);
+      await server.settleLocalFiles();
 
-      const currentDisk = readTestDoc(server.contentDir, docName);
+      const currentDisk = readTestDoc(server.contentDir, documentPath);
       writeFileSync(filePath, `${currentDisk}\nC8-FILE-WATCHER-AFTER-AGENT\n`, 'utf-8');
 
       await pollUntil(() => client.ytext.toString().includes('C8-FILE-WATCHER-AFTER-AGENT'), 8000);
-      await wait(500);
+      await awaitConvergedServerText(server, client);
 
       assertBridgeInvariant(client.ytext, client.fragment);
 
@@ -191,26 +198,29 @@ describe('C8: triple concurrent write surfaces', () => {
   });
 
   test('WYSIWYG edit then file-watcher change — WYSIWYG content preserved through reconciliation', async () => {
-    const docName = `c8-wysiwyg-file-${crypto.randomUUID()}`;
-    const filePath = join(server.contentDir, `${docName}.md`);
+    const documentPath = `c8-wysiwyg-file-${crypto.randomUUID()}.md`;
+    const filePath = join(server.contentDir, documentPath);
     writeFileSync(filePath, '# C8 WYSIWYG File\n\nSeed.\n', 'utf-8');
-    await wait(500);
+    await server.settleLocalFiles();
 
-    const client = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const client = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
       await pollUntil(() => client.ytext.toString().includes('Seed'), 5000);
-      await wait(500);
+      await awaitConvergedServerText(server, client);
 
       appendParagraph(client, 'C8-WYSIWYG-BEFORE-FILE');
 
       await pollUntil(() => client.ytext.toString().includes('C8-WYSIWYG-BEFORE-FILE'), 5000);
-      await wait(500);
+      await awaitConvergedServerText(server, client);
+      await server.settleLocalFiles();
 
-      const currentDisk = readTestDoc(server.contentDir, docName);
+      const currentDisk = readTestDoc(server.contentDir, documentPath);
       writeFileSync(filePath, `${currentDisk}\nC8-FILE-AFTER-WYSIWYG\n`, 'utf-8');
 
       await pollUntil(() => client.ytext.toString().includes('C8-FILE-AFTER-WYSIWYG'), 8000);
-      await wait(500);
+      await awaitConvergedServerText(server, client);
 
       assertBridgeInvariant(client.ytext, client.fragment);
 

@@ -3,7 +3,7 @@ import {
   MarkdownManager,
   type SerializeCallOptions,
   sharedExtensions,
-} from '@inkeep/open-knowledge-core';
+} from '@inkeep/openknowledge-core';
 import { getSchema } from '@tiptap/core';
 import { updateYFragment } from '@tiptap/y-tiptap';
 import { describe, expect, test, vi } from 'vitest';
@@ -66,7 +66,7 @@ describe('Observer A — freshness suppression on diverged-baseline drains', () 
       ytext,
       mdManager: manager,
       schema,
-      docName: 'respell-suppression.md',
+      documentPath: 'respell-suppression.md',
     } as SetupServerObserversOpts);
     try {
       const gen1Node = schema.nodeFromJSON(manager.parse(GEN1));
@@ -118,7 +118,7 @@ describe('Observer A — freshness suppression on diverged-baseline drains', () 
       ytext,
       mdManager: manager,
       schema,
-      docName: 'quiescence.md',
+      documentPath: 'quiescence.md',
     } as SetupServerObserversOpts);
     try {
       const gen1Node = schema.nodeFromJSON(manager.parse(GEN1));

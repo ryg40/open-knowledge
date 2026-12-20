@@ -1,4 +1,3 @@
-import Link from 'next/link';
 import { DiscordIcon } from '@/components/icons/discord';
 import { GitHubIcon } from '@/components/icons/github';
 import { XIcon } from '@/components/icons/x';
@@ -8,12 +7,12 @@ import {
   CHANGELOG_ROUTE,
   DISCORD_URL,
   GITHUB_URL,
+  ISOLATED,
   LEGAL_ROUTE,
   PRIVACY_POLICY_ROUTE,
   TERMS_OF_SERVICE_ROUTE,
   X_URL,
 } from '@/lib/site';
-import { DotTexture } from './dot-texture';
 
 const socialLinks = [
   { href: GITHUB_URL, label: 'GitHub', Icon: GitHubIcon },
@@ -32,11 +31,10 @@ const legalLinks = [
 export function SiteFooter() {
   return (
     <footer className="relative space-y-16 overflow-hidden px-6 py-10">
-      <DotTexture variant="left" className="bottom-0 left-0 w-32 sm:w-60 lg:w-96" />
       <div className="container relative z-10 mx-auto mt-8 grid grid-cols-1 items-center gap-6 min-[24rem]:grid-cols-[auto_auto] min-[24rem]:justify-between sm:grid-cols-3 sm:justify-normal">
         <div className="flex items-center justify-center gap-5 min-[24rem]:justify-start">
           {socialLinks.map(({ href, label, Icon }) => (
-            <Link
+            <a
               key={href}
               href={href}
               target="_blank"
@@ -45,10 +43,10 @@ export function SiteFooter() {
               className="rounded-sm text-slide-muted/60 outline-none transition-colors hover:text-slide-text focus-visible:ring-2 focus-visible:ring-slide-accent focus-visible:ring-offset-2"
             >
               <Icon className="size-5" />
-            </Link>
+            </a>
           ))}
         </div>
-        <Link
+        <a
           href="https://inkeep.com/"
           target="_blank"
           rel="noreferrer"
@@ -57,17 +55,18 @@ export function SiteFooter() {
         >
           <span>Made by</span>
           <InkeepLogo className="w-20" />
-        </Link>
+        </a>
         <div className="flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-sm text-slide-muted min-[24rem]:justify-end">
-          {legalLinks.map(({ href, label }) => (
-            <Link
-              key={href}
-              href={href}
-              className="whitespace-nowrap rounded-sm outline-none transition-colors hover:text-slide-text focus-visible:ring-2 focus-visible:ring-slide-accent focus-visible:ring-offset-2"
-            >
-              {label}
-            </Link>
-          ))}
+          {!ISOLATED &&
+            legalLinks.map(({ href, label }) => (
+              <a
+                key={href}
+                href={href}
+                className="whitespace-nowrap rounded-sm outline-none transition-colors hover:text-slide-text focus-visible:ring-2 focus-visible:ring-slide-accent focus-visible:ring-offset-2"
+              >
+                {label}
+              </a>
+            ))}
         </div>
       </div>
     </footer>

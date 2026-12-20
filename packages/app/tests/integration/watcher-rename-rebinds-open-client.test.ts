@@ -1,9 +1,8 @@
 import { renameSync } from 'node:fs';
 import { join } from 'node:path';
-import { getMetrics } from '@inkeep/open-knowledge-server';
+import { getMetrics } from '@inkeep/openknowledge-server';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import {
-  BODY,
   BODY_HEADING_COUNT,
   getHeadings,
   NEW_DOC,
@@ -12,6 +11,7 @@ import {
 } from './rename-rebinding.test-helper.ts';
 import {
   awaitFileWatcherIndexed,
+  CLIENT_FORCED_CLOSE_REASON,
   createTestClient,
   createTestServer,
   pollUntil,
@@ -20,14 +20,12 @@ import {
   type TestServer,
 } from './test-harness.ts';
 
-const CLIENT_FORCED_CLOSE_REASON = 'forced';
-
-function lifecycleStatus(server: TestServer, docName: string): unknown {
-  return server.instance.hocuspocus.documents.get(docName)?.getMap('lifecycle').get('status');
+function lifecycleStatus(server: TestServer, documentPath: string): unknown {
+  return server.hocuspocus.documents.get(documentPath)?.getMap('lifecycle').get('status');
 }
 
-async function attachClient(server: TestServer, docName: string) {
-  const client = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+async function attachClient(server: TestServer, documentPath: string) {
+  const client = await createTestClient(server.port, documentPath, { skipInvariantWatcher: true });
   const closeEvents: Array<{ event?: { code?: number; reason?: string } }> = [];
   const authFailures: string[] = [];
   client.provider.on('close', (event: { event?: { code?: number; reason?: string } }) => {
@@ -60,18 +58,18 @@ describe('an external (git-sync/watcher) move rebinds the open tab (PRD-8486)', 
     await server?.cleanup().catch(() => {});
   });
 
-  test('a raw on-disk move disconnects the open client and redirects it to the new docName', async () => {
+  test('a raw on-disk move disconnects the open client and redirects it to the new documentPath', async () => {
     const attached = await attachClient(server, OLD_DOC);
     oldClient = attached.client;
     const { closeEvents, authFailures } = attached;
 
     const before = await getHeadings(server.port, OLD_DOC);
     expect(before.status).toBe(200);
-    expect((before.body.headings as unknown[]).length).toBe(BODY_HEADING_COUNT);
+    expect((before.body.items as unknown[]).length).toBe(BODY_HEADING_COUNT);
     expect(oldClient.provider.isSynced).toBe(true);
     expect(oldClient.provider.isAuthenticated).toBe(true);
 
-    renameSync(join(server.contentDir, `${OLD_DOC}.md`), join(server.contentDir, `${NEW_DOC}.md`));
+    renameSync(join(server.contentDir, OLD_DOC), join(server.contentDir, NEW_DOC));
 
     await pollUntil(async () => (await getHeadings(server.port, NEW_DOC)).status === 200, 30_000);
     await pollUntil(async () => closeEvents.length > 0, 20_000, 100, 'a server-driven close');
@@ -87,8 +85,11 @@ describe('an external (git-sync/watcher) move rebinds the open tab (PRD-8486)', 
 
     const after = await getHeadings(server.port, OLD_DOC);
     expect(after.status).toBe(404);
-    expect(after.body.type).toBe('urn:ok:error:doc-not-found');
-    expect(after.body.title).toBe('Page not found.');
+    expect(after.body).toEqual({
+      code: 'NOT_FOUND',
+      message: `Document not found: ${OLD_DOC} was renamed to ${NEW_DOC}. Read it at its new path.`,
+      data: { resource: 'document', type: 'urn:openknowledge:error:document-not-found' },
+    });
 
     const newOk = await getHeadings(server.port, NEW_DOC);
     expect(newOk.status).toBe(200);
@@ -100,7 +101,7 @@ describe('an external (git-sync/watcher) move rebinds the open tab (PRD-8486)', 
     const { closeEvents, authFailures } = attached;
     expect(newClient.provider.isAuthenticated).toBe(true);
 
-    renameSync(join(server.contentDir, `${NEW_DOC}.md`), join(server.contentDir, `${OLD_DOC}.md`));
+    renameSync(join(server.contentDir, NEW_DOC), join(server.contentDir, OLD_DOC));
 
     await pollUntil(async () => (await getHeadings(server.port, OLD_DOC)).status === 200, 30_000);
     await pollUntil(async () => closeEvents.length > 0, 20_000, 100, 'a server-driven close');
@@ -129,60 +130,5 @@ describe('an external (git-sync/watcher) move rebinds the open tab (PRD-8486)', 
       100,
       'the post-move-back write to reach disk',
     );
-  }, 120_000);
-});
-
-describe('an external move of a document with unflushed edits rescues them (PRD-8486)', () => {
-  let server: TestServer;
-  let client: TestClient | undefined;
-
-  beforeAll(async () => {
-    server = await createTestServer({
-      contentDir: seedRenameFixtureContentDir('ok-watcher-rename-rescue-'),
-      gitEnabled: true,
-      debounce: 60_000,
-      maxDebounce: 120_000,
-    });
-    await awaitFileWatcherIndexed(server, OLD_DOC);
-  }, 60_000);
-
-  afterAll(async () => {
-    await client?.cleanup().catch(() => {});
-    await server?.cleanup().catch(() => {});
-  });
-
-  test('edits typed inside the persistence debounce window land in a rescue checkpoint', async () => {
-    client = await createTestClient(server.port, OLD_DOC, { skipInvariantWatcher: true });
-    await pollUntil(() => client?.ytext.toString() === BODY, 15_000, 100, 'initial sync');
-
-    const unflushed = 'Typed after the last flush.';
-    client.ytext.insert(client.ytext.length, `\n${unflushed}\n`);
-    await pollUntil(
-      () =>
-        server.instance.hocuspocus.documents
-          .get(OLD_DOC)
-          ?.getText('source')
-          .toString()
-          .includes(unflushed) ?? false,
-      15_000,
-      100,
-      'the server doc to carry the edit',
-    );
-
-    const rescuesBefore = getMetrics().rescueBufferCount;
-    renameSync(join(server.contentDir, `${OLD_DOC}.md`), join(server.contentDir, `${NEW_DOC}.md`));
-
-    await pollUntil(() => lifecycleStatus(server, OLD_DOC) === 'renamed', 30_000);
-    await pollUntil(
-      () => getMetrics().rescueBufferCount > rescuesBefore,
-      15_000,
-      100,
-      'a rescue checkpoint',
-    );
-
-    const res = await fetch(`http://127.0.0.1:${server.port}/api/rescue`);
-    expect(res.status).toBe(200);
-    const entries = (await res.json()) as Array<{ docName: string; source: string }>;
-    expect(entries.some((e) => e.docName === OLD_DOC && e.source === 'timeline')).toBe(true);
   }, 120_000);
 });

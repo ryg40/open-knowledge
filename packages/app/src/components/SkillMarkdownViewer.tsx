@@ -1,4 +1,4 @@
-import { stripFrontmatter } from '@inkeep/open-knowledge-core/extensions/frontmatter';
+import { stripFrontmatter } from '@inkeep/openknowledge-core/extensions/frontmatter';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -6,49 +6,50 @@ import { ReadonlyPropertyPanel } from '@/components/ReadonlyPropertyPanel';
 import type { InternalLink } from '@/editor/extensions/internal-link';
 import { sharedExtensions } from '@/editor/extensions/shared.ts';
 import { SkillPathLinks } from '@/editor/extensions/skill-path-links';
-import { getSharedMarkdownManager } from '@/editor/utils/md-singleton';
+import { getEditorContentMarkdownManager } from '@/editor/utils/md-singleton';
 
 export function SkillMarkdownViewer({
   fileName,
   text,
   flow = false,
-  linkBaseDocName,
-  skillPathLinkDocName,
+  linkBasePath,
+  skillPathLinkPath,
   onBundlePathClick,
 }: {
   fileName: string;
   text: string;
   flow?: boolean;
-  linkBaseDocName?: string;
-  skillPathLinkDocName?: string;
+  linkBasePath?: string;
+  skillPathLinkPath?: string;
   onBundlePathClick?: (path: string) => boolean;
 }) {
   const body = stripFrontmatter(text).body;
-  const baseExtensions = linkBaseDocName
-    ? sharedExtensions.map((ext) =>
-        ext.name === 'link'
-          ? (ext as typeof InternalLink).configure({ docName: linkBaseDocName })
-          : ext,
-      )
-    : sharedExtensions;
-  const extensions = skillPathLinkDocName
+  const baseExtensions = sharedExtensions.map((ext) =>
+    ext.name === 'link'
+      ? (ext as typeof InternalLink).configure({
+          ...(linkBasePath ? { documentPath: linkBasePath } : {}),
+          opensFileUrlLinks: false,
+        })
+      : ext,
+  );
+  const extensions = skillPathLinkPath
     ? [
         ...baseExtensions,
-        SkillPathLinks.configure({ docName: skillPathLinkDocName, onBundlePathClick }),
+        SkillPathLinks.configure({ documentPath: skillPathLinkPath, onBundlePathClick }),
       ]
     : baseExtensions;
   const editor = useEditor(
     {
       extensions,
       editable: false,
-      content: getSharedMarkdownManager().parseWithFallback(body),
+      content: getEditorContentMarkdownManager().parseWithFallback(body),
       editorProps: {
         attributes: {
           class: 'pt-4',
         },
       },
     },
-    [text, linkBaseDocName, skillPathLinkDocName],
+    [text, linkBasePath, skillPathLinkPath],
   );
 
   const [portalTarget] = useState(() => {
@@ -80,6 +81,7 @@ export function SkillMarkdownViewer({
           data-skill-markdown-viewer=""
           data-skill-markdown-viewer-state="loaded"
         >
+          <ReadonlyPropertyPanel text={text} />
           {grid}
         </article>
       ) : (
@@ -96,7 +98,6 @@ export function SkillMarkdownViewer({
         </section>
       )}
       {createPortal(
-        // oxlint-disable-next-line ok/no-unportaled-editor-content -- portaled site — view.dom parent is the exclusively-owned portalTarget per the H6 contract (PRECEDENTS.md #44)
         <EditorContent
           editor={editor}
           className={flow ? 'tiptap-editor-portal-content' : 'tiptap-editor-portal-content h-full'}

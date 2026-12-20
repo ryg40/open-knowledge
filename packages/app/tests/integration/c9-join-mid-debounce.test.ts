@@ -1,12 +1,14 @@
 import { setTimeout as wait } from 'node:timers/promises';
-import { afterAll, beforeAll, describe, expect, test } from 'vitest';
+import { afterAll, beforeAll, describe, expect, test, vi } from 'vitest';
 import * as Y from 'yjs';
 import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
 import {
   agentWriteMd,
   assertBridgeInvariant,
+  awaitConvergedServerText,
   createTestClient,
   createTestServer,
+  getServerState,
   pollUntil,
   serializeFragment,
   type TestClient,
@@ -43,7 +45,7 @@ async function assertConverged(clients: TestClient[], markers: string[]): Promis
     }
   }
 
-  await wait(500);
+  for (const c of clients) await awaitConvergedServerText(server, c);
 
   for (const c of clients) {
     for (const marker of markers) {
@@ -61,13 +63,17 @@ async function assertConverged(clients: TestClient[], markers: string[]): Promis
 
 describe('C9: join mid-debounce', () => {
   test('client joins after WYSIWYG edit, before debounce fires — receives full content', async () => {
-    const docName = `c9-basic-${crypto.randomUUID()}`;
+    const documentPath = `c9-basic-${crypto.randomUUID()}.md`;
 
-    const clientA = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const clientA = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
       appendParagraph(clientA, 'C9-EXISTING-EDIT');
 
-      const clientB = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+      const clientB = await createTestClient(server.port, documentPath, {
+        skipInvariantWatcher: true,
+      });
       try {
         await assertConverged([clientA, clientB], ['C9-EXISTING-EDIT']);
 
@@ -84,14 +90,18 @@ describe('C9: join mid-debounce', () => {
   });
 
   test('client joins during rapid WYSIWYG edits — converges after edits settle', async () => {
-    const docName = `c9-rapid-${crypto.randomUUID()}`;
+    const documentPath = `c9-rapid-${crypto.randomUUID()}.md`;
 
-    const clientA = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const clientA = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
       appendParagraph(clientA, 'C9-RAPID-1');
       appendParagraph(clientA, 'C9-RAPID-2');
 
-      const clientB = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+      const clientB = await createTestClient(server.port, documentPath, {
+        skipInvariantWatcher: true,
+      });
       try {
         appendParagraph(clientA, 'C9-RAPID-3');
 
@@ -105,16 +115,18 @@ describe('C9: join mid-debounce', () => {
   });
 
   test('client joins after agent write, before bridge settles — receives agent content', async () => {
-    const docName = `c9-agent-${crypto.randomUUID()}`;
+    const documentPath = `c9-agent-${crypto.randomUUID()}.md`;
 
     await agentWriteMd(server.port, '# C9 Agent Join\n\nC9-AGENT-SEEDED-CONTENT\n', {
-      docName,
+      documentPath,
       position: 'replace',
     });
 
     await wait(100);
 
-    const client = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const client = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
       await assertConverged([client], ['C9 Agent Join', 'C9-AGENT-SEEDED-CONTENT']);
     } finally {
@@ -123,15 +135,21 @@ describe('C9: join mid-debounce', () => {
   });
 
   test('two clients exist, third joins mid-debounce — all three converge', async () => {
-    const docName = `c9-three-${crypto.randomUUID()}`;
+    const documentPath = `c9-three-${crypto.randomUUID()}.md`;
 
-    const clientA = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
-    const clientB = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const clientA = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
+    const clientB = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
       appendParagraph(clientA, 'C9-THREE-FROM-A');
       appendParagraph(clientB, 'C9-THREE-FROM-B');
 
-      const clientC = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+      const clientC = await createTestClient(server.port, documentPath, {
+        skipInvariantWatcher: true,
+      });
       try {
         await assertConverged([clientA, clientB, clientC], ['C9-THREE-FROM-A', 'C9-THREE-FROM-B']);
       } finally {
@@ -144,20 +162,24 @@ describe('C9: join mid-debounce', () => {
   });
 
   test('client joins after WYSIWYG + source edits — sees both representations', async () => {
-    const docName = `c9-mixed-${crypto.randomUUID()}`;
+    const documentPath = `c9-mixed-${crypto.randomUUID()}.md`;
 
-    const clientA = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const clientA = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
       appendParagraph(clientA, 'C9-MIXED-WYSIWYG');
 
       await pollUntil(() => clientA.ytext.toString().includes('C9-MIXED-WYSIWYG'), 5000);
-      await wait(200);
+      await awaitConvergedServerText(server, clientA);
 
       clientA.doc.transact(() => {
         clientA.ytext.insert(clientA.ytext.length, '\n\nC9-MIXED-SOURCE\n');
       });
 
-      const clientB = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+      const clientB = await createTestClient(server.port, documentPath, {
+        skipInvariantWatcher: true,
+      });
       try {
         await assertConverged([clientA, clientB], ['C9-MIXED-WYSIWYG', 'C9-MIXED-SOURCE']);
       } finally {
@@ -169,16 +191,20 @@ describe('C9: join mid-debounce', () => {
   });
 
   test('late joiner makes own edit — contributes to converged state', async () => {
-    const docName = `c9-joiner-edits-${crypto.randomUUID()}`;
+    const documentPath = `c9-joiner-edits-${crypto.randomUUID()}.md`;
 
-    const clientA = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const clientA = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
       appendParagraph(clientA, 'C9-JOINER-ORIGINAL');
 
-      const clientB = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+      const clientB = await createTestClient(server.port, documentPath, {
+        skipInvariantWatcher: true,
+      });
       try {
         await pollUntil(() => clientB.ytext.toString().includes('C9-JOINER-ORIGINAL'), 5000);
-        await wait(300);
+        await awaitConvergedServerText(server, clientB);
 
         appendParagraph(clientB, 'C9-JOINER-CONTRIBUTION');
 
@@ -198,13 +224,17 @@ describe('C9: join mid-debounce', () => {
   });
 
   test('sequential join-leave-join cycle — second joiner gets accumulated state', async () => {
-    const docName = `c9-rejoin-${crypto.randomUUID()}`;
+    const documentPath = `c9-rejoin-${crypto.randomUUID()}.md`;
 
-    const clientA = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+    const clientA = await createTestClient(server.port, documentPath, {
+      skipInvariantWatcher: true,
+    });
     try {
       appendParagraph(clientA, 'C9-REJOIN-PHASE1');
 
-      const clientB1 = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+      const clientB1 = await createTestClient(server.port, documentPath, {
+        skipInvariantWatcher: true,
+      });
       try {
         await assertConverged([clientA, clientB1], ['C9-REJOIN-PHASE1']);
 
@@ -215,11 +245,18 @@ describe('C9: join mid-debounce', () => {
         clientB1.doc.destroy();
       }
 
-      await wait(300);
+      await vi.waitFor(
+        () => {
+          expect(getServerState(server, documentPath)?.connectionCount).toBe(1);
+        },
+        { timeout: 5000 },
+      );
 
       appendParagraph(clientA, 'C9-REJOIN-PHASE2');
 
-      const clientB2 = await createTestClient(server.port, docName, { skipInvariantWatcher: true });
+      const clientB2 = await createTestClient(server.port, documentPath, {
+        skipInvariantWatcher: true,
+      });
       try {
         await assertConverged(
           [clientA, clientB2],

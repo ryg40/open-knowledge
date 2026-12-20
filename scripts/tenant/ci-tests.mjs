@@ -19,25 +19,40 @@ const identity = {
 };
 
 function git(cwd, ...args) {
-  const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { cwd, env: identity, encoding: 'utf8' });
+  const result = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], {
+    cwd,
+    env: identity,
+    encoding: 'utf8',
+  });
   assert.equal(result.status, 0, result.stderr);
   return result.stdout.trim();
 }
 
-function fixture(context, { manifest = '0.0.0-unknown', reset = false, offMain = false, tag = true } = {}) {
+function fixture(
+  context,
+  { manifest = '0.0.0-unknown', reset = false, offMain = false, tag = true } = {},
+) {
   const tmp = mkdtempSync(join(tmpdir(), 'ok-ci-release-test-'));
   context.after(() => rmSync(tmp, { recursive: true, force: true }));
   const upstream = join(tmp, 'upstream');
   const checkout = join(tmp, 'checkout');
   mkdirSync(join(upstream, 'packages/cli'), { recursive: true });
   git(upstream, 'init', '-q', '-b', 'main');
-  writeFileSync(join(upstream, 'packages/cli/package.json'), JSON.stringify({ version: manifest }, null, 2));
+  writeFileSync(
+    join(upstream, 'packages/cli/package.json'),
+    JSON.stringify({ version: manifest }, null, 2),
+  );
   git(upstream, 'add', '.');
   git(upstream, 'commit', '-qm', 'Base');
   if (offMain) git(upstream, 'switch', '-c', 'release');
   writeFileSync(join(upstream, 'release'), 'stable\n');
   git(upstream, 'add', '.');
-  git(upstream, 'commit', '-qm', reset ? `main reset: post-stable v${version}` : 'Published source');
+  git(
+    upstream,
+    'commit',
+    '-qm',
+    reset ? `main reset: post-stable v${version}` : 'Published source',
+  );
   const release = git(upstream, 'rev-parse', 'HEAD');
   if (tag) git(upstream, 'tag', '-a', `v${version}`, '-m', 'Stable release');
   if (offMain) git(upstream, 'switch', 'main');
@@ -45,7 +60,12 @@ function fixture(context, { manifest = '0.0.0-unknown', reset = false, offMain =
   git(upstream, 'add', '.');
   git(upstream, 'commit', '-qm', 'Later work');
   git(tmp, 'clone', '--no-tags', upstream, checkout);
-  git(checkout, 'config', `url.${upstream}.insteadOf`, 'https://github.com/inkeep/open-knowledge.git');
+  git(
+    checkout,
+    'config',
+    `url.${upstream}.insteadOf`,
+    'https://github.com/inkeep/open-knowledge.git',
+  );
   mkdirSync(join(checkout, 'scripts/tenant'), { recursive: true });
   mkdirSync(join(checkout, 'deploy'), { recursive: true });
   cpSync(join(root, 'scripts/tenant/ci.sh'), join(checkout, 'scripts/tenant/ci.sh'));
@@ -53,7 +73,13 @@ function fixture(context, { manifest = '0.0.0-unknown', reset = false, offMain =
   return {
     checkout,
     release,
-    call: () => spawnSync('sh', ['scripts/tenant/ci.sh', 'upstream-ref'], { cwd: checkout, env: identity, encoding: 'utf8', timeout: 15000 }),
+    call: () =>
+      spawnSync('sh', ['scripts/tenant/ci.sh', 'upstream-ref'], {
+        cwd: checkout,
+        env: identity,
+        encoding: 'utf8',
+        timeout: 15000,
+      }),
   };
 }
 

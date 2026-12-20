@@ -1,3 +1,5 @@
+import { docExtensionOf, wikiLinkStem } from '@inkeep/openknowledge-core/constants/doc-extensions';
+
 export type LinkPathSuggestionKind = 'page' | 'folder' | 'asset';
 
 export interface LinkPathSuggestion {
@@ -22,11 +24,7 @@ interface ScoredSuggestion {
 const DEFAULT_LIMIT = 8;
 
 function normalizeInputPath(value: string): string {
-  return value
-    .trim()
-    .replace(/^\/+/, '')
-    .replace(/\.mdx?$/i, '')
-    .replace(/\/+$/g, '');
+  return value.trim().replace(/^\/+/, '').replace(/\/+$/g, '');
 }
 
 export function isSlashPathSuggestionValue(value: string): boolean {
@@ -42,10 +40,10 @@ function firstSegmentIsDot(path: string): boolean {
   return path.split('/')[0]?.startsWith('.') ?? false;
 }
 
-function scorePath(path: string, query: string): number | null {
+function scorePath(path: string, query: string, matchExtension: boolean): number | null {
   if (!query) return 0;
-  const lowerPath = path.toLowerCase();
-  const lowerName = basename(path).toLowerCase();
+  const lowerPath = (matchExtension ? path : wikiLinkStem(path)).toLowerCase();
+  const lowerName = basename(lowerPath);
   if (lowerPath === query) return 0;
   if (lowerName === query) return 1;
   if (lowerPath.startsWith(query)) return 2;
@@ -91,12 +89,14 @@ function collectSuggestions(options: BuildLinkPathSuggestionsOptions): LinkPathS
 export function buildLinkPathSuggestions(
   options: BuildLinkPathSuggestionsOptions,
 ): LinkPathSuggestion[] {
-  const query = normalizeInputPath(options.value).toLowerCase();
+  const normalizedInput = normalizeInputPath(options.value);
+  const matchExtension = docExtensionOf(normalizedInput) !== '';
+  const query = (matchExtension ? normalizedInput : wikiLinkStem(normalizedInput)).toLowerCase();
   const browsing = query === '';
 
   const scored: ScoredSuggestion[] = [];
   for (const suggestion of collectSuggestions(options)) {
-    const score = scorePath(suggestion.path, query);
+    const score = scorePath(suggestion.path, query, matchExtension);
     if (score === null) continue;
     scored.push({ suggestion, score });
   }

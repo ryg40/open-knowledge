@@ -139,7 +139,7 @@ The `drift` object lists these kit inputs:
 - Newly added upstream workflow files.
 - A newly added `.husky/` directory.
 - Old and new MCP tool names, read from literal `registerTool` calls.
-- `telemetry`: the added and the removed facts of `scripts/tenant/telemetry.sh` between the two releases: configuration defaults, environment variable names, source lines that read a telemetry variable, host names with their number of places, addresses with a host from a variable, and telemetry modules. When `changed` is `true`, the description of the pull request holds a `TELEMETRY CHANGE` line as its third paragraph, after the line about breaking changes and the line with the versions, and `scripts/tenant/telemetry.sh` fails on the branch until a person reviews the change and updates the baseline.
+- `telemetry`: the added and the removed facts of `scripts/tenant/telemetry.sh` between the two releases: setting defaults of `packages/core/src/settings/list.ts`, environment variable names, source lines that read a telemetry variable, host names with their number of places, addresses with a host from a variable, and telemetry and updater modules. For a release without this settings list, `telemetry` holds an `error`. When `changed` is `true`, the description of the pull request holds a `TELEMETRY CHANGE` line as its third paragraph, after the line about breaking changes and the line with the versions, and `scripts/tenant/telemetry.sh` fails on the branch until a person reviews the change and updates the baseline.
 
 MCP means Model Context Protocol. Dynamic tool names require manual review.
 Exit 0 means notes and drift are available. Exit 2 means invalid input, unavailable notes, or another operation failure.

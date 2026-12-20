@@ -2,8 +2,10 @@ import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
 import { expect, test, waitForActiveProviderSynced as waitForProvider } from './_helpers';
 
-const sourceToggle = (page: Page) => page.getByRole('radio', { name: 'Markdown source' });
-const visualToggle = (page: Page) => page.getByRole('radio', { name: 'Visual editor' });
+const sourceToggle = (page: Page) =>
+  page.getByRole('button', { name: 'Markdown editor', pressed: false });
+const visualToggle = (page: Page) =>
+  page.getByRole('button', { name: 'Markdown editor', pressed: true });
 
 function readSource(page: Page): Promise<string> {
   return page.evaluate(() => window.__activeProvider?.document.getText('source').toString() ?? '');
@@ -20,13 +22,13 @@ function countBlankParagraphs(page: Page): Promise<number> {
 }
 
 test.describe('doc-edge blank runs at browser fidelity', () => {
-  let docName: string;
+  let documentPath: string;
 
   test.beforeEach(async ({ page, api }) => {
-    docName = `test-qa-edge-${randomUUID().slice(0, 8)}`;
-    await api.createPage(`${docName}.md`);
-    await api.replaceDoc(docName, 'Above.\n\nBelow.\n');
-    await page.goto(`/#/${docName}`);
+    documentPath = `test-qa-edge-${randomUUID().slice(0, 8)}`;
+    await api.createPage(`${documentPath}.md`);
+    await api.replaceDoc(documentPath, 'Above.\n\nBelow.\n');
+    await page.goto(`/#/${documentPath}.md`);
     await waitForProvider(page);
     await page.waitForSelector('.ProseMirror:not(.composer-prosemirror)');
     await page.waitForFunction(

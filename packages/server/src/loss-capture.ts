@@ -1,81 +1,39 @@
 import { join } from 'node:path';
-import type { BridgeMergeContentLossWhich } from '@inkeep/open-knowledge-core';
-import { z } from 'zod';
-import { getLogger } from './logger.ts';
+import { BRAIN_DIAGNOSTIC_FILES } from '@inkeep/openknowledge-core/brain-discovery';
+import { okBrainLogsDir } from '@inkeep/openknowledge-core/server';
+import { getLogger } from './runtime-logger.ts';
 import { RotatingAppender } from './telemetry-file-sink.ts';
 
 const log = getLogger('loss-capture');
 
-export const LOSS_CAPTURE_SCHEMA_VERSION = 1;
+export * from './loss-capture-model.ts';
 
-export const LOSS_EVENT_GUARD_DEFER = 'guard-defer';
-export const LOSS_EVENT_DETECTOR_TRIP = 'detector-trip';
-export const LOSS_EVENT_BACKSTOP_TRIP = 'backstop-trip';
-export const LOSS_EVENT_CHECKPOINT_WRITE = 'checkpoint-write';
-export const LOSS_EVENT_PERSISTENCE_HOLD = 'persistence-hold';
-export const LOSS_EVENT_REPAIR_REBUILD = 'repair-rebuild';
+import {
+  LOSS_CAPTURE_SCHEMA_VERSION,
+  type LossCaptureEvent,
+  type LossCaptureEventInput,
+  LossCaptureEventSchema,
+} from './loss-capture-model.ts';
 
-export const LOSS_EVENT_KINDS = [
-  LOSS_EVENT_GUARD_DEFER,
-  LOSS_EVENT_DETECTOR_TRIP,
-  LOSS_EVENT_BACKSTOP_TRIP,
-  LOSS_EVENT_CHECKPOINT_WRITE,
-  LOSS_EVENT_PERSISTENCE_HOLD,
-  LOSS_EVENT_REPAIR_REBUILD,
-] as const;
+const LOSS_CAPTURE_MAX_BYTES = 12_582_912;
 
-type LossEventKind = (typeof LOSS_EVENT_KINDS)[number];
-
-export const LossCaptureEventSchema = z.object({
-  ts: z.number(),
-  schemaVersion: z.number(),
-  seq: z.number(),
-  event: z.string(),
-  docName: z.string(),
-  writerId: z.string().nullable(),
-  site: z.string().optional(),
-  direction: z.string().optional(),
-  lostLen: z.number().optional(),
-  digest: z.string().optional(),
-  checkpointSha: z.string().optional(),
-  which: z.string().optional(),
-  witnessAvailable: z.boolean().optional(),
-  connections: z.number().optional(),
-});
-
-export type LossCaptureEvent = z.infer<typeof LossCaptureEventSchema>;
-
-export interface LossCaptureEventInput {
-  event: LossEventKind;
-  docName: string;
-  writerId: string | null;
-  site?: string;
-  direction?: string;
-  lostLen?: number;
-  digest?: string;
-  checkpointSha?: string;
-  which?: BridgeMergeContentLossWhich;
-  witnessAvailable?: boolean;
-  connections?: number;
+export function lossCaptureCurrentPath(brainDir: string, home?: string): string {
+  return join(okBrainLogsDir(brainDir, home), BRAIN_DIAGNOSTIC_FILES.lossCurrent);
 }
 
-const LOSS_CAPTURE_SUBDIR = ['.ok', 'local', 'loss-capture'] as const;
-const LOSS_CURRENT_FILENAME = 'loss-current.jsonl';
-const LOSS_PREVIOUS_FILENAME = 'loss-prev.jsonl';
-
-export function lossCaptureCurrentPath(projectDir: string): string {
-  return join(projectDir, ...LOSS_CAPTURE_SUBDIR, LOSS_CURRENT_FILENAME);
-}
-
-export function lossCapturePreviousPath(projectDir: string): string {
-  return join(projectDir, ...LOSS_CAPTURE_SUBDIR, LOSS_PREVIOUS_FILENAME);
+export function lossCapturePreviousPath(brainDir: string, home?: string): string {
+  return join(okBrainLogsDir(brainDir, home), BRAIN_DIAGNOSTIC_FILES.lossPrevious);
 }
 
 export interface LossCaptureRingOpts {
   projectDir: string;
-  maxBytes: number;
+  home?: string;
+  maxBytes?: number;
   now?: () => number;
+  recordingEnabled?: () => boolean;
 }
+
+const STORED_PATH = 'docName';
 
 export function parseLossCaptureLines(raw: string): LossCaptureEvent[] {
   const out: LossCaptureEvent[] = [];
@@ -87,51 +45,63 @@ export function parseLossCaptureLines(raw: string): LossCaptureEvent[] {
     } catch {
       continue;
     }
-    const parsed = LossCaptureEventSchema.safeParse(json);
+    if (typeof json !== 'object' || json === null || !(STORED_PATH in json)) continue;
+    const parsed = LossCaptureEventSchema.safeParse({ ...json, documentPath: json[STORED_PATH] });
     if (parsed.success) out.push(parsed.data);
   }
   return out;
 }
 
 export class LossCaptureRing {
-  readonly #appender: RotatingAppender;
+  #appender?: RotatingAppender;
+  readonly #options: LossCaptureRingOpts;
   readonly #now: () => number;
+  readonly #recordingEnabled?: () => boolean;
   readonly #seqByDoc = new Map<string, number>();
 
   constructor(opts: LossCaptureRingOpts) {
-    this.#appender = new RotatingAppender({
-      currentPath: lossCaptureCurrentPath(opts.projectDir),
-      previousPath: lossCapturePreviousPath(opts.projectDir),
-      maxBytes: opts.maxBytes,
-    });
+    this.#options = opts;
+    this.#recordingEnabled = opts.recordingEnabled;
     this.#now = opts.now ?? Date.now;
   }
 
   record(input: LossCaptureEventInput): Promise<void> {
-    const seq = (this.#seqByDoc.get(input.docName) ?? 0) + 1;
-    this.#seqByDoc.set(input.docName, seq);
+    if (this.#recordingEnabled?.() === false) return Promise.resolve();
+    this.#appender ??= new RotatingAppender({
+      currentPath: lossCaptureCurrentPath(this.#options.projectDir, this.#options.home),
+      previousPath: lossCapturePreviousPath(this.#options.projectDir, this.#options.home),
+      maxBytes: this.#options.maxBytes ?? LOSS_CAPTURE_MAX_BYTES,
+    });
+    const seq = (this.#seqByDoc.get(input.documentPath) ?? 0) + 1;
+    this.#seqByDoc.set(input.documentPath, seq);
     const event: LossCaptureEvent = {
       ts: this.#now(),
       schemaVersion: LOSS_CAPTURE_SCHEMA_VERSION,
       seq,
       event: input.event,
-      docName: input.docName,
+      documentPath: input.documentPath,
       writerId: input.writerId,
       ...(input.site !== undefined ? { site: input.site } : {}),
       ...(input.direction !== undefined ? { direction: input.direction } : {}),
       ...(input.lostLen !== undefined ? { lostLen: input.lostLen } : {}),
+      ...(input.candidateBytes !== undefined ? { candidateBytes: input.candidateBytes } : {}),
       ...(input.digest !== undefined ? { digest: input.digest } : {}),
-      ...(input.checkpointSha !== undefined ? { checkpointSha: input.checkpointSha } : {}),
       ...(input.which !== undefined ? { which: input.which } : {}),
       ...(input.witnessAvailable !== undefined ? { witnessAvailable: input.witnessAvailable } : {}),
       ...(input.connections !== undefined ? { connections: input.connections } : {}),
     };
-    return this.#appender.append(`${JSON.stringify(event)}\n`).catch((err: unknown) => {
-      log.warn({ event: input.event, err }, '[loss-capture] failed to write loss-class event');
-    });
+    const { documentPath, ...rest } = event;
+    return this.#appender
+      .append(`${JSON.stringify({ ...rest, [STORED_PATH]: documentPath })}\n`)
+      .catch((err: unknown) => {
+        log.warn({ event: input.event, err }, '[loss-capture] failed to write loss-class event');
+      });
   }
 
-  async drain(): Promise<void> {
-    await this.#appender.drain();
+  drain(): Promise<void> {
+    if (this.#appender) return this.#appender.drain();
+    return RotatingAppender.drainPath(
+      lossCaptureCurrentPath(this.#options.projectDir, this.#options.home),
+    );
   }
 }

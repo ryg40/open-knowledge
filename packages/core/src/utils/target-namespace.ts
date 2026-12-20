@@ -1,3 +1,4 @@
+import { docExtensionOf, wikiLinkStem } from '../constants/doc-extensions.ts';
 import {
   compareSpellings,
   type IdentityKey,
@@ -23,7 +24,11 @@ export interface MutableTargetNamespace<K extends TargetKind> extends TargetName
   clear(): void;
 }
 
-const TARGET_NAMESPACE_BRAND = Symbol.for('@inkeep/open-knowledge-core/target-namespace');
+function spellingKey<K extends TargetKind>(kind: K, spelling: string): IdentityKey<K> {
+  return identityKey(kind, kind === 'document' ? wikiLinkStem(spelling) : spelling);
+}
+
+const TARGET_NAMESPACE_BRAND = Symbol.for('@inkeep/openknowledge-core/target-namespace');
 
 class SpellingIndexedNamespace<K extends TargetKind>
   extends Set<string>
@@ -42,7 +47,7 @@ class SpellingIndexedNamespace<K extends TargetKind>
   override add(name: string): this {
     if (super.has(name)) return this;
     super.add(name);
-    const key = identityKey(this.kind, name);
+    const key = spellingKey(this.kind, name);
     const bucket = this.byKey.get(key);
     if (bucket === undefined) {
       this.byKey.set(key, [name]);
@@ -56,7 +61,7 @@ class SpellingIndexedNamespace<K extends TargetKind>
 
   override delete(name: string): boolean {
     if (!super.delete(name)) return false;
-    const key = identityKey(this.kind, name);
+    const key = spellingKey(this.kind, name);
     const bucket = this.byKey.get(key);
     if (bucket === undefined) return true;
     bucket.splice(bucket.indexOf(name), 1);
@@ -69,9 +74,19 @@ class SpellingIndexedNamespace<K extends TargetKind>
     this.byKey.clear();
   }
 
+  private matchingCandidates(spelling: string): readonly string[] | undefined {
+    const bucket = this.byKey.get(spellingKey(this.kind, spelling));
+    if (bucket === undefined) return undefined;
+    if (this.kind !== 'document') return bucket;
+    const extension = docExtensionOf(spelling);
+    if (extension === '') return bucket;
+    const matching = bucket.filter((candidate) => docExtensionOf(candidate) === extension);
+    return matching.length === 0 ? undefined : matching;
+  }
+
   lookup(spelling: string): TargetMatch {
     if (super.has(spelling)) return { kind: 'exact', name: spelling };
-    const bucket = this.byKey.get(identityKey(this.kind, spelling));
+    const bucket = this.matchingCandidates(spelling);
     if (bucket === undefined) return { kind: 'absent' };
     const name = bucket[0] as string;
     return bucket.length === 1
@@ -81,7 +96,7 @@ class SpellingIndexedNamespace<K extends TargetKind>
 
   resolve(spelling: string): string | undefined {
     if (super.has(spelling)) return spelling;
-    return this.byKey.get(identityKey(this.kind, spelling))?.[0];
+    return this.matchingCandidates(spelling)?.[0];
   }
 }
 
@@ -94,11 +109,15 @@ export function createTargetNamespace<K extends TargetKind>(
 
 export function addDocumentFolders(
   folders: MutableTargetNamespace<'folder'>,
-  docNames: Iterable<string>,
+  documentPaths: Iterable<string>,
 ): MutableTargetNamespace<'folder'> {
-  for (const docName of docNames) {
-    for (let slash = docName.indexOf('/'); slash !== -1; slash = docName.indexOf('/', slash + 1)) {
-      folders.add(docName.slice(0, slash));
+  for (const documentPath of documentPaths) {
+    for (
+      let slash = documentPath.indexOf('/');
+      slash !== -1;
+      slash = documentPath.indexOf('/', slash + 1)
+    ) {
+      folders.add(documentPath.slice(0, slash));
     }
   }
   return folders;

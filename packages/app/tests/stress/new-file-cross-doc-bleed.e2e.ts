@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Locator, Page } from '@playwright/test';
 import { expect, test, waitForActiveProviderSynced } from './_helpers';
+import { deleteBrainPath } from './_helpers/brain-mutation-requests.ts';
 
 async function yieldFramesInPage(page: Page): Promise<void> {
   await page.waitForFunction(
@@ -69,7 +70,7 @@ async function newFileViaShortcut(page: Page): Promise<void> {
   await settleNewFile(page);
 }
 
-async function newFileViaPalette(page: Page, newDocName: string): Promise<void> {
+async function newFileViaPalette(page: Page, newDocumentPath: string): Promise<void> {
   await blurToBody(page);
   await page.keyboard.press('ControlOrMeta+KeyK');
   await page
@@ -81,29 +82,26 @@ async function newFileViaPalette(page: Page, newDocName: string): Promise<void> 
     timeout: 5_000,
   });
 
-  await page.getByLabel(/^File name$/i).fill(newDocName);
+  await page.getByLabel(/^File name$/i).fill(newDocumentPath);
   await page.getByRole('button', { name: /^Create$/ }).click();
 
   await expect(page.getByRole('dialog', { name: /New file/i })).toBeHidden({
     timeout: 5_000,
   });
 
-  await page.waitForFunction((expected) => window.location.hash.includes(expected), newDocName, {
-    timeout: 10_000,
-  });
+  await page.waitForFunction(
+    (expected) => window.location.hash.includes(expected),
+    newDocumentPath,
+    {
+      timeout: 10_000,
+    },
+  );
 
   await settleNewFile(page);
 }
 
 async function deleteFileViaApi(baseURL: string, path: string): Promise<void> {
-  const res = await fetch(`${baseURL}/api/delete-path`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ kind: 'file', path }),
-  });
-  if (!res.ok && res.status !== 404) {
-    throw new Error(`delete-path failed for ${path}: ${res.status}`);
-  }
+  await deleteBrainPath(baseURL, 'file', path);
 }
 
 function visibleScrollContainer(page: Page): Locator {
@@ -136,10 +134,10 @@ test.describe('new-file cross-doc bleed', () => {
   }) => {
     test.setTimeout(60_000);
 
-    const seedDocName = `seed-${randomUUID()}`;
-    await api.seedDocs([{ name: seedDocName, markdown: CM6_BODY }]);
+    const seedPath = `seed-${randomUUID()}`;
+    await api.seedDocs([{ name: seedPath, markdown: CM6_BODY }]);
 
-    await page.goto(`/#/${seedDocName}`);
+    await page.goto(`/#/${seedPath}.md`);
     await page.waitForLoadState('domcontentloaded');
 
     await expect(page.getByText(CANARY)).toBeVisible({ timeout: 30_000 });
@@ -167,12 +165,12 @@ test.describe('new-file cross-doc bleed', () => {
       { name: docB, markdown: '# Doc B Heading\n\nDoc B body content.' },
     ]);
 
-    await page.goto(`/#/${docA}`);
+    await page.goto(`/#/${docA}.md`);
     await page.waitForLoadState('domcontentloaded');
     await expect(page.getByText(CANARY)).toBeVisible({ timeout: 30_000 });
     await waitForActiveProviderSynced(page);
 
-    await page.goto(`/#/${docB}`);
+    await page.goto(`/#/${docB}.md`);
     await expect(page.getByText('Doc B body content.')).toBeVisible({ timeout: 30_000 });
     await waitForActiveProviderSynced(page);
 
@@ -181,27 +179,27 @@ test.describe('new-file cross-doc bleed', () => {
     await assertVisibleActivityHasOnlyEmptyEditor(page);
   });
 
-  test('open A, delete A, then New File with the just-deleted docName: still exactly one empty editor', async ({
+  test('open A, delete A, then New File with the just-deleted documentPath: still exactly one empty editor', async ({
     page,
     api,
     baseURL,
   }) => {
     test.setTimeout(60_000);
 
-    const reusedDocName = `reused-${randomUUID()}`;
-    await api.seedDocs([{ name: reusedDocName, markdown: CM6_BODY }]);
+    const reusedPath = `reused-${randomUUID()}`;
+    await api.seedDocs([{ name: reusedPath, markdown: CM6_BODY }]);
 
-    await page.goto(`/#/${reusedDocName}`);
+    await page.goto(`/#/${reusedPath}.md`);
     await page.waitForLoadState('domcontentloaded');
     await expect(page.getByText(CANARY)).toBeVisible({ timeout: 30_000 });
     await waitForActiveProviderSynced(page);
 
     if (!baseURL) throw new Error('baseURL fixture missing');
-    await deleteFileViaApi(baseURL, `${reusedDocName}.md`);
+    await deleteFileViaApi(baseURL, `${reusedPath}.md`);
     await yieldFramesInPage(page);
     await yieldFramesInPage(page);
 
-    await newFileViaPalette(page, reusedDocName);
+    await newFileViaPalette(page, reusedPath);
 
     await assertVisibleActivityHasOnlyEmptyEditor(page);
   });

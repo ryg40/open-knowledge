@@ -1,10 +1,18 @@
 import { createRelativeLink } from 'fumadocs-ui/mdx';
-import { DocsBody, DocsDescription, DocsPage, DocsTitle } from 'fumadocs-ui/page';
+import { DocsBody, DocsPage, DocsTitle } from 'fumadocs-ui/page';
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { PageMarkdownActions } from '@/components/page-markdown-actions';
+import { PreviousNextLinks } from '@/components/previous-next-links';
 import { ProductUpdatesForm } from '@/components/product-updates-form';
-import { absoluteSiteUrl, metaDescription, SITE_NAME, SITE_URL, TWITTER_HANDLE } from '@/lib/site';
+import {
+  absoluteSiteUrl,
+  ISOLATED,
+  metaDescription,
+  SITE_NAME,
+  SITE_URL,
+  TWITTER_HANDLE,
+} from '@/lib/site';
 import { source } from '@/lib/source';
 import { getMDXComponents } from '@/mdx-components';
 
@@ -20,8 +28,8 @@ export default async function Page(props: PageProps<'/docs/[...slug]'>) {
     <DocsPage
       toc={page.data.toc}
       full={page.data.full}
-      tableOfContent={{ footer: <ProductUpdatesForm /> }}
-      footer={hideFooter ? { enabled: false } : undefined}
+      tableOfContent={{ footer: ISOLATED ? null : <ProductUpdatesForm /> }}
+      footer={hideFooter ? { enabled: false } : { component: <PreviousNextLinks url={page.url} /> }}
       article={hideFooter ? { className: 'pb-12' } : undefined}
     >
       <div className="flex items-start justify-between gap-4">
@@ -32,7 +40,6 @@ export default async function Page(props: PageProps<'/docs/[...slug]'>) {
           markdownUrl={`${SITE_URL}${page.url}.md`}
         />
       </div>
-      <DocsDescription>{page.data.description}</DocsDescription>
       <DocsBody>
         <MDX
           components={getMDXComponents({

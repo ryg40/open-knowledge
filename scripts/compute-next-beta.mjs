@@ -2,6 +2,7 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { isBetaTagOf, lineMajor } from '../.github/scripts/release-line.mjs';
 import {
   createShippedFixCheck,
   parseReleaseListing,
@@ -18,7 +19,6 @@ import { gitAt, releasedChangesetIds } from './compute-stable-version.mjs';
 const PRE_PATH = '.changeset/pre.json';
 const CONFIG_PATH = '.changeset/config.json';
 const STABLE_TAG_RE = /^v\d+\.\d+\.\d+$/;
-const BETA_TAG_RE = /^v\d+\.\d+\.\d+-beta\.\d+$/;
 const CHANGELOG_PKGS = ['cli', 'core', 'server', 'app', 'desktop'];
 const CONSUMED_MARKER_RE = /<!--\s*ok-consumed-set:\s*(\[[^\]]*\])\s*-->/;
 
@@ -26,7 +26,7 @@ function log(...args) {
   process.stderr.write(`${args.join(' ')}\n`);
 }
 
-export const PUBLIC_REPO = process.env.GITHUB_REPOSITORY || 'inkeep/open-knowledge';
+export const PUBLIC_REPO = process.env.GITHUB_REPOSITORY || 'inkeep/openknowledge';
 
 const [PUBLIC_REPO_OWNER, PUBLIC_REPO_NAME] = PUBLIC_REPO.split('/');
 
@@ -92,10 +92,13 @@ export function recordedReleases(env) {
   };
 }
 
-function findPrevBetaTag(gh) {
+function findPrevBetaTag(gh, major) {
   const res = gh(RELEASE_LIST_ARGS);
-  const firstLine = res.stdout.trim().split('\n')[0].trim().replace(/^"|"$/g, '');
-  const tag = BETA_TAG_RE.test(firstLine) ? firstLine : '';
+  const tag =
+    res.stdout
+      .split('\n')
+      .map((line) => line.trim().replace(/^"|"$/g, ''))
+      .find((line) => isBetaTagOf(line, major)) ?? '';
   if (res.status !== 0) {
     log(
       tag
@@ -131,8 +134,8 @@ function recoverConsumedSet(tag, gh) {
   }
 }
 
-export function previousBeta(gh) {
-  const prevBetaTag = findPrevBetaTag(gh);
+export function previousBeta(gh, major = lineMajor()) {
+  const prevBetaTag = findPrevBetaTag(gh, major);
   return { prevBetaTag, recovered: prevBetaTag ? recoverConsumedSet(prevBetaTag, gh) : null };
 }
 
@@ -163,8 +166,15 @@ export function publishedStableTags(gh, readListing) {
   }
 }
 
-export function betaBase({ changesets, newestStableTag, releasedIds, anchorIds }) {
-  if (!STABLE_TAG_RE.test(String(newestStableTag ?? ''))) {
+export function betaBase({
+  changesets,
+  newestStableTag,
+  releasedIds,
+  anchorIds,
+  firstReleaseMajor = null,
+}) {
+  const firstRelease = newestStableTag === '' && firstReleaseMajor !== null;
+  if (!firstRelease && !STABLE_TAG_RE.test(String(newestStableTag ?? ''))) {
     throw new Error(
       `'${newestStableTag}' is not a vX.Y.Z stable tag; a beta is numbered from the newest stable tag, ` +
         'so the checkout needs every tag.',
@@ -173,11 +183,13 @@ export function betaBase({ changesets, newestStableTag, releasedIds, anchorIds }
   const pending = changesets.filter(({ id }) => !releasedIds.has(id));
   const beyondAnchor = pending.filter(({ id }) => !anchorIds.has(id));
   const bump = maxBumpType(beyondAnchor.map(({ releases }) => maxReleaseType(releases)));
+  const anchorVersion = firstRelease ? `${firstReleaseMajor}.0.0` : newestStableTag.slice(1);
   return {
     pending,
     beyondAnchorCount: beyondAnchor.length,
     maxBumpType: bump,
-    baseVersion: bumpSemver(newestStableTag.slice(1), bump),
+    anchorVersion,
+    baseVersion: firstRelease ? anchorVersion : bumpSemver(anchorVersion, bump),
   };
 }
 
@@ -333,7 +345,9 @@ export function renderNotes({
 
 async function main() {
   const git = gitAt();
-  const newestStableTag = git.newestStableTag();
+  const major = lineMajor();
+  const newestStableTag = git.newestStableTag(major);
+  const firstReleaseMajor = newestStableTag === '' && git.hasStableTags() ? major : null;
   const gh = recordedReleases(process.env);
 
   const changesets = await loadChangesets().read(process.cwd());
@@ -348,15 +362,21 @@ async function main() {
     pending,
     beyondAnchorCount,
     maxBumpType: cycleMaxBump,
+    anchorVersion,
     baseVersion,
   } = betaBase({
     changesets,
     newestStableTag,
     releasedIds: releasedChangesetIds(git, { releasedTags: publishedTags }),
     anchorIds: new Set(newestStableTag ? git.changesetIds(newestStableTag) : []),
+    firstReleaseMajor,
   });
+  const numbered =
+    firstReleaseMajor === null
+      ? `${cycleMaxBump} over the newest stable tag ${newestStableTag}`
+      : `the first release of the v${major} line, which has no stable tag yet, whatever its changesets bump`;
   log(
-    `Beta base ${baseVersion}: ${cycleMaxBump} over the newest stable tag ${newestStableTag}, from ` +
+    `Beta base ${baseVersion}: ${numbered}, from ` +
       `${beyondAnchorCount} of ${pending.length} pending changesets (the rest are already in its tree). Released means ` +
       `in the tree of ${publishedTags === null ? 'any stable tag' : `one of ${publishedTags.length} published stable tags`}.`,
   );
@@ -392,7 +412,7 @@ async function main() {
     `${JSON.stringify(
       transientPreState({
         fixedGroup: fixedGroupOf(JSON.parse(readFileSync(CONFIG_PATH, 'utf8'))),
-        anchorVersion: newestStableTag.slice(1),
+        anchorVersion,
         consumed: priorConsumed,
       }),
       null,
@@ -412,7 +432,7 @@ async function main() {
   for (const pkg of CHANGELOG_PKGS) {
     if (changelogsBefore[pkg] === changelogsAfter[pkg]) continue;
     const delta = extractDeltaSection(changelogsAfter[pkg]);
-    if (delta && delta.trim()) packageDeltas[pkg] = delta;
+    if (delta?.trim()) packageDeltas[pkg] = delta;
   }
 
   const newConsumedSet = [...priorConsumed, ...newIds].sort();

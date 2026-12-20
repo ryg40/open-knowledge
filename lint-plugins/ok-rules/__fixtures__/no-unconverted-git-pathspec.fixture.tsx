@@ -2,10 +2,6 @@
 // part of the main lint: `__fixtures__/` is in `oxlint.config.ts#ignorePatterns`, and
 // `__fixtures__/oxlint.fixtures.json` re-enables the rules for the test.
 //
-// Pairs 7 positive cases (rule MUST fire) with negative cases (rule must NOT fire). P1-P5 are real
-// pre-fix argv from PRD-8638 rather than synthetic ones: the bug supplied them. P6 and P7 are
-// constructed; the closing paragraph says what they pin.
-//
 // The negatives are the precision boundary, not clean code. Six cover the five verbs whose `--`
 // operands genuinely are not pathspecs (`hash-object` takes file arguments, `clone` takes a URL and
 // a directory, `worktree add` takes a commit-ish, `mv` takes literal source and destination paths,
@@ -40,15 +36,13 @@ declare function listNames(g: typeof git, args: readonly string[]): Promise<stri
 declare function pathspecArgs(paths: readonly string[]): string[];
 
 async function positives() {
-  // P1: the diagnosed line at sync-engine.ts:2766, verbatim.
   await git.raw(['add', '--', ...batch]);
-  // P2: the CLI tracked-path probe at git-exclude.ts:260.
   execFileSync('git', ['ls-files', '--error-unmatch', '--', p]);
   // P3: the varargs form at skill-reimport.ts:214.
   await git.raw('ls-files', '--', rel);
-  // P4: a conditional tail (timeline-query.ts:551). One diagnostic on the outer argv, not two.
+  // P4: a conditional tail. One diagnostic on the outer argv, not two.
   await git.raw(['log', '--format=%H', ...(docPath ? ['--', docPath] : [])]);
-  // P5: the multiline array form (sync-engine.ts:1106).
+  // P5: the multiline array form.
   await listNames(git, ['diff', '--cached', '--name-only', '--', ...batch]);
   // P6: an allowlisted verb appearing as a PATH operand must not exempt the argv it sits in.
   await git.raw(['add', '--', 'worktree']);
@@ -62,14 +56,13 @@ async function positives() {
 }
 
 async function negatives() {
-  // N1: `hash-object` takes file arguments, in the varargs form (shadow-repo.ts#parkBranchInner).
+  // N1: `hash-object` takes file arguments, in the varargs form.
   await git.raw('hash-object', '-w', '--', ...chunk);
   // N2: `clone` takes a URL and a directory, and is not the first element (fetch.ts#fetchSource).
   await execFileAsync('git', ['-c', 'core.symlinks=false', 'clone', '-q', '--', url, tmp]);
-  // N3: `worktree add` takes a commit-ish (worktree-service.ts#buildAddArgs).
+  // N3: `worktree add` takes a commit-ish.
   const added = ['worktree', 'add', worktreePath, '--', branch];
-  // N4: the same, with the separator in a nested conditional tail
-  // (worktree-service.ts#buildAddArgs).
+  // N4: the same, with the separator in a nested conditional tail.
   const created = [
     'worktree',
     'add',
@@ -78,14 +71,12 @@ async function negatives() {
     worktreePath,
     ...(baseBranch ? ['--', baseBranch] : []),
   ];
-  // N5: `git mv` takes literal path arguments, not pathspecs
-  // (api-extension.ts#renameTrackedPathInGit, which carries four calls of this shape). Verified
-  // against real git 2.49.0: `git mv -- ':(literal):colon.md' moved.md` reports
+  // N5: `git mv` takes literal path arguments, not pathspecs. Verified against real git 2.49.0:
+  // `git mv -- ':(literal):colon.md' moved.md` reports
   // `fatal: bad source, source=:(literal):colon.md, destination=moved.md`, so converting this
-  // operand would break the case-only rename it implements.
+  // operand would break a case-only rename.
   await git.raw('mv', '--', p, rel);
-  // N6: `update-index` takes literal file names, in the varargs form
-  // (shadow-repo.ts#dropExcludedIndexEntries).
+  // N6: `update-index` takes literal file names, in the varargs form.
   await git.raw('update-index', '--force-remove', '--', ...chunk);
   // N7: a string comparison against the token, not argv construction
   // (parse-command.ts#isRecursiveGrepFlag).

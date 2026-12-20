@@ -1,5 +1,8 @@
+import { validateDestinationPath } from '@inkeep/openknowledge-core/util/doc-name';
+import { isPagePath } from '@/lib/listed-entry';
+import { normalizePathInput } from '@/lib/path-input';
+
 type RenameDestinationValidation = { kind: 'allow'; destinationPath: string };
-const SUPPORTED_DOCUMENT_EXTENSIONS = new Set(['.md', '.mdx']);
 
 export function getFileExtension(path: string): string {
   const lastSlash = path.lastIndexOf('/');
@@ -18,15 +21,11 @@ export function replaceFileExtension(path: string, newExt: string): string {
   return `${dir}${basenameNoExt}${newExt}`;
 }
 
-export function hasSupportedDocumentExtension(path: string): boolean {
-  return SUPPORTED_DOCUMENT_EXTENSIONS.has(getFileExtension(path).toLowerCase());
-}
-
 function collapseDoubledDocumentExtension(destinationPath: string, sourceExt: string): string {
-  if (!SUPPORTED_DOCUMENT_EXTENSIONS.has(sourceExt.toLowerCase())) return destinationPath;
+  if (!isPagePath(sourceExt)) return destinationPath;
   if (!destinationPath.endsWith(sourceExt)) return destinationPath;
   const withoutRetainedExt = destinationPath.slice(0, -sourceExt.length);
-  return hasSupportedDocumentExtension(withoutRetainedExt) ? withoutRetainedExt : destinationPath;
+  return isPagePath(getFileExtension(withoutRetainedExt)) ? withoutRetainedExt : destinationPath;
 }
 
 export function validateAndCoerceRenameDestination(
@@ -44,4 +43,13 @@ export function validateAndCoerceRenameDestination(
       ? collapseDoubledDocumentExtension(destinationPath, sourceExt)
       : replaceFileExtension(destinationPath, sourceExt),
   };
+}
+
+export function inlineDestination(source: string, raw: string, isFolder: boolean) {
+  const kind = isFolder ? 'folder' : 'file';
+  const name = normalizePathInput(raw, 'name', kind);
+  if (!name.ok) return name;
+  const path = source.slice(0, source.lastIndexOf('/') + 1) + name.path;
+  const { destinationPath } = validateAndCoerceRenameDestination(source, path, isFolder);
+  return validateDestinationPath(destinationPath, kind);
 }

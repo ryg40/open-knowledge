@@ -169,6 +169,22 @@ describe('frontmatter', () => {
 });
 
 describe('link rewriting', () => {
+  test('resolves paths from a folder index but keeps fragments on its canonical URL', () => {
+    const { body } = serializeMdx(
+      '[skills](./cloud-brains.mdx#skills-that-come-with-tool-results) [up](../editor.mdx) [here](#intro)',
+      {
+        registry: {},
+        pageUrl: 'https://openknowledge.com/docs/features/skills',
+        sourcePath: 'features/skills/index.mdx',
+      },
+    );
+    expect(body).toContain(
+      '(https://openknowledge.com/docs/features/skills/cloud-brains#skills-that-come-with-tool-results)',
+    );
+    expect(body).toContain('(https://openknowledge.com/docs/features/editor)');
+    expect(body).toContain('(https://openknowledge.com/docs/features/skills#intro)');
+  });
+
   test.each([
     [
       'parent-relative source link',
@@ -240,6 +256,30 @@ describe('link rewriting', () => {
       Callout: 'flatten',
     });
     expect(md).toContain('https://openknowledge.ai/docs/features/editor');
+  });
+});
+
+describe('custom heading ids', () => {
+  test('a trailing [#id] sets the anchor on the page, so the Markdown heading leaves it out', () => {
+    expect(body('### Setting up a brain [#setting-up-a-project]\n')).toBe('### Setting up a brain');
+  });
+
+  test('the id is dropped after inline content too', () => {
+    expect(body('#### Stable and `Beta` on one brain [#stable-and-beta]\n')).toBe(
+      '#### Stable and `Beta` on one brain',
+    );
+  });
+
+  test('a heading inside a flattened component loses its id as well', () => {
+    expect(body('<Steps>\n\n## First step [#step-one]\n\n</Steps>\n', { Steps: 'flatten' })).toBe(
+      '## First step',
+    );
+  });
+
+  test('bracketed text that is not a trailing heading id stays', () => {
+    const md = body('## The [#id] suffix sets an anchor\n\nWrite [#id] at the end.\n');
+    expect(md).toContain('The \\[#id] suffix sets an anchor');
+    expect(md).toContain('Write \\[#id] at the end.');
   });
 });
 
@@ -380,6 +420,7 @@ describe('the docs content corpus', () => {
           md = serializeMdx(await readFile(file, 'utf8'), {
             registry: FLATTEN_EVERY_COMPONENT,
             pageUrl: pageUrlFor(file),
+            sourcePath: rel,
           }).body;
         } catch (error) {
           failures.push(`${rel}: ${(error as Error).message}`);

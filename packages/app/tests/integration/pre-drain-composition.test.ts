@@ -1,4 +1,4 @@
-import { MarkdownManager, sharedExtensions } from '@inkeep/open-knowledge-core';
+import { MarkdownManager, sharedExtensions } from '@inkeep/openknowledge-core';
 import type { JSONContent } from '@tiptap/core';
 import { getSchema } from '@tiptap/core';
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-tiptap';
@@ -65,7 +65,10 @@ describe('R9 pre-drain composition (H15 × H9)', () => {
   let server: TestServer;
 
   beforeEach(async () => {
-    server = await createTestServer({ gitEnabled: true, debounce: 300_000, maxDebounce: 600_000 });
+    server = await createTestServer({
+      debounce: 300_000,
+      maxDebounce: 600_000,
+    });
   }, HARNESS_BOOT_TIMEOUT_MS);
 
   afterEach(async () => {
@@ -74,32 +77,32 @@ describe('R9 pre-drain composition (H15 × H9)', () => {
   });
 
   test('cross-block keystroke survives a paired derive while a client reconnects and resyncs', async () => {
-    const docName = `r9-${crypto.randomUUID().slice(0, 8)}`;
-    await agentWriteMd(server.port, GEN1, { docName, position: 'replace' });
+    const documentPath = `r9-${crypto.randomUUID().slice(0, 8)}.md`;
+    await agentWriteMd(server.port, GEN1, { documentPath, position: 'replace' });
 
     let client: TestClient | undefined;
     try {
-      client = await createTestClient(server.port, docName, { syncControl: true });
+      client = await createTestClient(server.port, documentPath, { syncControl: true });
 
       client.doc.transact(() => {
         client?.ytext.insert(client.ytext.length, '\nClient typed line.\n');
       }, 'client-source');
       await pollUntil(
-        () => getServerState(server, docName)?.md.includes('Client typed line.') ?? false,
+        () => getServerState(server, documentPath)?.md.includes('Client typed line.') ?? false,
         10_000,
       );
       client.pauseSync();
 
-      const state = getServerState(server, docName);
-      const doc = server.instance.hocuspocus.documents.get(docName) as unknown as Y.Doc;
+      const state = getServerState(server, documentPath);
+      const doc = server.hocuspocus.documents.get(documentPath) as unknown as Y.Doc;
       stageUnpropagatedKeystroke(doc, state?.ytext as Y.Text, state?.fragment as Y.XmlFragment);
 
       await agentWriteMd(server.port, 'Agent appended during reconnect.', {
-        docName,
+        documentPath,
         position: 'append',
       });
 
-      const after = getServerState(server, docName);
+      const after = getServerState(server, documentPath);
       expect(after?.md).toContain(PENDING_LINE);
       expect(after?.md).toContain('Agent appended during reconnect.');
 

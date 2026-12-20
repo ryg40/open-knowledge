@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { readJsoncOrError } from '../../../scripts/read-jsonc.mjs';
@@ -31,7 +31,16 @@ type Tally = { signature: string; count: number };
 type MissingTally = Tally & { origin: string; mechanism: string };
 type Baseline = { anyCeiling: number; unknownCeiling: number; exportedSymbols: string[] };
 
-const PINS = PINNED_THIRD_PARTY_INLINING_ARTIFACTS as Pin[];
+const PINS: Pin[] = [
+  {
+    origin: '@tiptap/core',
+    mechanism: 'Bundling the editor declarations lost the NodeConfig storage default.',
+    file: 'dist/index.d.mts',
+    code: 'TS2314',
+    message: "Generic type 'NodeConfig<Options, Storage>' requires 2 type argument(s).",
+    count: 2,
+  },
+];
 const BASELINE = PUBLISHED_SURFACE_BASELINE as Baseline;
 
 const asDiagnostics = (pinned: Pin[]): Diagnostic[] =>
@@ -52,7 +61,7 @@ const sig = (pin: Pin) => `${pin.file}: ${pin.code}: ${pin.message}`;
 
 const exportStatement = (names: string[]) => `export { ${names.join(', ')} };`;
 
-describe('published declaration reconciliation', () => {
+describe('workspace declaration reconciliation', () => {
   it('accepts a build whose diagnostics are exactly the pinned third-party artifacts', () => {
     const result = reconcile(asDiagnostics(PINS), PINS);
 
@@ -103,7 +112,7 @@ describe('published declaration reconciliation', () => {
     expect(reconcile(withThird, PINS).unexpected).toEqual([{ signature: sig(tiptap), count: 1 }]);
   });
 
-  it('does not let the same message from a dependency declaration cover a pin on the published file', () => {
+  it('does not let the same message from a dependency declaration cover a pin on the workspace declaration', () => {
     const movedToDependency = asDiagnostics(PINS).map((diagnostic: Diagnostic) => ({
       ...diagnostic,
       file: 'node_modules/@tiptap/core/dist/index.d.ts',
@@ -249,7 +258,7 @@ describe('refusing to report a pass on a run this check could not read', () => {
   });
 });
 
-describe('published surface fences', () => {
+describe('workspace surface fences', () => {
   const declarationWith = (exportLine: string, body = 'declare const a: string;\n') =>
     `${body}${exportLine}\n`;
 
@@ -270,7 +279,7 @@ describe('published surface fences', () => {
     expect(checkSurface(surface, BASELINE)).toEqual([]);
   });
 
-  it('names every baseline symbol the published file stopped exporting', () => {
+  it('names every baseline symbol the workspace declaration stopped exporting', () => {
     const kept = BASELINE.exportedSymbols.slice(1);
     const violations = checkSurface(
       readPublishedSurface(declarationWith(exportStatement(kept))),
@@ -305,9 +314,9 @@ describe('published surface fences', () => {
     expect(checkSurface(surface, BASELINE).join('\n')).toContain('export *');
   });
 
-  it('fails a published file that still references a sibling workspace package', () => {
+  it('fails a workspace declaration that still references a sibling workspace package', () => {
     const surface = readPublishedSurface(
-      `import type { Doc } from '@inkeep/open-knowledge-core';\n${exportStatement(BASELINE.exportedSymbols)}\n`,
+      `import type { Doc } from '@inkeep/openknowledge-core';\n${exportStatement(BASELINE.exportedSymbols)}\n`,
     );
 
     expect(surface.inkeepLines).toHaveLength(1);
@@ -333,7 +342,7 @@ describe('published surface fences', () => {
   });
 });
 
-describe('the published-declaration pass condition', () => {
+describe('the workspace declaration pass condition', () => {
   const tally = [{ signature: 'dist/index.d.mts: TS2304: x', count: 1 }];
 
   it('passes only when all three fences are empty', () => {
@@ -362,7 +371,7 @@ describe('triple-slash directives are dependencies, not prose', () => {
 
   it('still drops an ordinary line comment from both views', () => {
     const surface = readPublishedSurface(
-      '// see @inkeep/open-knowledge-core for any of this\ndeclare const a: string;\nexport { A };\n',
+      '// see @inkeep/openknowledge-core for any of this\ndeclare const a: string;\nexport { A };\n',
     );
 
     expect(surface.inkeepLines).toEqual([]);
@@ -393,6 +402,21 @@ describe('the any/unknown ceilings count types, not prose', () => {
     expect(checkSurface(widened, BASELINE).join(' ')).toContain('`unknown` occurs');
   });
 
+  it('admits the two reviewed Zod validation inputs but refuses a third unreviewed unknown', () => {
+    const declaration = withExport(
+      `${'type Prior = unknown;\n'.repeat(132)}
+interface ZodValidation {
+  validate(data: unknown): data is string;
+  validateAsync(data: unknown): Promise<boolean>;
+}`,
+    );
+    expect(checkSurface(readPublishedSurface(declaration), BASELINE)).toEqual([]);
+    const widened = readPublishedSurface(`${declaration}\ndeclare const unreviewed: unknown;`);
+    expect(checkSurface(widened, BASELINE).join(' ')).toContain(
+      '`unknown` occurs 135 times outside comments and string literals, above the reviewed ceiling of 134',
+    );
+  });
+
   it('still counts a type that widened to any, so prose churn cannot mask it', () => {
     const prose = `${'/** any any any any any */\n'.repeat(BASELINE.anyCeiling)}`;
     const clean = readPublishedSurface(withExport(prose));
@@ -407,10 +431,6 @@ describe('the any/unknown ceilings count types, not prose', () => {
 
 describe('the pass condition main() routes through', () => {
   const cleanRun = { status: 0, signal: null, stdout: '', stderr: '' };
-  // A live clean run carries the pinned diagnostics. `cleanRun` above has none and
-  // is kept for the cases that assert on a pin going missing; the liveness floor
-  // refuses an empty-pins run with no diagnostics, since nothing in it proves tsc
-  // opened the declaration.
   const livePinnedRun = {
     status: 2,
     signal: null,
@@ -435,7 +455,7 @@ describe('the pass condition main() routes through', () => {
     });
 
     expect(result.code).toBe(0);
-    expect(result.out.join(' ')).toContain('keeps the published surface');
+    expect(result.out.join(' ')).toContain('keeps the workspace surface');
   });
 
   it('fails on a dropped baseline export even though tsc reported only the pinned artifacts', () => {
@@ -498,7 +518,7 @@ describe('the pass condition main() routes through', () => {
     expect(result.code).toBe(1);
     expect(result.missing).toHaveLength(1);
     expect(result.missing[0]?.signature).toContain('TS2636');
-    expect(result.err.join('\n')).toContain('add a positive liveness assertion in the same change');
+    expect(result.err.join('\n')).toContain('--listFiles must include the workspace declaration');
   });
 
   it('does not claim the surface changed when only the diagnostics failed', () => {
@@ -587,10 +607,10 @@ describe('checkProjectFences', () => {
   it('rejects a project that leaves skipLibCheck at the base value', () => {
     const [problem] = fence({ ...sound, compilerOptions: { customConditions: [] } });
     expect(problem).toContain('skipLibCheck: false');
-    expect(problem).toContain('would pass without reading the published surface');
+    expect(problem).toContain('would pass without reading the workspace surface');
   });
 
-  it('rejects a project that fences a file other than the published declaration', () => {
+  it('rejects a project that fences a file other than the workspace declaration', () => {
     const [problem] = fence({ ...sound, files: [] });
     expect(problem).toContain('does not list dist/index.d.mts');
   });
@@ -611,6 +631,25 @@ describe('checkProjectFences', () => {
 });
 
 describe('the liveness floor under evaluate', () => {
+  it('requires the compiler to list this package’s declaration and rejects old editor errors', () => {
+    const root = resolve('package with spaces');
+    const file = join(root, 'dist/index.d.mts');
+    const check = (stdout: string, status = 0) =>
+      evaluate({
+        root,
+        declarationText: exportStatement(BASELINE.exportedSymbols),
+        run: { status, signal: null, stdout, stderr: '' },
+        pins: PINNED_THIRD_PARTY_INLINING_ARTIFACTS,
+        baseline: BASELINE,
+      });
+
+    expect(check(`${join(root, 'dep.d.ts')}\n${file}\n`).code).toBe(0);
+    expect(check(`${join(root, 'another/dist/index.d.mts')}\n`).code).toBe(1);
+    expect(check(`${file}\nunknown compiler output\n`).code).toBe(1);
+    const diagnostic = `dist/index.d.mts(10,2): error TS2314: ${PINS[0].message}`;
+    expect(check(`${diagnostic}\n${diagnostic}\n${file}\n`, 2).unexpected).toHaveLength(1);
+  });
+
   it('refuses a run with no diagnostics and no pins, which proves nothing was read', () => {
     const result = evaluate({
       root: '/tree',
@@ -669,7 +708,7 @@ describe('the success line names the tree it checked', () => {
     const result = evaluate(cleanArgs());
     expect(result.code).toBe(0);
     expect(result.out[0]).toMatch(
-      /^check:dts: OK at \/tree — dist\/index\.d\.mts type-checks standalone/,
+      /^check:dts: OK at \/tree - dist\/index\.d\.mts type-checks standalone/,
     );
     expect(result.out[0]).not.toContain('[from');
   });
@@ -677,7 +716,7 @@ describe('the success line names the tree it checked', () => {
   it('prints the root and the variable it came from when a source is declared', () => {
     const result = evaluate({ ...cleanArgs(), rootSource: 'OK_PUBLISHED_DTS_ROOT' });
     expect(result.code).toBe(0);
-    expect(result.out[0]).toMatch(/^check:dts: OK at \/tree \[from OK_PUBLISHED_DTS_ROOT\] — /);
+    expect(result.out[0]).toMatch(/^check:dts: OK at \/tree \[from OK_PUBLISHED_DTS_ROOT\] - /);
   });
 });
 
@@ -714,7 +753,7 @@ describe('the refusals main() reaches before it ever runs tsc', () => {
     }
   };
 
-  it('refuses when the published declaration has not been built', () => {
+  it('refuses when the workspace declaration has not been built', () => {
     refusalCase({}, (root) => [
       join(root, 'dist/index.d.mts'),
       'does not exist',

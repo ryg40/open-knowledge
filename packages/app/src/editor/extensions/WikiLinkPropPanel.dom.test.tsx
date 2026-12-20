@@ -1,7 +1,10 @@
+import { type DocumentPath, storedDocumentPath } from '@inkeep/openknowledge-core/document-path';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import { expectPageListDoublesToConform } from '@/components/page-list-contract.test-helper';
+import { pageListDouble } from '@/components/page-list-double.test-helper';
 import { TooltipProvider } from '@/components/ui/tooltip';
 import type { InternalDocPreview } from '../link-preview/internal-doc-preview.ts';
 
@@ -9,17 +12,17 @@ const RESOLVED_DOC = 'guides/install';
 
 const previewHarness: { value: InternalDocPreview } = {
   value: {
-    docName: RESOLVED_DOC,
+    documentPath: RESOLVED_DOC,
     title: 'Install guide',
     folderPath: 'guides',
     lastEditedAt: new Date(Date.now() - 3 * 86_400_000).toISOString(),
-    excerpt: 'Install the CLI and run ok start to boot the server.',
+    excerpt: 'Install the CLI and run open-knowledge start to boot the server.',
   },
 };
 
 vi.doMock('../link-preview/use-internal-doc-preview.ts', () => ({
-  useInternalDocPreview: ({ docName }: { docName: string | null }) =>
-    docName ? previewHarness.value : null,
+  useInternalDocPreview: ({ documentPath }: { documentPath: string | null }) =>
+    documentPath ? previewHarness.value : null,
 }));
 
 vi.doMock('../../components/InteractionPropPanel', () => ({
@@ -28,33 +31,30 @@ vi.doMock('../../components/InteractionPropPanel', () => ({
   ),
 }));
 
-let createdDocName = 'created/doc';
-vi.doMock('../../lib/create-page', () => ({
+let createdPath = 'created/doc.md';
+vi.doMock('../../lib/create-page', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/create-page')>()),
   createPageFromSeedAndUpdate: async (
     _seed: unknown,
-    options: { addPage: (d: string) => void; onCreated: (d: string) => void },
+    options: {
+      addPage: (path: DocumentPath) => void;
+      onCreated: (path: DocumentPath) => void;
+    },
   ) => {
-    options.addPage(createdDocName);
-    options.onCreated(createdDocName);
-    return { docName: createdDocName };
+    const path = storedDocumentPath(createdPath);
+    options.addPage(path);
+    options.onCreated(path);
+    return { path };
   },
 }));
 
 vi.doMock('../../components/PageListContext', () => ({
-  usePageList: () => ({
-    addPage: () => {},
-    assetPaths: new Set<string>(),
-    filePaths: new Set<string>(),
-    folderPaths: new Set<string>(['guides']),
-    pages: new Set<string>([RESOLVED_DOC]),
-    pagesBySlug: new Map<string, string>(),
-    pagesByBasename: new Map<string, string>(),
-    pageTitles: new Map<string, string>([[RESOLVED_DOC, 'Install guide']]),
-    pageMeta: new Map(),
-    loading: false,
-    error: null,
-    refetch: () => {},
-  }),
+  usePageList: () =>
+    pageListDouble({
+      folderPaths: new Set(['guides']),
+      pages: new Set([RESOLVED_DOC]),
+      pageTitles: new Map([[RESOLVED_DOC, 'Install guide']]),
+    }),
 }));
 
 afterEach(cleanup);
@@ -73,6 +73,7 @@ async function renderPanel(target: string) {
     <TooltipProvider>
       <WikiLinkPropPanel
         editor={makeEditor(target)}
+        nodeId="wiki-link-under-test"
         getPos={() => 1}
         onClose={() => {}}
         onNavigate={() => true}
@@ -81,7 +82,7 @@ async function renderPanel(target: string) {
   );
 }
 
-const { docNameFromHash } = await import('@/lib/doc-hash');
+const { docPathFromHash } = await import('@/lib/doc-hash');
 
 function card(container: HTMLElement): HTMLElement | null {
   return container.querySelector('[data-slot="internal-doc-preview-card"]');
@@ -117,7 +118,7 @@ describe('WikiLinkPropPanel — unresolved target keeps create-page, no card', (
 
 describe('WikiLinkPropPanel — creating the missing page navigates to it', () => {
   test('a created name carrying a `#` opens that doc, not a truncation of it', async () => {
-    createdDocName = 'ghost/# 2 - Tokens';
+    createdPath = 'ghost/# 2 - Tokens.md';
     window.location.hash = '#/somewhere-else';
     const { container } = await renderPanel('ghost/# 2 - Tokens');
 
@@ -126,7 +127,9 @@ describe('WikiLinkPropPanel — creating the missing page navigates to it', () =
     fireEvent.click(create as Element);
 
     await waitFor(() => {
-      expect(docNameFromHash(window.location.hash)).toBe('ghost/# 2 - Tokens');
+      expect(docPathFromHash(window.location.hash)).toBe('ghost/# 2 - Tokens.md');
     });
   });
 });
+
+expectPageListDoublesToConform('usePageList');

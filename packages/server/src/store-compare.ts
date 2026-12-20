@@ -1,11 +1,8 @@
 import { type BigIntStats, statSync } from 'node:fs';
-import type { FileObservation } from './disk-receipts.ts';
+import type { FileObservation } from './file-observation.ts';
 import { type ObservedFileRead, tracedReadObservedSync } from './fs-traced.ts';
 import { errnoCode } from './http/handler-utils.ts';
-import type { ReceiptIntakeSkip } from './metrics.ts';
 import { contentHash } from './version-hash.ts';
-
-export const COMPARE_READ_RETRY_DELAYS_MS: readonly number[] = [50, 200, 800];
 
 const ABSENT_CODES = new Set(['ENOENT', 'ENOTDIR']);
 const TRANSIENT_READ_CODES = new Set(['EBUSY', 'EAGAIN', 'EINTR', 'EMFILE', 'ENFILE']);
@@ -21,8 +18,8 @@ class FileChangedDuringReadError extends Error {
 }
 
 export class StoreRestatRefusedError extends Error {
-  constructor(docName: string) {
-    super(`the file for ${docName} changed between the pre-write compare and the rename`);
+  constructor(documentPath: string) {
+    super(`the file for ${documentPath} changed between the pre-write compare and the rename`);
     this.name = 'StoreRestatRefusedError';
   }
 }
@@ -30,8 +27,8 @@ export class StoreRestatRefusedError extends Error {
 export class StoreRestatFailedError extends Error {
   readonly code: string | undefined;
 
-  constructor(docName: string, cause: unknown) {
-    super(`the file for ${docName} could not be re-read before the rename`, { cause });
+  constructor(documentPath: string, cause: unknown) {
+    super(`the file for ${documentPath} could not be re-read before the rename`, { cause });
     this.name = 'StoreRestatFailedError';
     this.code = errnoCode(cause);
   }
@@ -52,10 +49,6 @@ export type DiskCompareOutcome =
     }
   | { readonly kind: 'absent' }
   | { readonly kind: 'unreadable'; readonly error: unknown; readonly transient: boolean };
-
-export function assertNeverDiskCompare(outcome: never): never {
-  throw new Error(`unhandled disk compare outcome: ${(outcome as { kind: string }).kind}`);
-}
 
 export interface DiskCompareInput {
   readonly path: string;
@@ -172,46 +165,4 @@ export function restatFile(path: string, observation: FileObservation | null): R
   return stats !== undefined && sameFileState(observation, observationOf(stats))
     ? { kind: 'same' }
     : { kind: 'moved' };
-}
-
-export function statObservation(path: string): FileObservation | undefined {
-  try {
-    const stats = statSync(path, { bigint: true, throwIfNoEntry: false });
-    return stats ? observationOf(stats) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-export type ReceiptIntakeDecision = 'own-write' | 'superseded' | 'outside';
-
-export function classifyIntakeAgainstReceipt(input: {
-  readonly receiptHash: string | undefined;
-  readonly eventHash: string;
-  readonly isRecentOwnWrite: boolean;
-  readonly readDiskHash: () => string | null;
-}): ReceiptIntakeDecision {
-  if (input.receiptHash === undefined) return 'outside';
-  if (input.eventHash === input.receiptHash) return 'own-write';
-  if (input.isRecentOwnWrite && input.readDiskHash() === input.receiptHash) {
-    return 'superseded';
-  }
-  return 'outside';
-}
-
-export function receiptIntakeSkipOf(decision: ReceiptIntakeDecision): ReceiptIntakeSkip | null {
-  switch (decision) {
-    case 'own-write':
-      return 'echo';
-    case 'superseded':
-      return 'superseded';
-    case 'outside':
-      return null;
-    default:
-      return assertNeverIntakeDecision(decision);
-  }
-}
-
-function assertNeverIntakeDecision(decision: never): never {
-  throw new Error(`unhandled receipt intake decision: ${String(decision)}`);
 }

@@ -1,4 +1,4 @@
-import { PREVIEW_THEME_TOKENS } from '@inkeep/open-knowledge-core/constants/preview-theme-tokens';
+import { PREVIEW_THEME_TOKENS } from '@inkeep/openknowledge-core/constants/preview-theme-tokens';
 import {
   domPreviewTokenEnv,
   type PreviewTokenEnv,
@@ -37,6 +37,14 @@ export const PREVIEW_FRAME_URL = `${import.meta.env.BASE_URL}assets/preview-fram
 
 export function buildPreviewDocumentMessage(html: string): PreviewDocumentMessage {
   return { [PREVIEW_DOCUMENT_MESSAGE_KEY]: html };
+}
+
+const PREVIEW_LINK_MESSAGE_KEY = 'okPreviewLink';
+
+export function parsePreviewLinkMessage(data: unknown): string | null {
+  if (typeof data !== 'object' || data === null) return null;
+  const href = (data as Record<string, unknown>)[PREVIEW_LINK_MESSAGE_KEY];
+  return typeof href === 'string' ? href : null;
 }
 
 const PREVIEW_HEIGHT_MESSAGE_KEY = 'okPreviewHeight';
@@ -122,6 +130,17 @@ function previewBootstrapScript(theme: PreviewTheme): string {
     `for(var n in k){applied.push(n);try{d.style.setProperty(n,k[n]);}catch(_e){}}` +
     `}` +
     `});` +
+    `document.addEventListener('click',function(e){` +
+    `var a=e.composedPath().find(function(n){return n.localName==='a'&&(n.hasAttribute('href')||n.hasAttribute('xlink:href'));});` +
+    `if(!a)return;` +
+    `var raw=a.getAttribute('href')??a.getAttribute('xlink:href');` +
+    `if(raw.startsWith('#'))return;` +
+    `if(raw.includes('#')){try{` +
+    `var url=new URL(raw,document.baseURI);` +
+    `if(url.href.split('#')[0]===location.href.split('#')[0])return;` +
+    `}catch{}}` +
+    `e.preventDefault();parent.postMessage({${PREVIEW_LINK_MESSAGE_KEY}:raw},'*');` +
+    `},true);` +
     `var raf;` +
     `function report(){` +
     `var b=document.body;if(!b)return;` +
@@ -151,21 +170,32 @@ function previewBootstrapScript(theme: PreviewTheme): string {
   );
 }
 
-const PREVIEW_CSP =
-  "default-src 'none'; " +
-  "script-src 'unsafe-inline' https:; " +
-  "style-src 'unsafe-inline' https: data:; " +
-  'img-src https: data: blob:; ' +
-  'font-src https: data:; ' +
-  'connect-src https: wss: data: blob:; ' +
-  'media-src https: data: blob:; ' +
-  "frame-src https:; child-src https:; form-action 'none'; base-uri 'none';";
+export function isPreviewMediaOrigin(origin: string | undefined): origin is string {
+  if (!origin || !/^http:\/\/(?:localhost|127\.0\.0\.1|\[::1\]):[1-9]\d{0,4}$/.test(origin))
+    return false;
+  return URL.parse(origin)?.origin === origin;
+}
+
+function previewCsp(origin?: string): string {
+  const local = isPreviewMediaOrigin(origin) ? ` ${origin}` : '';
+  return (
+    "default-src 'none'; " +
+    "script-src 'unsafe-inline' https:; " +
+    "style-src 'unsafe-inline' https: data:; " +
+    `img-src https: data: blob:${local}; ` +
+    'font-src https: data:; ' +
+    'connect-src https: wss: data: blob:; ' +
+    `media-src https: data: blob:${local}; ` +
+    "frame-src https:; child-src https:; form-action 'none'; base-uri 'none';"
+  );
+}
 
 export function buildPreviewIframeHeader(
   theme: PreviewTheme,
   env: PreviewTokenEnv | null = domPreviewTokenEnv(),
+  localMediaOrigin?: string,
 ): string {
-  return `<meta http-equiv="Content-Security-Policy" content="${PREVIEW_CSP}">
+  return `<meta http-equiv="Content-Security-Policy" content="${previewCsp(localMediaOrigin)}">
 ${themeTokenStyle(env)}
 ${PREVIEW_SCROLLBAR_STYLE}
 ${previewBootstrapScript(theme)}`;

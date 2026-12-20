@@ -1,0 +1,69 @@
+---
+title: Troubleshooting
+icon: LuLifeBuoy
+description: Fix sign-in issues, missing-brain errors, permission refusals and write conflicts.
+---
+
+## Signed out or sign-in expired
+
+If your AI tool goes 30 days without refreshing its sign-in, or you sign out, the MCP server can return `401 Authentication required`.
+
+Reconnect the connector in your AI tool and sign in again. In Claude Code, run `/mcp` and choose the OpenKnowledge server to authenticate.
+
+A tool call that fails with [`connection-unauthorized`](/docs/errors#connection-unauthorized), or [`brain-action-credential`](/docs/errors#brain-action-credential) ("Sign in again or re-authorize your client to access this brain."), needs the same fix.
+
+A client that asks for scopes other than `openid`, `profile`, `email` and `offline_access` gets `invalid_scope`. Remove the extra scopes from the client's configuration and connect again.
+
+## "Unknown brain"
+
+```text
+No reachable brain is named `example-brain`. Call `brains` for the names you can use.
+```
+
+For [`unknown-brain`](/docs/errors#unknown-brain), ask your AI tool to call `brains`. Use a `name` or `qualifiedName` from the result. If the brain is missing, check your account and access.
+
+For [`ambiguous-brain`](/docs/errors#ambiguous-brain), two or more names match. Use `qualifiedName`, such as `acme/handbook`.
+
+## Permission refused
+
+```text
+This action needs edit access. Ask a brain Owner or Editor to grant it.
+```
+
+For [`brain-action-permission`](/docs/errors#brain-action-permission), check the access named in the error. Ask a brain Owner or Editor for that access.
+
+- If the action requires an Owner, ask the Owner to make the change.
+- If a trial or subscription ended, a workspace Owner can subscribe in **Billing**.
+
+## Version conflict when writing
+
+For [`overwrite-unread`](/docs/errors#overwrite-unread), pass the earlier read's `version` in `base`, keyed by path. For example, use `{ "notes/plan.md": "<id>.<n>" }`.
+
+A read inside the same `exec` command takes precedence over `base` and can replace newer edits. After appending, reread the file before replacing it.
+
+| Result | Next step |
+| --- | --- |
+| [`brain-changed`](/docs/errors#brain-changed) | Another edit arrived during the command. Run it again. |
+| [`base-unreadable`](/docs/errors#base-unreadable) | Read the file again and use its current `version`. |
+| `duplicateOf` | The command already ran. Use `rerun: true` only if you want to apply it twice. |
+
+## Busy or unavailable
+
+Check whether the change went through before retrying. If [`brain-busy`](/docs/errors#brain-busy) says nothing ran, retry shortly.
+
+For [`api-unavailable`](/docs/errors#api-unavailable) or [`rate-limited`](/docs/errors#rate-limited), follow the suggested retry delay.
+
+## After updating from an older app
+
+If an upload appeared to fail, check whether the brain already exists in the workspace. If it does, [finish connecting the folder](/docs/migrate/v0-to-v1#confirm-the-upload) instead of creating another brain.
+
+## Report a bug
+
+- **In the desktop app:** choose **Help > Report a bug…** (`Cmd+Shift+D` or `Ctrl+Shift+D`), or run **Report a bug** from the command palette. The report goes to the OpenKnowledge team.
+- **By email:** write to [support@openknowledge.com](mailto:support@openknowledge.com).
+
+Include the AI tool, what you asked it to do and the [error code](/docs/errors) and message. If you called MCP directly, include the response's `x-request-id` so the team can find the call.
+
+## Earlier error names
+
+See the migration guide for [earlier CLI commands and flags](/docs/migrate/v0-to-v1#earlier-names) and [API and error name changes](/docs/migrate/v0-to-v1#http-api-and-custom-client-changes).

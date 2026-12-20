@@ -2,7 +2,8 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { afterEach, describe, expect, test } from 'vitest';
-import { createInspectableServer, createMultiClientContext, pollUntil } from './test-harness';
+import { createMultiClientContext } from './renderer-harness.test-helper';
+import { createInspectableServer, movePathRequest, pollUntil } from './test-harness';
 
 const SOURCE_CONTENT = `# Source Doc
 
@@ -34,11 +35,11 @@ describe('T8: Managed-rename with populated target', () => {
     writeFileSync(join(server.contentDir, 'source-doc.md'), SOURCE_CONTENT, 'utf-8');
     writeFileSync(join(server.contentDir, 'target-doc.md'), TARGET_CONTENT, 'utf-8');
 
-    await wait(300);
+    await server.settleLocalFiles();
 
     const ctx = await createMultiClientContext({
       server,
-      docName: 'target-doc',
+      documentPath: 'target-doc.md',
       clientCount: 1,
     });
     cleanups.push(() => ctx.cleanup());
@@ -60,20 +61,16 @@ describe('T8: Managed-rename with populated target', () => {
     const preText = preDoc.getText('source').toString();
     const preClientIdSize = preDoc.store.clients.size;
 
-    const res = await fetch(`http://127.0.0.1:${server.port}/api/rename-path`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        kind: 'file',
-        fromPath: 'source-doc',
-        toPath: 'target-doc',
-      }),
+    const res = await movePathRequest(server.port, {
+      kind: 'file',
+      fromPath: 'source-doc.md',
+      toPath: 'target-doc.md',
     });
 
     expect(res.status).toBe(409);
     const body = (await res.json()) as Record<string, unknown>;
-    expect(body.type).toBe('urn:ok:error:doc-already-exists');
-    expect(String(body.title)).toContain('already exists');
+    expect(body.code).toBe('DOCUMENT_ALREADY_EXISTS');
+    expect(String(body.message)).toContain('already exists');
 
     await wait(500);
 

@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import * as Y from 'yjs';
 import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
 import {
+  awaitConvergedServerText,
   createTestClients,
   createTestServer,
   pollUntil,
@@ -33,7 +34,10 @@ const LAZY_SLICE = '- Third bullet\n**Trigger to revisit:**';
 
 const CANONICAL_DOC = '# Keystroke granularity\n\nA plain paragraph.\n';
 
-async function captureHealthEvents(docName: string, fn: () => Promise<void>): Promise<string[]> {
+async function captureHealthEvents(
+  documentPath: string,
+  fn: () => Promise<void>,
+): Promise<string[]> {
   const origWarn = console.warn;
   const lines: string[] = [];
   console.warn = ((...args: unknown[]) => {
@@ -45,7 +49,7 @@ async function captureHealthEvents(docName: string, fn: () => Promise<void>): Pr
   } finally {
     console.warn = origWarn;
   }
-  return lines.filter((l) => HEALTH_EVENT_RE.test(l) && l.includes(docName));
+  return lines.filter((l) => HEALTH_EVENT_RE.test(l) && l.includes(documentPath));
 }
 
 async function typeNewParagraph(client: TestClient, text: string, gapMs: number): Promise<void> {
@@ -89,7 +93,7 @@ async function seedLazyDoc(client: TestClient): Promise<void> {
     client.ytext.insert(0, LAZY_DOC);
   });
   await pollUntil(() => client.ytext.toString().includes('Trigger to revisit'), 5000);
-  await wait(500);
+  await awaitConvergedServerText(server, client);
 }
 
 describe('keystroke granularity: resting beyond-tolerance docs', () => {
@@ -97,7 +101,7 @@ describe('keystroke granularity: resting beyond-tolerance docs', () => {
     const clients = await createTestClients(server.port, { count: 1 });
     try {
       await seedLazyDoc(clients[0]);
-      const events = await captureHealthEvents(clients[0].docName, async () => {
+      const events = await captureHealthEvents(clients[0].documentPath, async () => {
         await typeNewParagraph(clients[0], 'Vetted live typing.', 30);
         await pollUntil(() => clients[0].ytext.toString().includes('Vetted live typing.'), 5000);
         await wait(600);
@@ -113,7 +117,7 @@ describe('keystroke granularity: resting beyond-tolerance docs', () => {
     const clients = await createTestClients(server.port, { count: 1 });
     try {
       await seedLazyDoc(clients[0]);
-      const events = await captureHealthEvents(clients[0].docName, async () => {
+      const events = await captureHealthEvents(clients[0].documentPath, async () => {
         await typeNewParagraph(clients[0], 'burst typed words here.', 0);
         await pollUntil(
           () => clients[0].ytext.toString().includes('burst typed words here.'),
@@ -133,7 +137,7 @@ describe('keystroke granularity: resting beyond-tolerance docs', () => {
     try {
       await seedLazyDoc(clients[0]);
       await pollUntil(() => clients[1].ytext.toString().includes('Trigger to revisit'), 5000);
-      const events = await captureHealthEvents(clients[0].docName, async () => {
+      const events = await captureHealthEvents(clients[0].documentPath, async () => {
         await Promise.all([
           typeNewParagraph(clients[0], 'peer one typed this sentence.', 25),
           typeNewParagraph(clients[1], 'peer two typed another one.', 35),
@@ -167,7 +171,7 @@ describe('keystroke granularity: resting beyond-tolerance docs', () => {
       if (!target) return;
       const offset = plainText(target).indexOf('immediately');
       expect(offset).toBeGreaterThan(-1);
-      const events = await captureHealthEvents(clients[0].docName, async () => {
+      const events = await captureHealthEvents(clients[0].documentPath, async () => {
         for (const [i, ch] of Array.from('INS ').entries()) {
           if (i > 0) await wait(25);
           clients[0].doc.transact(() => {
@@ -193,8 +197,8 @@ describe('keystroke granularity: canonical docs (controls)', () => {
         clients[0].ytext.insert(0, CANONICAL_DOC);
       });
       await pollUntil(() => clients[0].ytext.toString().includes('plain paragraph'), 5000);
-      await wait(400);
-      const events = await captureHealthEvents(clients[0].docName, async () => {
+      await awaitConvergedServerText(server, clients[0]);
+      const events = await captureHealthEvents(clients[0].documentPath, async () => {
         for (const literal of ['**bold**', '| pipe | row |', '<br />']) {
           await typeNewParagraph(clients[0], literal, 0);
         }
@@ -218,8 +222,8 @@ describe('keystroke granularity: canonical docs (controls)', () => {
         clients[0].ytext.insert(0, md);
       });
       await pollUntil(() => clients[0].ytext.toString().includes('| b |'), 5000);
-      await wait(400);
-      const events = await captureHealthEvents(clients[0].docName, async () => {
+      await awaitConvergedServerText(server, clients[0]);
+      const events = await captureHealthEvents(clients[0].documentPath, async () => {
         for (let i = 0; i < '| b |\n'.length; i++) {
           await wait(20);
           clients[0].doc.transact(() => {

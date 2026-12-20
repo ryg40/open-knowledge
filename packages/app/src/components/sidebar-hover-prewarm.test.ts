@@ -1,4 +1,3 @@
-import { setTimeout as wait } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { getCollector } from '../lib/perf/collector';
 import { __peekPrewarmRecord, __resetPrewarmCorrelation } from './prewarm-correlation';
@@ -9,6 +8,7 @@ import {
 } from './sidebar-hover-prewarm';
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   __resetSidebarHoverPrewarmForTests();
   __resetPrewarmCorrelation();
   getCollector()?.reset();
@@ -16,26 +16,27 @@ beforeEach(() => {
 afterEach(() => {
   __resetSidebarHoverPrewarmForTests();
   __resetPrewarmCorrelation();
+  vi.useRealTimers();
 });
 
 describe('sidebar-hover-prewarm (review Major #7 + V2 FR12 Option G)', () => {
   test('hover → prewarm fires after 80ms intent window', async () => {
-    const prewarm = vi.fn((docName: string): string | null => {
-      expect(docName).toBe('doc-a');
+    const prewarm = vi.fn((documentPath: string): string | null => {
+      expect(documentPath).toBe('doc-a');
       return null;
     });
     scheduleHoverPrewarm('doc-a', prewarm);
     expect(prewarm).not.toHaveBeenCalled();
-    await wait(120);
+    vi.advanceTimersByTime(120);
     expect(prewarm).toHaveBeenCalledTimes(1);
   });
 
   test('quick mouse trail (dismiss before 80ms) fires no prewarm', async () => {
     const prewarm = vi.fn((): string | null => null);
     scheduleHoverPrewarm('doc-a', prewarm);
-    await wait(30);
+    vi.advanceTimersByTime(30);
     cancelHoverPrewarm('doc-a');
-    await wait(120);
+    vi.advanceTimersByTime(120);
     expect(prewarm).not.toHaveBeenCalled();
   });
 
@@ -49,22 +50,22 @@ describe('sidebar-hover-prewarm (review Major #7 + V2 FR12 Option G)', () => {
   test('already-prewarmed doc does not re-fire', async () => {
     const prewarm = vi.fn(() => null);
     scheduleHoverPrewarm('doc-b', prewarm);
-    await wait(120);
+    vi.advanceTimersByTime(120);
     expect(prewarm).toHaveBeenCalledTimes(1);
     scheduleHoverPrewarm('doc-b', prewarm);
-    await wait(120);
+    vi.advanceTimersByTime(120);
     expect(prewarm).toHaveBeenCalledTimes(1);
   });
 
   test('successful prewarm emits ok/sidebar/prewarm-success and records the correlation seed', async () => {
     const prewarm = vi.fn(() => 'pool-event-x');
     scheduleHoverPrewarm('doc-c', prewarm);
-    await wait(120);
+    vi.advanceTimersByTime(120);
     expect(prewarm).toHaveBeenCalledTimes(1);
     const successMark = getCollector()
       ?.marks.toArray()
       .find((m) => m.name === 'ok/sidebar/prewarm-success');
-    expect(successMark?.properties?.docName).toBe('doc-c');
+    expect(successMark?.properties?.documentPath).toBe('doc-c');
     expect(successMark?.properties?.poolEventId).toBe('pool-event-x');
     expect(typeof successMark?.properties?.t).toBe('number');
     expect(__peekPrewarmRecord('doc-c')?.poolEventId).toBe('pool-event-x');
@@ -73,7 +74,7 @@ describe('sidebar-hover-prewarm (review Major #7 + V2 FR12 Option G)', () => {
   test('null poolEventId from prewarm callback is treated as failure (no success mark)', async () => {
     const prewarm = vi.fn(() => null);
     scheduleHoverPrewarm('doc-d', prewarm);
-    await wait(120);
+    vi.advanceTimersByTime(120);
     expect(prewarm).toHaveBeenCalledTimes(1);
     const successMark = getCollector()
       ?.marks.toArray()
@@ -95,17 +96,18 @@ describe('sidebar-hover-prewarm (review Major #7 + V2 FR12 Option G)', () => {
     process.on('unhandledRejection', onError);
     try {
       scheduleHoverPrewarm('doc-throw', prewarm);
-      await wait(120);
+      vi.advanceTimersByTime(120);
       expect(prewarm).toHaveBeenCalledTimes(1);
       const failMark = getCollector()
         ?.marks.toArray()
         .find((m) => m.name === 'ok/sidebar/prewarm-failed');
-      expect(failMark?.properties?.docName).toBe('doc-throw');
+      expect(failMark?.properties?.documentPath).toBe('doc-throw');
       expect(failMark?.properties?.message).toBe(failureMessage);
       const successMark = getCollector()
         ?.marks.toArray()
         .find(
-          (m) => m.name === 'ok/sidebar/prewarm-success' && m.properties?.docName === 'doc-throw',
+          (m) =>
+            m.name === 'ok/sidebar/prewarm-success' && m.properties?.documentPath === 'doc-throw',
         );
       expect(successMark).toBeUndefined();
       expect(__peekPrewarmRecord('doc-throw')).toBeUndefined();

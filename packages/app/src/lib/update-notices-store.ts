@@ -1,13 +1,23 @@
+import { useSyncExternalStore } from 'react';
 import {
   addSchemaIncompatibilityNotice,
   attachUpdateSubscribers,
+  type DownloadProgress,
+  type ReadyUpdate,
   type UpdateNotice,
 } from '@/components/UpdateNotices.shared';
-import { isSubscribeCombinedEligible, subscribeCardStore } from '@/lib/subscribe-card-store';
+import { createHostCount } from '@/lib/host-count';
 
 let notices: UpdateNotice[] = [];
 const listeners = new Set<() => void>();
 let attached = false;
+// precedent #project-scope-as-one-unit app-wide: the update this app has downloaded belongs to the app, not to the open project.
+let readyUpdate: ReadyUpdate | null = null;
+// precedent #project-scope-as-one-unit app-wide: the app's own update download belongs to the app, not to the open project.
+let downloadProgress: DownloadProgress | null = null;
+const progressListeners = new Set<() => void>();
+// precedent #project-scope-as-one-unit app-wide: counts mounted update-notice toasters, which unmount with their window's app header.
+const noticeToastHosts = createHostCount<null>();
 
 function notify(): void {
   for (const l of listeners) l();
@@ -43,16 +53,77 @@ export function subscribeToNotices(listener: () => void): () => void {
   };
 }
 
+function setReadyUpdate(next: ReadyUpdate | null): void {
+  readyUpdate = next;
+  notify();
+}
+
+function setDownloadProgress(next: DownloadProgress | null): void {
+  if (next?.percent === downloadProgress?.percent && next?.version === downloadProgress?.version)
+    return;
+  downloadProgress = next;
+  for (const l of progressListeners) l();
+}
+
+function subscribeToDownloadProgress(listener: () => void): () => void {
+  progressListeners.add(listener);
+  return () => {
+    progressListeners.delete(listener);
+  };
+}
+
+function readDownloadProgress(): DownloadProgress | null {
+  return downloadProgress;
+}
+
+export function useDownloadProgress(): DownloadProgress | null {
+  return useSyncExternalStore(
+    subscribeToDownloadProgress,
+    readDownloadProgress,
+    readDownloadProgress,
+  );
+}
+
+export function hostUpdateNoticeToasts(): () => void {
+  return noticeToastHosts.host(null);
+}
+
+function subscribeToReadyUpdate(listener: () => void): () => void {
+  const stopNotices = subscribeToNotices(listener);
+  const stopHosts = noticeToastHosts.subscribe(listener);
+  return () => {
+    stopNotices();
+    stopHosts();
+  };
+}
+
+function readRelaunchableUpdate(): ReadyUpdate | null {
+  return noticeToastHosts.hosted(null) ? readyUpdate : null;
+}
+
+export function useReadyUpdate(): ReadyUpdate | null {
+  return useSyncExternalStore(
+    subscribeToReadyUpdate,
+    readRelaunchableUpdate,
+    readRelaunchableUpdate,
+  );
+}
+
 export function installUpdateNoticesBridge(): void {
   if (attached) return;
   if (typeof window === 'undefined') return;
   const bridge = window.okDesktop;
   if (!bridge) return;
   attached = true;
-  attachUpdateSubscribers(bridge, addNotice, dismissNotice, undefined, {
-    isEligible: (version) => isSubscribeCombinedEligible(subscribeCardStore.getSnapshot(), version),
-    onShown: (version) => subscribeCardStore.recordShown(version),
-  });
+  if (bridge.config?.updateEligibility !== 'self-managed')
+    attachUpdateSubscribers(
+      bridge,
+      addNotice,
+      dismissNotice,
+      undefined,
+      setReadyUpdate,
+      setDownloadProgress,
+    );
   bridge.state.query().then(
     (snapshot) => {
       if (snapshot.schemaIncompatibility) {

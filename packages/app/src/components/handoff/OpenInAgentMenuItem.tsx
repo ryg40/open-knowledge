@@ -1,79 +1,35 @@
 // oxlint-disable ok/no-physical-direction-utility -- pre-rule backlog — physical margin/padding/inset utilities predate the rule; drain by swapping ml/mr → ms/me, pl/pr → ps/pe, left/right → start/end, then deleting this line. See https://github.com/inkeep/open-knowledge/blob/main/lint-plugins/ok-rules/README.md#no-physical-direction-utility
 
-import type { InstallState, TargetData } from '@inkeep/open-knowledge-core/handoff';
-import {
-  AGENT_ICON_COLORS,
-  AGENT_ICON_COLORS_DARK,
-} from '@inkeep/open-knowledge-core/utils/identity';
+import type { InstallState, TargetData } from '@inkeep/openknowledge-core/handoff';
+import { iconFromClientName } from '@inkeep/openknowledge-core/utils/identity';
 import { t } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react/macro';
-import { useTheme } from 'next-themes';
-import type { CSSProperties, ReactNode, SVGProps } from 'react';
-import { AntigravityIcon } from '@/components/icons/antigravity';
-import { ClaudeIcon } from '@/components/icons/claude';
-import { CodexBrandIcon } from '@/components/icons/codex';
-import { CopilotIcon } from '@/components/icons/copilot';
-import { CursorIcon } from '@/components/icons/cursor';
-import { HermesIcon } from '@/components/icons/hermes';
-import { OpenClawIcon } from '@/components/icons/openclaw';
-import { OpenCodeIcon } from '@/components/icons/opencode';
-import { PiIcon } from '@/components/icons/pi';
+import type { ReactNode, SVGProps } from 'react';
+import { NamedAgentIcon } from '@/components/icons/AgentIcon';
+import AntigravityIcon from '@/components/icons/antigravity.svg?react';
 import {
+  DropdownMenuGroup,
   DropdownMenuItem,
   DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuSub,
   DropdownMenuSubContent,
   DropdownMenuSubTrigger,
-} from '@/components/ui/dropdown-menu';
+} from '@/components/ui/base-dropdown-menu';
 import { openExternal as defaultOpenExternal } from '@/lib/handoff/open-external';
-import { cn } from '@/lib/utils';
-
-const TARGET_ICON_KEY: Record<TargetData['id'], string> = {
-  'claude-cowork': 'claude',
-  'claude-code': 'claude',
-  codex: 'openai',
-  cursor: 'cursor',
-  copilot: 'github',
-  opencode: 'opencode',
-  pi: 'pi',
-  antigravity: 'antigravity',
-  openclaw: 'openclaw',
-  hermes: 'hermes',
-};
 
 export function TargetIcon({
   id,
-  style,
-  className,
   ...props
 }: { id: TargetData['id'] } & SVGProps<SVGSVGElement>): ReactNode {
-  const { resolvedTheme } = useTheme();
-  const iconKey = TARGET_ICON_KEY[id];
-  const isDark = resolvedTheme === 'dark';
-  const brandColor = iconKey
-    ? ((isDark ? AGENT_ICON_COLORS_DARK[iconKey] : undefined) ?? AGENT_ICON_COLORS[iconKey])
-    : undefined;
-  const mergedStyle = brandColor
-    ? ({ ...style, '--ok-brand-color': brandColor } as CSSProperties)
-    : style;
-  const mergedClass = cn(brandColor && '[&_*]:![color:var(--ok-brand-color)]', className);
-  if (id === 'claude-cowork' || id === 'claude-code')
-    return <ClaudeIcon style={mergedStyle} className={mergedClass} {...props} />;
-  if (id === 'codex')
-    return <CodexBrandIcon style={mergedStyle} className={mergedClass} {...props} />;
-  if (id === 'cursor') return <CursorIcon style={mergedStyle} className={mergedClass} {...props} />;
-  if (id === 'copilot')
-    return <CopilotIcon style={mergedStyle} className={mergedClass} {...props} />;
-  if (id === 'opencode')
-    return <OpenCodeIcon style={mergedStyle} className={mergedClass} {...props} />;
-  if (id === 'pi') return <PiIcon style={mergedStyle} className={mergedClass} {...props} />;
-  if (id === 'antigravity')
-    return <AntigravityIcon style={mergedStyle} className={mergedClass} {...props} />;
-  if (id === 'openclaw')
-    return <OpenClawIcon style={mergedStyle} className={mergedClass} {...props} />;
-  if (id === 'hermes') return <HermesIcon style={mergedStyle} className={mergedClass} {...props} />;
-  return null;
+  if (id === 'antigravity') return <AntigravityIcon {...props} />;
+  return <NamedAgentIcon agentName={id} {...props} />;
+}
+
+export function targetIconMark(id: string): string {
+  if (id === 'antigravity') return id;
+  const icon = iconFromClientName(id);
+  return icon === 'bot' ? id : icon;
 }
 
 interface RowAffordance {
@@ -153,7 +109,7 @@ export function OpenInAgentMenuItem(props: OpenInAgentMenuItemProps): ReactNode 
   if (rowState.enabled) {
     return (
       <DropdownMenuItem
-        onSelect={onSelect}
+        onClick={onSelect}
         data-testid={`open-in-agent-item-${target.id}`}
         aria-label={t`Open with AI ${targetDisplayName}`}
       >
@@ -206,15 +162,17 @@ export function OpenInAgentMenuItem(props: OpenInAgentMenuItemProps): ReactNode 
         className="min-w-[260px]"
         data-testid={`open-in-agent-submenu-${target.id}`}
       >
-        <DropdownMenuLabel
-          className="font-normal text-muted-foreground text-xs"
-          data-testid={`open-in-agent-message-${target.id}`}
-        >
-          {rowState.tooltip.message}
-        </DropdownMenuLabel>
+        <DropdownMenuGroup>
+          <DropdownMenuLabel
+            className="font-normal text-muted-foreground text-xs"
+            data-testid={`open-in-agent-message-${target.id}`}
+          >
+            {rowState.tooltip.message}
+          </DropdownMenuLabel>
+        </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <DropdownMenuItem
-          onSelect={handleInstallClick}
+          onClick={handleInstallClick}
           data-testid={`open-in-agent-install-${target.id}`}
         >
           <span>{rowState.tooltip.installAction.label}</span>

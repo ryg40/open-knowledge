@@ -1,8 +1,7 @@
-import { stripMdExt } from '../constants/cc1.ts';
 import { SUPPORTED_DOC_EXTENSIONS } from '../constants/doc-extensions.ts';
 
 export interface ResolvedInternalHref {
-  docName: string;
+  documentPath: string;
   anchor: string | null;
 }
 
@@ -26,11 +25,28 @@ export function decodeHrefPathSegment(segment: string): string {
   return decoded;
 }
 
+export function decodeHrefAnchor(anchor: string): string {
+  try {
+    return decodeURIComponent(anchor);
+  } catch {
+    return anchor;
+  }
+}
+
 export function encodeHrefPathSegment(segment: string): string {
   if (segment === '.' || segment === '..') return segment;
   return encodeURIComponent(segment).replace(
     /[!'()*]/g,
     (char) => `%${char.codePointAt(0)?.toString(16).toUpperCase()}`,
+  );
+}
+
+const MEDIA_SRC_ALTERED_CHARACTER = /[\p{Cc}%#?"&]|^ +| +$/gu;
+
+export function encodeMediaSrcPathSegment(segment: string): string {
+  if (segment.includes('\\')) return segment;
+  return segment.replace(MEDIA_SRC_ALTERED_CHARACTER, (run) =>
+    [...run].map((character) => encodeURIComponent(character)).join(''),
   );
 }
 
@@ -42,9 +58,9 @@ export function decodeHrefPath(path: string): string {
   return path.split('/').map(decodeHrefPathSegment).join('/');
 }
 
-export function resolveInternalHref(
+export function resolveInternalHrefPath(
   href: string,
-  sourceDocName: string,
+  sourceDocumentPath: string,
 ): ResolvedInternalHref | null {
   const trimmed = href.trim();
   if (!trimmed) return null;
@@ -70,15 +86,13 @@ export function resolveInternalHref(
   const effectivePath = isRootRelative ? cleanPath.slice(1) : cleanPath;
   const dirParts = isRootRelative
     ? []
-    : sourceDocName.includes('/')
-      ? sourceDocName.split('/').slice(0, -1)
+    : sourceDocumentPath.includes('/')
+      ? sourceDocumentPath.split('/').slice(0, -1)
       : [];
 
   const segments = effectivePath.split('/');
-  const lastSegmentIndex = segments.length - 1;
   for (let i = 0; i < segments.length; i++) {
-    let seg = decodeHrefPathSegment(segments[i] ?? '');
-    if (i === lastSegmentIndex) seg = stripMdExt(seg);
+    const seg = decodeHrefPathSegment(segments[i] ?? '');
     if (seg === '..') {
       if (dirParts.length === 0) return null;
       dirParts.pop();
@@ -88,5 +102,5 @@ export function resolveInternalHref(
   }
 
   if (dirParts.length === 0) return null;
-  return { docName: dirParts.join('/'), anchor: anchor || null };
+  return { documentPath: dirParts.join('/'), anchor: anchor || null };
 }

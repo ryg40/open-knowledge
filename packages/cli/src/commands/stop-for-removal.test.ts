@@ -17,8 +17,9 @@ import {
   isProcessAlive,
   lockFilePath,
   type ProcessStart,
+  processStartToken,
   scanLockProcesses,
-} from '@inkeep/open-knowledge-server';
+} from '@inkeep/openknowledge-server';
 import pino from 'pino';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import {
@@ -26,6 +27,7 @@ import {
   processStartTokenOffsetFromOs,
   readProcessStartFromOs,
 } from '../../../../test-support/os-process-start.test-helper.ts';
+import { outsideTempDir } from '../../../../test-support/temp-dir.test-helper.ts';
 import * as cliLogger from '../cli-logger.ts';
 import { type HolderProcessStartOptions, readHolderProcessStart } from './holder-process-start.ts';
 import { runRemoval } from './removal-plan.ts';
@@ -169,7 +171,7 @@ describe('stopServerForRemoval', () => {
     return child;
   }
 
-  test('recovers a dead PID-only lock for deinit', async () => {
+  test('recovers a dead PID-only lock for folder cleanup', async () => {
     writeFileSync(lockFilePath(dir, 'server'), JSON.stringify({ pid: 4242 }));
     expect(await stopServerForRemoval(dir, { isAlive: () => false })).toMatchObject({
       stopped: 0,
@@ -254,7 +256,7 @@ describe('stopServerForRemoval', () => {
   });
 
   test.each([undefined, 0, 1, '123'])(
-    'retains foreign ownership with unusable PID %j for deinit and global-only removal',
+    'retains foreign ownership with unusable PID %j for folder cleanup and global-only removal',
     async (pid) => {
       const raw = JSON.stringify({ pid, machineId: 'not-this-machine' });
       writeFileSync(lockFilePath(dir, 'server'), raw);
@@ -270,7 +272,7 @@ describe('stopServerForRemoval', () => {
         await stopServerForRemoval(dir, {
           isAlive,
           scanProcesses,
-          preserveProjectState: true,
+          preserveBrainState: true,
         }),
       ).toMatchObject({
         stopped: 0,
@@ -292,12 +294,12 @@ describe('stopServerForRemoval', () => {
     );
   });
 
-  test('retains a foreign project while allowing local-only cleanup after process inspection', async () => {
+  test('retains a foreign brain while allowing local-only cleanup after process inspection', async () => {
     const raw = JSON.stringify({ pid: 99999999, hostname: 'remote-host' });
     writeFileSync(lockFilePath(dir, 'server'), raw);
     const scanProcesses = vi.fn(async () => ({ candidates: [], unavailable: [] }));
     expect(
-      await stopServerForRemoval(dir, { preserveProjectState: true, scanProcesses }),
+      await stopServerForRemoval(dir, { preserveBrainState: true, scanProcesses }),
     ).toMatchObject({
       stopped: 0,
       failed: [],
@@ -307,14 +309,14 @@ describe('stopServerForRemoval', () => {
     expect(readFileSync(lockFilePath(dir, 'server'), 'utf8')).toBe(raw);
   });
 
-  test('cannot skip a foreign project when local process inspection is unavailable', async () => {
+  test('cannot skip a foreign brain when local process inspection is unavailable', async () => {
     writeFileSync(
       lockFilePath(dir, 'server'),
       JSON.stringify({ pid: 99999999, hostname: 'remote-host' }),
     );
     await expect(
       stopServerForRemoval(dir, {
-        preserveProjectState: true,
+        preserveBrainState: true,
         scanProcesses: async () => ({ candidates: [], unavailable: ['ps unavailable'] }),
       }),
     ).rejects.toThrow('ps unavailable');
@@ -409,7 +411,7 @@ describe('stopServerForRemoval', () => {
       `The start of process ${pid} cannot be compared with the start recorded in ${lockPath}, so it cannot be confirmed as the server that wrote the lock; ` +
         'it was not signalled. ' +
         `Before ending process ${pid} yourself, confirm that it is an OpenKnowledge server. ` +
-        `Once you have confirmed no OpenKnowledge server is running for this project, remove ${lockPath} and retry cleanup.`,
+        `Once you have confirmed no OpenKnowledge server is running for this brain, remove ${lockPath} and retry cleanup.`,
     );
     expect(isProcessAlive(pid)).toBe(true);
     expect(warnings).toContainEqual(
@@ -463,7 +465,7 @@ describe('stopServerForRemoval', () => {
       );
       expect(error?.message).toContain(expected);
       expect(error?.message).toContain(`remove ${lockFilePath(dir, 'server')} and retry cleanup.`);
-      expect(error?.message).not.toContain('--force');
+      expect(outsideTempDir(error?.message)).not.toContain('--force');
       expect(isProcessAlive(pid)).toBe(true);
       expect(warnings).toEqual([
         expect.objectContaining({
@@ -480,7 +482,7 @@ describe('stopServerForRemoval', () => {
     },
   );
 
-  test('without a CLI logger, as the desktop removes a project, the refusal points at no log', async () => {
+  test('without a CLI logger, as the desktop removes a brain, the refusal points at no log', async () => {
     vi.spyOn(cliLogger, 'getCliLogger').mockReturnValue(undefined);
     await startServer(`
       process.send('ready');
@@ -499,8 +501,8 @@ describe('stopServerForRemoval', () => {
       (err: unknown) => err as Error,
     );
     expect(error?.message).toContain('Could not read when process');
-    expect(error?.message).not.toContain('recorded in');
-    expect(error?.message).not.toContain('~/.ok/logs');
+    expect(outsideTempDir(error?.message)).not.toContain('recorded in');
+    expect(outsideTempDir(error?.message)).not.toContain('~/.openknowledge/logs');
   });
 
   test('records the native identity failure cause in the CLI log, never in the refusal a user reads', async () => {
@@ -530,8 +532,8 @@ describe('stopServerForRemoval', () => {
       ],
     });
     expect(error?.message).toContain(lockFilePath(dir, 'server'));
-    expect(error?.message).not.toContain('OpenProcess: os error 5');
-    expect(error?.message).toContain('recorded in the CLI log under ~/.ok/logs');
+    expect(outsideTempDir(error?.message)).not.toContain('OpenProcess: os error 5');
+    expect(error?.message).toContain('recorded in the CLI log under ~/.openknowledge/logs');
   });
 
   test.each([
@@ -564,7 +566,7 @@ describe('stopServerForRemoval', () => {
       );
       expect(error?.message).toContain(expected);
       expect(isProcessAlive(pid)).toBe(true);
-      expect(error?.message).not.toContain(absent);
+      expect(outsideTempDir(error?.message)).not.toContain(absent);
     },
   );
 
@@ -584,8 +586,8 @@ describe('stopServerForRemoval', () => {
       `it was not signalled. Before ending process ${pid} yourself, confirm that it is an OpenKnowledge server.`,
     );
     expect(isProcessAlive(pid)).toBe(true);
-    expect(error?.message).not.toContain('Reinstall OpenKnowledge');
-    expect(error?.message).not.toContain('refused the query');
+    expect(outsideTempDir(error?.message)).not.toContain('Reinstall OpenKnowledge');
+    expect(outsideTempDir(error?.message)).not.toContain('refused the query');
   });
 
   test('does not prescribe a reinstall when the component loaded and the OS refused the query', async () => {
@@ -683,7 +685,7 @@ describe('stopServerForRemoval', () => {
     );
     expect(error?.message).toContain('Could not read when process');
     expect(isProcessAlive(pid)).toBe(true);
-    expect(error?.message).not.toContain('~/.ok/logs');
+    expect(error?.message).not.toContain('~/.openknowledge/logs');
     expect(warnings[0]).not.toHaveProperty('nativeFailures');
   });
 
@@ -930,7 +932,7 @@ describe('stopServerForRemoval', () => {
       `The server lock at ${lockPath} records neither a machine ID nor a process start, as locks written by version 0.25.0 and earlier do, so process ${pid} cannot be confirmed as the server that wrote it; ` +
         'it was not signalled. ' +
         `Before ending process ${pid} yourself, confirm that it is an OpenKnowledge server. ` +
-        `Once you have confirmed no OpenKnowledge server is running for this project, remove ${lockPath} and retry cleanup.`,
+        `Once you have confirmed no OpenKnowledge server is running for this brain, remove ${lockPath} and retry cleanup.`,
     );
     expect(isProcessAlive(pid)).toBe(true);
   });
@@ -1003,7 +1005,6 @@ describe('stopServerForRemoval', () => {
       writeFileSync(statePath, 'must survive');
       const outcome = await runRemoval(
         {
-          scope: 'deinit',
           ops: [
             { kind: 'stop-server', group: 'project', label: 'Stop server', lockDir: dir },
             { kind: 'remove-path', group: 'project', label: 'Remove state', path: statePath },
@@ -1051,4 +1052,51 @@ describe('stopServerForRemoval', () => {
       expect(scanProcesses).not.toHaveBeenCalled();
     },
   );
+
+  test('preserves another edition’s live server during global uninstall and refuses explicit folder cleanup without signalling it', async () => {
+    const pid = await startServer(`
+      process.send('ready');
+      setInterval(() => {}, 1000);
+    `);
+    const processStart = processStartToken(readHolderProcessStart(pid));
+    expect(processStart).toBeDefined();
+    const lockPath = lockFilePath(dir, 'server');
+    const existing = JSON.parse(readFileSync(lockPath, 'utf8')) as Record<string, unknown>;
+    writeFileSync(
+      lockPath,
+      JSON.stringify({
+        ...existing,
+        channel: 'beta',
+        processStart,
+      }),
+    );
+    vi.stubEnv('OPENKNOWLEDGE_CHANNEL', 'oss');
+    try {
+      expect(
+        await stopServerForRemoval(dir, {
+          preserveBrainState: true,
+          timeoutMs: 200,
+          pollIntervalMs: 10,
+        }),
+      ).toMatchObject({
+        stopped: 0,
+        failed: [],
+        skipped: expect.stringContaining('OpenKnowledge Beta'),
+      });
+      expect(isProcessAlive(pid)).toBe(true);
+      expect(existsSync(lockPath)).toBe(true);
+
+      await expect(
+        stopServerForRemoval(dir, {
+          preserveBrainState: false,
+          timeoutMs: 200,
+          pollIntervalMs: 10,
+        }),
+      ).rejects.toThrow('OpenKnowledge Beta');
+      expect(isProcessAlive(pid)).toBe(true);
+      expect(existsSync(lockPath)).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

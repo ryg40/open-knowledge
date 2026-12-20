@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { afterEach, describe, expect, test } from 'vitest';
-import { ProviderPool } from '../../src/editor/provider-pool';
+import { ProviderPool } from '../../src/editor/provider-pool.test-helper';
 import {
   assertBridgeInvariant,
   clientIdsInDoc,
@@ -11,6 +11,7 @@ import {
   pollUntil,
   seedPoolServerInstanceId,
   serializeFragment,
+  withServerRestart,
 } from './test-harness';
 
 const FIXTURE = `# T10 source-mode fixture
@@ -47,15 +48,20 @@ describe('T10: Y.Text (source-mode) duplication on restart', () => {
     cleanups.push(() => pool.dispose());
     await seedPoolServerInstanceId(server, pool);
 
-    pool.open('test-doc');
-    pool.setActive('test-doc');
+    pool.open('test-doc.md');
+    pool.setActive('test-doc.md');
     await pollUntil(() => pool.getActive()?.provider.isSynced === true, 10_000, 50);
     await pollUntil(() => pool.getActive()?.provider.unsyncedChanges === 0, 10_000, 50);
-    await wait(200);
 
     const firstProvider = pool.getActive()?.provider;
     if (!firstProvider) throw new Error('provider missing');
     const doc = firstProvider.document;
+    await pollUntil(
+      () => doc.getText('source').toString() === FIXTURE,
+      10_000,
+      50,
+      'T10 source-mode fixture in client Y.Text',
+    );
 
     const preYtext = doc.getText('source').toString();
     const preFrag = serializeFragment(doc.getXmlFragment('default'));
@@ -67,7 +73,9 @@ describe('T10: Y.Text (source-mode) duplication on restart', () => {
 
     const preClientIds = clientIdsInDoc(doc);
 
-    server = await server.killAndRestartOnSamePort({ downtimeMs: 500 });
+    server = await withServerRestart(pool.session.websocket, () =>
+      server.killAndRestartOnSamePort({ downtimeMs: 500 }),
+    );
     cleanups.unshift(() => server.shutdown());
 
     await pollUntil(() => pool.getActive()?.provider.isSynced === true, 10_000, 50);

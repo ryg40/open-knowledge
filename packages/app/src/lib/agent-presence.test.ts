@@ -1,4 +1,4 @@
-import type { AgentPresenceEntry } from '@inkeep/open-knowledge-core';
+import type { AgentPresenceEntry } from '@inkeep/openknowledge-core';
 import { describe, expect, test } from 'vitest';
 import {
   AGENT_PRESENCE_STALE_MS,
@@ -65,7 +65,7 @@ describe('pickAgentsForDoc', () => {
     expect(crossDoc).toEqual([{ agentId: 'uuid-B', entry: onBar }]);
   });
 
-  test('activeDocName === null puts all non-null-currentDoc agents in crossDoc', () => {
+  test('activePath === null puts all non-null-currentDoc agents in crossDoc', () => {
     const a = entry({ currentDoc: 'foo.md', ts: NOW });
     const b = entry({ currentDoc: 'bar.md', ts: NOW });
     const awareness = makeAwareness([{ agentPresence: { 'uuid-A': a, 'uuid-B': b } }]);

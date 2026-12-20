@@ -153,20 +153,24 @@ scripts/tenant/public-check.development	session-wording	7781bb6b0e837732eb4bcab5
 scripts/tenant/public-check.rules	account-path	52cdb3db6bf597f9e46aa67557b00bb759a9072f	Fixed container account path or the generic account-path detector.
 scripts/tenant/public-check.rules	session-wording	db3f4d3da670d85db5300a35f498b5dd7372ab62	Public product terminology, runtime reload mode or generic detector; not a session record.
 scripts/tenant/smoke.sh	account-path	1e4063b343af33c0c444701507fb87a81568c4fd	Fixed container account path or the generic account-path detector.
-scripts/tenant/update.mjs	url-host	5414d5efbbbc31921533b09764fd0cc22ac21279	Public upstream release-notes API; unauthenticated read only.
+scripts/tenant/update.mjs	url-host	52c7475fbd62763ede5f5a45ae1e5974c9273234	Public upstream release-notes API; unauthenticated read only.
 EXPLAINER.md	setup-product	503781b2feda71db66302c66059e0902f49bb373	Provenance of the Open Knowledge Format frontmatter names the generating program; not a setup choice.
 EXPLAINER.md	session-wording	9815872d888687332d6cf1a0973e60cf08445c46	Public product terminology, runtime reload mode or generic detector; not a session record.
 scripts/tenant/telemetry.baseline	session-wording	1aed431f55c84d6fe4a91a524f15dd51d2100a41	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
-scripts/tenant/telemetry.baseline	session-wording	3f3997cef0f4523c2da8a423b21ee22fa429b0a5	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
-scripts/tenant/telemetry.baseline	session-wording	fb5e3bc84bf13359323dfc82bfc765ba3b61980c	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
-scripts/tenant/telemetry.baseline	session-wording	ffeccb03a07b8d17276f842eda8dfc8800942bab	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
+scripts/tenant/telemetry.baseline	session-wording	6ec17d09486ab82ec48f644b0ae446c2f5d00d80	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
+scripts/tenant/telemetry.baseline	session-wording	db08596406af991cbbead7ef2ab0ac1622fdca3c	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
+scripts/tenant/telemetry.baseline	session-wording	7abcaea5984d1f66ff2fbad4586613994a9adf1f	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
+scripts/tenant/telemetry.baseline	session-wording	5481201e95bb239a186171b7edc5c3fe635653c4	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
+scripts/tenant/telemetry.baseline	session-wording	4b38016dd0fe80c339b8e92f2ea6add2d84ee87a	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
+scripts/tenant/telemetry.baseline	session-wording	e3a7809eb07caa32734bec05516f614fc82c7576	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
+scripts/tenant/telemetry.baseline	setup-product	d990defc5e6afc681997df1b245e201b2e8a312c	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
+scripts/tenant/telemetry.baseline	setup-product	7123c97f3686ac2eb766173fe2f999729f6328b9	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
+scripts/tenant/telemetry.baseline	setup-product	8eb3abdc090f9bb2094008c8f4b761ad2a05f3f3	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
 scripts/tenant/telemetry.baseline	setup-product	5bdf2227996524b445a5f2bc07396cb2cec91dc8	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
 scripts/tenant/telemetry.baseline	setup-product	88950a542726ce6aa25cb8111cfc3659e1a02d1d	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
 scripts/tenant/telemetry.baseline	setup-product	8c9d0b7db9b992cecb9630b27123c5690dfefa12	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
 scripts/tenant/telemetry.baseline	setup-product	8d336dfd6bf86e02852b41b9acba7b6711187f65	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
 scripts/tenant/telemetry.baseline	setup-product	a3dd0d62054549e521597ed318ebcb2bcd227953	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
-scripts/tenant/telemetry.baseline	setup-product	e6879dae5a35eb8e494d4a514dc66b62d05d3f7f	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
-scripts/tenant/telemetry.baseline	setup-product	34f9c3a691d56b89a5d0298ceeae43a811198609	Reviewed upstream source host count; the telemetry check records it without enabling that provider.
 scripts/tenant/telemetry.baseline	setup-product	f16d22fdc683927596a3604fae3ccd4fff124b99	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
 scripts/tenant/telemetry.baseline	setup-product	f5b39e5fed832fee1e47b52360bc37b0aa104311	Fact of the upstream source, listed for the telemetry check; not a setup choice or a session record.
 THIRD_PARTY_NOTICES.md	email	042e715da614edf2900d5721ecd0250134f94886	Package name and version of a patch in the generated notices; not an email address.
@@ -187,3 +191,73 @@ pnpm-workspace.yaml	email	8260691bbd31036eff0bda62b2f27c5470ef3165	Package name 
 pnpm-workspace.yaml	email	d6f19a6d3a673c7b6bf5cfa794aa1b2e97c7e09f	Package name and version of a patch file; not an email address.
 pnpm-workspace.yaml	email	f8805e051ff46e89c6c49751b7761c159dfe1ee9	Package name and version of a patch file; not an email address.
 scripts/tenant/public-check.allow	email	f391eba544b700b077e9dd78a6db009f14633957	Path of a patch file with a package version; not an email address.
+.changeset/agent-registry-on-demand.md	session-wording	094ef571e3bc6354bf4578c659af5eb22519fab8	Product wording for in-app chat programs and the ACP registry; not a session record.
+deploy/docs/ci.md	session-wording	48343636e3d248e9d20cf242b22e82bc115fafa1	Product wording for in-app chat programs and the ACP registry; not a session record.
+deploy/docs/desktop-mac.md	session-wording	5647ec22cce9e93f7009d52fc214c5185c0fe254	Product wording for in-app chat programs and the ACP registry; not a session record.
+deploy/docs/desktop-mac.md	session-wording	6612059025b2ec371442c95d791c112aa17a3167	Product wording for in-app chat programs and the ACP registry; not a session record.
+docs/content/reference/what-openknowledge-writes.mdx	session-wording	47b32f0758ee3627a0e866714b350570c992147d	Product wording for in-app chat programs and the ACP registry; not a session record.
+docs/content/reference/what-openknowledge-writes.mdx	session-wording	1ca24789f6556be6f77f84105c07cb7747265d9e	Product wording for in-app chat programs and the ACP registry; not a session record.
+packages/app/src/components/acp/RegisteredAgentIcon.browser.test.tsx	session-wording	6668055e27699654e723e9d2b7767f338039ac42	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/core/openapi/local-api.v1.json	session-wording	fa16952988952ab9be0b622cbf060c18dea406bf	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/core/src/local-api/agents.ts	session-wording	7e2b6b561d4f212f5739ff7cd0bd093d10495333	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/desktop/src/main/agents/agent-host.test.ts	session-wording	bd5dda0b6473ba46d98165eb880136ddc8d9d892	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/desktop/src/main/agents/agent-host.ts	session-wording	02964cf7c25303dbffdf9b428f0b7eadef150802	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/node-sqlite-host/src/local-api.test.ts	session-wording	dd0866d9d95745b496df6d35f235ebe8ad7b2a58	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/node-sqlite-host/src/local-folder.test.ts	session-wording	15deba76ddaf3692b9bfaef3a47e21721152b853	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/agent-update-launch.integration.test.ts	session-wording	ec6fabe72ed55b5b2d761fac2e117607e48cdc6a	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/catalog-response.test.ts	session-wording	34a48b275c5df905d6719a32665b04227236fd86	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/catalog-response.test.ts	setup-product	89611d619232eda31dd71f9603a8c494dbd3a11f	ID of a registry test fixture; not a setup choice.
+packages/server/src/acp/catalog-response.test.ts	session-wording	c058edd3f1d39dc602d9815c7f1385752b2b9250	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/catalog-response.test.ts	setup-product	c8e76ea0e424137b4cffa8186e3cff3312bcb707	ID of a registry test fixture; not a setup choice.
+packages/server/src/acp/catalog-response.test.ts	setup-product	aab95ce29bc4e5aedaac9478ff02f320f4ce8158	ID of a registry test fixture; not a setup choice.
+packages/server/src/acp/catalog-response.ts	session-wording	034a9eac80463a5bc903313d01136ba29f98f68b	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/catalog-response.ts	session-wording	bbee2d3185491ec88e9cac012b8e5366d11c7957	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/launch-preparation.test.ts	session-wording	a056d3de11f5fa6ecf2e80d8f1570996eff1ebc4	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/launch-preparation.test.ts	session-wording	47b00c5d50813e92a87ea598df05683b0b4f5081	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/launch-preparation.test.ts	session-wording	271c715c760ae4b9112dcc961063f83ece3ef06b	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/launch-preparation.test.ts	session-wording	2aad7965478df5d80215a179fec257b86cd4b4d1	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/launch-preparation.test.ts	session-wording	9784d463ac49a74c95291282a17648af5dd9a5c1	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/launch-preparation.test.ts	session-wording	8dadf01fa401e99937d7c46e9c5cb86a6e7c6b0a	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/launch-preparation.test.ts	session-wording	86df829595f589ee09253f952f0fffa2bd625240	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/launch-preparation.test.ts	session-wording	a306946ba3eb6384bc1fb7c352a8e9f596f9a5dc	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/launch-preparation.ts	session-wording	a014a42e27696a1f2cc0a3a7a0a2155260057c0c	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/registry.test.ts	session-wording	d14969e0ca443ca93c99ce8dca2d813dba7b5205	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/registry.test.ts	setup-product	872bc03da71493c6d949276a79eee9156fbdec99	ID of a registry test fixture; not a setup choice.
+packages/server/src/acp/registry.test.ts	setup-product	53caa90b2f2b1ac91dc1020c4966193b02e7fb95	ID of a registry test fixture; not a setup choice.
+packages/server/src/acp/registry.test.ts	session-wording	ec85a39834ff1f6c8a71f02a202fb5a5a4b1a74e	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/registry.test.ts	session-wording	ffd9c325f04878f8c6f70612610772ccd69cbd1c	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/registry.test.ts	session-wording	b9d0190615bf3b6427f4bfeaad8dfff7a11e5aae	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/registry.test.ts	session-wording	46784da3a693767f9cf82f72c975fdddf24623ea	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/registry.test.ts	session-wording	1ccb9b84e4dbf7458cc6e9edf7864d21eb47d410	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/registry.test.ts	session-wording	ded3cfaa14037f1c6dffab74ae9a4955f596d621	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/registry.test.ts	session-wording	17da265fc18b8a2dfc28be4dd7b4fe9d033f59fe	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/registry.test.ts	session-wording	49fb4ede1c0c8991b78630ef8b254504b46687ce	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/registry.ts	session-wording	11a97992440bf5b8f9963c7eac82e8666e641e37	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/registry.ts	session-wording	07a61c9e3f06f99275c6b6337b9458ab67c67634	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/registry.ts	session-wording	9762f7aae96673ee2e284c73bbccc9385a13990e	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/registry.ts	session-wording	327f8a1bf3bef4a705ca27ea32da383aeeb8de12	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/registry.ts	session-wording	35c1b95998182cc2cc1ddd39d1277e5be39230a6	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/thread-manager.integration.test.ts	session-wording	663187f57ae994b095ed39cec1b36098a742045d	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/thread-manager.ts	session-wording	02b854f8282b6e65b2a703d8882f3ba4c14bd61e	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/unclaimed-agent.integration.test.ts	session-wording	ba40bcc663fa9e88ae12b5955fd2f7748612b807	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/unclaimed-agent.integration.test.ts	session-wording	b7178e8c18a6354a7224d3a7fd5bb58d7be37e22	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/unclaimed-agent.integration.test.ts	session-wording	c9c3afe1745d47c77d7ab29b09b183a2d444ec17	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/unclaimed-agent.integration.test.ts	setup-product	c9c3afe1745d47c77d7ab29b09b183a2d444ec17	ID of a registry test fixture; not a setup choice.
+packages/server/src/acp/unclaimed-agent.integration.test.ts	session-wording	58d53cb3b00498c92ab830277eb7328364a4fc58	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/acp/windows-claude-cache.test-helper.ts	session-wording	a7c374556f35cb3c0f6c910323636ee14a2ecab7	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/local-server-api/agents.test.ts	session-wording	7e3214fa3774ccf05e8cc6825afc6c17134cce25	Code or API text of the in-app chat catalog; product terminology, not a session record.
+packages/server/src/local-server-api/agents.ts	session-wording	54c54136e3784fb948b0df96f6ae0f33814fc065	Code or API text of the in-app chat catalog; product terminology, not a session record.
+scripts/tenant/telemetry.baseline	session-wording	26e2711a825d8b0a816b48fdf3da16f77bffc904	Code or API text of the in-app chat catalog; product terminology, not a session record.
+scripts/tenant/public-check.allow	session-wording	18c6d08552d4f33f594d417b12d43a90c3c152d6	Path of a source file in an exact allow row; not a session record.
+scripts/tenant/public-check.allow	session-wording	ce2f8469f84258fd776132e559e236b56f635dc1	Path of a source file in an exact allow row; not a session record.
+scripts/tenant/public-check.allow	session-wording	21eb17424505ac77e5fd1837bce51d7a4efe951d	Path of a source file in an exact allow row; not a session record.
+scripts/tenant/public-check.allow	session-wording	c603d2bf0993f92b78e1e49da828744827d9440a	Path of a source file in an exact allow row; not a session record.
+scripts/tenant/public-check.allow	session-wording	b6742cf69c5a7907ca4d0be9cb76210cb6315010	Path of a source file in an exact allow row; not a session record.
+scripts/tenant/public-check.allow	session-wording	366806d6a435a9e038c0ff84ed027e60cede4ec6	Path of a source file in an exact allow row; not a session record.
+scripts/tenant/public-check.allow	session-wording	eb6032f340a01e14bf5d7837017f48c0a5e3a0f6	Path of a source file in an exact allow row; not a session record.
+scripts/tenant/public-check.allow	session-wording	d78779d8a7f7d01fb8d0eb8a9d95e12ffc8c2b41	Path of a source file in an exact allow row; not a session record.
+scripts/tenant/public-check.allow	session-wording	6cccea9a1d3b49be7648c0a2a036c1b0e5db645f	Path of a source file in an exact allow row; not a session record.
+scripts/tenant/public-check.allow	session-wording	b5de65cd73b99e65c107d8b5d6a817e51447d2e5	Path of a source file in an exact allow row; not a session record.
+scripts/tenant/public-check.allow	setup-product	54b9fa4db5f2c345949fb4ffceb00962f9ae2469	Path of a source file in an exact allow row; not a setup choice.
+scripts/tenant/public-check.allow	session-wording	c0b3a2bd2d1fa73a037d253fbae6866f15ba85d4	Path of a source file in an exact allow row; not a session record.
+scripts/tenant/public-check.allow	session-wording	c3f0e69b7deffe02fa15ceca83c0154f3a1120a2	Path of a source file in an exact allow row; not a session record.

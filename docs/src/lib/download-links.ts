@@ -1,8 +1,8 @@
 import { z } from 'zod';
 
-const RELEASES_API_URL = 'https://api.github.com/repos/inkeep/open-knowledge/releases';
+const RELEASES_API_URL = 'https://api.github.com/repos/inkeep/openknowledge/releases';
 const MATCHING_TAG_REFS_API_URL =
-  'https://api.github.com/repos/inkeep/open-knowledge/git/matching-refs/tags';
+  'https://api.github.com/repos/inkeep/openknowledge/git/matching-refs/tags';
 const RELEASES_PER_PAGE = 100;
 export const MAX_RELEASE_PAGES = 5;
 const MAX_TAG_FALLBACK_LOOKUPS = 5;
@@ -10,6 +10,8 @@ const MAX_TAG_FALLBACK_LOOKUPS = 5;
 export const DMG_ASSET_NAME = 'OpenKnowledge-arm64.dmg';
 export const BETA_DMG_ASSET_NAME = 'OpenKnowledge-Beta-arm64.dmg';
 export const CLOUD_DMG_ASSET_NAME = 'OpenKnowledge-Cloud-arm64.dmg';
+export const CLOUD_WINDOWS_SETUP_X64_ASSET_NAME = 'OpenKnowledge-Cloud-Setup-x64.exe';
+export const CLOUD_WINDOWS_SETUP_ARM64_ASSET_NAME = 'OpenKnowledge-Cloud-Setup-arm64.exe';
 export const CLOUD_LINUX_DEB_X64_ASSET_NAME = 'OpenKnowledge-Cloud-amd64.deb';
 export const CLOUD_LINUX_DEB_ARM64_ASSET_NAME = 'OpenKnowledge-Cloud-arm64.deb';
 export const CLOUD_LINUX_RPM_X64_ASSET_NAME = 'OpenKnowledge-Cloud-x86_64.rpm';
@@ -17,6 +19,8 @@ export const CLOUD_LINUX_RPM_ARM64_ASSET_NAME = 'OpenKnowledge-Cloud-aarch64.rpm
 
 export type CloudDownloadTargetId =
   | 'macos-arm64'
+  | 'windows-x64'
+  | 'windows-arm64'
   | 'linux-deb-x64'
   | 'linux-deb-arm64'
   | 'linux-rpm-x64'
@@ -24,9 +28,9 @@ export type CloudDownloadTargetId =
 
 export interface CloudDownloadTarget {
   readonly id: CloudDownloadTargetId;
-  readonly os: 'macos' | 'linux';
+  readonly os: 'macos' | 'windows' | 'linux';
   readonly arch: 'arm64' | 'x64';
-  readonly format: 'dmg' | 'deb' | 'rpm';
+  readonly format: 'dmg' | 'exe' | 'deb' | 'rpm';
   readonly assetName: string;
 }
 
@@ -37,6 +41,20 @@ export const CLOUD_DOWNLOAD_TARGETS: readonly CloudDownloadTarget[] = [
     arch: 'arm64',
     format: 'dmg',
     assetName: CLOUD_DMG_ASSET_NAME,
+  },
+  {
+    id: 'windows-x64',
+    os: 'windows',
+    arch: 'x64',
+    format: 'exe',
+    assetName: CLOUD_WINDOWS_SETUP_X64_ASSET_NAME,
+  },
+  {
+    id: 'windows-arm64',
+    os: 'windows',
+    arch: 'arm64',
+    format: 'exe',
+    assetName: CLOUD_WINDOWS_SETUP_ARM64_ASSET_NAME,
   },
   {
     id: 'linux-deb-x64',
@@ -86,9 +104,9 @@ export function resolveCloudTargetFromParams(params: URLSearchParams): CloudDown
   );
 }
 
-export const STABLE_DMG_URL = `https://github.com/inkeep/open-knowledge/releases/latest/download/${DMG_ASSET_NAME}`;
+export const STABLE_DMG_URL = `https://github.com/inkeep/openknowledge/releases/latest/download/${DMG_ASSET_NAME}`;
 
-const RELEASE_ASSET_BASE = 'https://github.com/inkeep/open-knowledge/releases/latest/download';
+const RELEASE_ASSET_BASE = 'https://github.com/inkeep/openknowledge/releases/latest/download';
 export const STABLE_WINDOWS_SETUP_X64_URL = `${RELEASE_ASSET_BASE}/OpenKnowledge-Setup-x64.exe`;
 export const STABLE_WINDOWS_SETUP_ARM64_URL = `${RELEASE_ASSET_BASE}/OpenKnowledge-Setup-arm64.exe`;
 export const LINUX_DEB_X64_URL = `${RELEASE_ASSET_BASE}/OpenKnowledge-amd64.deb`;
@@ -96,11 +114,18 @@ export const LINUX_DEB_ARM64_URL = `${RELEASE_ASSET_BASE}/OpenKnowledge-arm64.de
 export const LINUX_RPM_X64_URL = `${RELEASE_ASSET_BASE}/OpenKnowledge-x86_64.rpm`;
 export const LINUX_RPM_ARM64_URL = `${RELEASE_ASSET_BASE}/OpenKnowledge-aarch64.rpm`;
 
-export const RELEASES_PAGE_URL = 'https://github.com/inkeep/open-knowledge/releases';
+export const RELEASES_PAGE_URL = 'https://github.com/inkeep/openknowledge/releases';
 export const CLOUD_RELEASES_PAGE_URL = `${RELEASES_PAGE_URL}?q=cloud&expanded=true`;
 export const CLOUD_DOWNLOAD_PAGE_PATH = '/cloud-beta/download';
 
-const ASSET_URL_PREFIX = 'https://github.com/inkeep/open-knowledge/releases/download/';
+const ASSET_URL_PREFIXES = [
+  'https://github.com/inkeep/open-knowledge/releases/download/',
+  'https://github.com/inkeep/openknowledge/releases/download/',
+] as const;
+
+function isOwnReleaseAssetUrl(url: string): boolean {
+  return ASSET_URL_PREFIXES.some((prefix) => url.startsWith(prefix));
+}
 
 type ReleaseChannel = {
   readonly name: string;
@@ -198,8 +223,7 @@ function matchingAssetUrl(
   if (!channel.tagPattern.test(release.tag_name)) return null;
   const asset = release.assets.find(
     (candidate) =>
-      candidate.name === channel.assetName &&
-      candidate.browser_download_url.startsWith(ASSET_URL_PREFIX),
+      candidate.name === channel.assetName && isOwnReleaseAssetUrl(candidate.browser_download_url),
   );
   return asset?.browser_download_url ?? null;
 }
@@ -347,8 +371,12 @@ const defaultReleasesPageCache = createReleasesPageCache();
 async function findLatestAssetUrlViaMatchingRefs(
   fetchImpl: typeof fetch,
   channel: ReleaseChannel,
-): Promise<{ url: string | null; checkedTags: number }> {
-  if (!channel.tagRefPrefix) return { url: null, checkedTags: 0 };
+): Promise<string> {
+  if (!channel.tagRefPrefix) {
+    throw new Error(
+      `incomplete ${channel.name} lookup: reached the limit of ${MAX_RELEASE_PAGES} release pages`,
+    );
+  }
   const rawRefs = await fetchGithubJson(
     fetchImpl,
     `${MATCHING_TAG_REFS_API_URL}/${encodeURIComponent(channel.tagRefPrefix)}`,
@@ -371,9 +399,9 @@ async function findLatestAssetUrlViaMatchingRefs(
   }
   candidates.sort((a, b) => comparePrereleaseRank(b.rank, a.rank));
 
-  let checkedTags = 0;
-  for (const { tag } of candidates.slice(0, MAX_TAG_FALLBACK_LOOKUPS)) {
-    checkedTags++;
+  const checkedTags = candidates.slice(0, MAX_TAG_FALLBACK_LOOKUPS);
+  let skippedMalformedRelease = false;
+  for (const { tag } of checkedTags) {
     const res = await fetchGithubResponse(
       fetchImpl,
       `${RELEASES_API_URL}/tags/${encodeURIComponent(tag)}`,
@@ -396,12 +424,19 @@ async function findLatestAssetUrlViaMatchingRefs(
       console.warn(
         `[download-links] release payload for tag ${tag} failed schema validation: ${parsed.error.message}`,
       );
+      skippedMalformedRelease = true;
       continue;
     }
     const url = matchingAssetUrl(parsed.data, channel);
-    if (url) return { url, checkedTags };
+    if (url) return url;
   }
-  return { url: null, checkedTags };
+  const lookup = `via ${channel.tagRefPrefix} tag lookup (${checkedTags.length} matching tag(s) checked)`;
+  if (skippedMalformedRelease || checkedTags.length < candidates.length) {
+    throw new Error(`incomplete ${channel.name} release search ${lookup}`);
+  }
+  throw new NoPublishedReleaseError(
+    `no published ${channel.name} release carries ${channel.assetName} in the newest ${MAX_RELEASE_PAGES * RELEASES_PER_PAGE} releases or ${lookup}`,
+  );
 }
 
 async function findLatestReleaseAssetUrl(
@@ -409,7 +444,6 @@ async function findLatestReleaseAssetUrl(
   channel: ReleaseChannel,
   getPage: (page: number) => Promise<unknown>,
 ): Promise<string> {
-  let exhaustedAllPages = true;
   for (let page = 1; page <= MAX_RELEASE_PAGES; page++) {
     const payload = await getPage(page);
     const parsed = releasesSchema.safeParse(payload);
@@ -422,20 +456,12 @@ async function findLatestReleaseAssetUrl(
     const url = pickLatestFromParsedReleases(parsed.data, channel);
     if (url) return url;
     if (parsed.data.length < RELEASES_PER_PAGE) {
-      exhaustedAllPages = false;
-      break;
+      throw new NoPublishedReleaseError(
+        `no published ${channel.name} release carries ${channel.assetName} in the newest ${MAX_RELEASE_PAGES * RELEASES_PER_PAGE} releases`,
+      );
     }
   }
-  if (exhaustedAllPages && channel.tagRefPrefix) {
-    const fallback = await findLatestAssetUrlViaMatchingRefs(fetchImpl, channel);
-    if (fallback.url) return fallback.url;
-    throw new NoPublishedReleaseError(
-      `no published ${channel.name} release carries ${channel.assetName} in the newest ${MAX_RELEASE_PAGES * RELEASES_PER_PAGE} releases or via ${channel.tagRefPrefix} tag lookup (${fallback.checkedTags} matching tag(s) checked)`,
-    );
-  }
-  throw new NoPublishedReleaseError(
-    `no published ${channel.name} release carries ${channel.assetName} in the newest ${MAX_RELEASE_PAGES * RELEASES_PER_PAGE} releases`,
-  );
+  return findLatestAssetUrlViaMatchingRefs(fetchImpl, channel);
 }
 
 function createReleaseResolver(
@@ -476,6 +502,7 @@ function createReleaseResolver(
         checkedAt: now(),
         notPublished: err instanceof NoPublishedReleaseError,
       };
+      if (miss.notPublished) lkg = null;
       return afterMiss(miss.refreshError, miss.notPublished);
     }
   }
@@ -542,19 +569,13 @@ function mergeLatestCloudAssets(
   }
   for (const release of parsed.data) {
     if (release.draft || !release.prerelease) continue;
-    const parts = CLOUD_CHANNEL.tagPattern.exec(release.tag_name);
-    if (!parts) continue;
-    const rank: PrereleaseRank = [
-      Number(parts[1]),
-      Number(parts[2]),
-      Number(parts[3]),
-      Number(parts[4]),
-    ];
+    const rank = parseReleaseRank(release.tag_name, CLOUD_CHANNEL.tagPattern);
+    if (!rank) continue;
     for (const target of CLOUD_DOWNLOAD_TARGETS) {
       const asset = release.assets.find(
         (candidate) =>
           candidate.name === target.assetName &&
-          candidate.browser_download_url.startsWith(ASSET_URL_PREFIX),
+          isOwnReleaseAssetUrl(candidate.browser_download_url),
       );
       if (!asset) continue;
       const existing = found.get(target.id);

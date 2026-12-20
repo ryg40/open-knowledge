@@ -1,4 +1,4 @@
-import type { Element as HastElement, Root as HastRoot } from 'hast';
+import type { ElementContent, Element as HastElement, Root as HastRoot, RootContent } from 'hast';
 import type { List, Nodes as MdastNodes, Root as MdastRoot } from 'mdast';
 import rehypeParse from 'rehype-parse';
 import rehypeRemark, { type Options as RehypeRemarkOptions } from 'rehype-remark';
@@ -6,6 +6,8 @@ import remarkGfm from 'remark-gfm';
 import remarkStringify from 'remark-stringify';
 import { type Plugin, unified } from 'unified';
 import { visit } from 'unist-util-visit';
+import { boundedHtmlFragment, HtmlConversionLimitError } from './bounded-html-fragment.ts';
+import { projectMarkdownBytes } from './project-markdown-bytes.ts';
 import { rehypeSkipNotionWhitespace } from './rehype-plugins/skip-notion-whitespace.ts';
 import { rehypeStripCocoaMeta } from './rehype-plugins/strip-cocoa-meta.ts';
 import { rehypeStripGdocsWrapper } from './rehype-plugins/strip-gdocs-wrapper.ts';
@@ -16,10 +18,12 @@ import { rehypeStripMsoStyles } from './rehype-plugins/strip-mso-styles.ts';
 import { rehypeStripSlackClasses } from './rehype-plugins/strip-slack-classes.ts';
 import { rehypeStripVscodeSpans } from './rehype-plugins/strip-vscode-spans.ts';
 import { flattenTableCellsInTree } from './table-cell-flatten.ts';
+import { isUserMentionId } from './user-mention-id.ts';
 
 interface HtmlToMdastOptions {
   additionalCleanupPlugins?: Plugin[];
   maxBytes?: number;
+  bounded?: boolean;
 }
 
 export const HTML_MAX_BYTES = 5 * 1024 * 1024;
@@ -82,9 +86,116 @@ function normalizeListSpread(tree: MdastRoot): void {
 type RehypeRemarkHandlers = NonNullable<RehypeRemarkOptions['handlers']>;
 type RehypeRemarkHandler = NonNullable<RehypeRemarkHandlers[string]>;
 
+function okUserMentionId(node: HastElement): string | null {
+  const { dataUserId, dataCommentPerson, dataUserMention, className } = node.properties;
+  const marked =
+    dataUserMention !== undefined ||
+    (Array.isArray(className) && className.includes('ok-user-mention'));
+  const userId = marked ? dataUserId : dataCommentPerson;
+  return typeof userId === 'string' && isUserMentionId(userId) ? userId : null;
+}
+
+const spanHandler: RehypeRemarkHandler = (state, node) => {
+  const userId = okUserMentionId(node as HastElement);
+  if (userId === null) return state.all(node as HastElement);
+  const result = { type: 'html', value: `<@${userId}>` } as MdastNodes;
+  state.patch(node, result);
+  return result;
+};
+
+const INLINE_TAGS = new Set([
+  'a',
+  'abbr',
+  'b',
+  'br',
+  'cite',
+  'code',
+  'del',
+  'em',
+  'i',
+  'img',
+  'ins',
+  'kbd',
+  'mark',
+  'q',
+  's',
+  'small',
+  'span',
+  'strong',
+  'sub',
+  'sup',
+  'u',
+]);
+const FLOW_CONTAINER_TAGS = new Set([
+  'article',
+  'aside',
+  'blockquote',
+  'body',
+  'dd',
+  'div',
+  'dt',
+  'figcaption',
+  'figure',
+  'footer',
+  'header',
+  'li',
+  'main',
+  'section',
+]);
+
+type HastChild = RootContent | ElementContent;
+
+function isInlineChild(node: HastChild): boolean {
+  return node.type === 'text' || (node.type === 'element' && INLINE_TAGS.has(node.tagName));
+}
+
+function containsOkUserMention(node: HastChild): boolean {
+  if (node.type !== 'element') return false;
+  return okUserMentionId(node) !== null || node.children.some(containsOkUserMention);
+}
+
+function wrapInlineMentionRuns(children: HastChild[]): HastChild[] {
+  const wrapped: HastChild[] = [];
+  let run: HastChild[] = [];
+  const flush = () => {
+    if (run.some(containsOkUserMention)) {
+      wrapped.push({
+        type: 'element',
+        tagName: 'p',
+        properties: {},
+        children: run as ElementContent[],
+      });
+    } else {
+      wrapped.push(...run);
+    }
+    run = [];
+  };
+  for (const child of children) {
+    if (isInlineChild(child)) {
+      run.push(child);
+      continue;
+    }
+    flush();
+    wrapped.push(child);
+  }
+  flush();
+  return wrapped;
+}
+
+function rehypeWrapInlineUserMentions() {
+  return (tree: HastRoot) => {
+    tree.children = wrapInlineMentionRuns(tree.children) as RootContent[];
+    visit(tree, 'element', (node: HastElement) => {
+      if (FLOW_CONTAINER_TAGS.has(node.tagName))
+        node.children = wrapInlineMentionRuns(node.children) as ElementContent[];
+    });
+  };
+}
+
 const underlineElementHandlers: RehypeRemarkHandlers = {
   u: underlineWrapperHandler('u'),
   ins: underlineWrapperHandler('ins'),
+  span: spanHandler,
 };
 
 const UNDERLINE_FORM_KEY = 'okUnderlineForm';
@@ -137,9 +248,10 @@ export function htmlToMdast(html: string, options?: HtmlToMdastOptions): MdastRo
     processor.use(plugin);
   }
 
+  processor.use(rehypeWrapInlineUserMentions);
   processor.use(rehypeRemark, { handlers: underlineElementHandlers });
 
-  const hastTree = processor.parse(html) as HastRoot;
+  const hastTree = options?.bounded ? boundedHtmlFragment(html) : processor.parse(html);
   const mdast = processor.runSync(hastTree) as unknown as MdastRoot;
   normalizeListSpread(mdast);
   expandUnderlineWrappers(mdast);
@@ -147,8 +259,11 @@ export function htmlToMdast(html: string, options?: HtmlToMdastOptions): MdastRo
   return mdast;
 }
 
-export function mdastToMarkdown(tree: MdastRoot): string {
+export function mdastToMarkdown(tree: MdastRoot, maxOutputBytes?: number): string {
   flattenTableCellsInTree(tree);
+  if (maxOutputBytes !== undefined && projectMarkdownBytes(tree) > maxOutputBytes) {
+    throw new HtmlConversionLimitError(`${maxOutputBytes} projected Markdown bytes`);
+  }
   return String(
     unified()
       .use(remarkGfm)

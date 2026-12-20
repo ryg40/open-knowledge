@@ -2,10 +2,28 @@ packages:
   - 'packages/*'
   - 'docs'
 
+catalog:
+  tsdown: ^0.22.14
+
 packageExtensions:
+  # UPSTREAM(@puppeteer/browsers@3.3.2): Alchemy supplies yauzl, but pnpm omits proxy-agent.
+  #   Remove only when a fresh install without this extension resolves both modules
+  #   and browser downloads still reach the configured proxy.
+  '@puppeteer/browsers@^3.2.4':
+    dependencies:
+      proxy-agent: 8.0.3
+      yauzl: 3.4.0
+  'app-builder-lib@26.16.1':
+    peerDependenciesMeta:
+      electron-builder-squirrel-windows:
+        optional: true
+  '@tiptap/y-tiptap@3.0.7':
+    dependencies:
+      prosemirror-gapcursor: '^1.4.1'
+      prosemirror-transform: '^1.6.0'
   '@hookform/resolvers@5':
     peerDependencies:
-      zod: '^3.25.0 || ^4.0.0'
+      zod: '^4.5.4'
 
 engineStrict: true
 
@@ -21,12 +39,10 @@ publicHoistPattern:
   - '@napi-rs/keyring*'
   - '@parcel/watcher'
 
-# Supply-chain cooldown (admission-time): refuse npm versions published less
-# than 3 days ago, to dodge freshly-published malware. Unit = MINUTES
-# (4320 = 3 days). Own-org packages (@inkeep/*) are exempt. This replaces the
-# retired bunfig.toml posture (which expressed the same window in seconds:
-# minimumReleaseAge = 259200). Emergency reproduction escape hatch (bypass the
-# cooldown for a single install): `pnpm install --config.minimum-release-age=0`.
+# Supply-chain cooldown: refuse npm versions published less than 3 days ago, to
+# dodge freshly-published malware. Unit = MINUTES (4320 = 3 days). Own-org
+# packages (@inkeep/*) are exempt. This replaces the retired bunfig.toml posture
+# (which expressed the same window in seconds: minimumReleaseAge = 259200).
 # Corepack's exact packageManager pin is a separately reviewed toolchain
 # upgrade; pnpm's dependency cooldown does not gate that download.
 minimumReleaseAge: 4320
@@ -34,46 +50,48 @@ minimumReleaseAgeStrict: true
 minimumReleaseAgeExclude:
   - '@inkeep/*'
   - '@visimer/*'
+  # UPSTREAM(electron@45.8.2): V8 fix for CVE-2026-143945 and Chromium 156.0.8078.159
+  #   security fixes (including CVE-2026-155242). Remove after 2026-12-21T04:13:54Z.
+  - 'electron@45.8.2'
 
 # Bootstrap is explicit; running a script must not trigger an implicit install.
 verifyDepsBeforeRun: false
 
-# Dependency build scripts are blocked by default. Every detected
-# script is explicitly allowed or denied. Electron ships no install script of
-# its own as of 43, but the entry stays so a future release that reintroduces one
-# is not silently blocked. The napi native addon
-# (@inkeep/open-knowledge-native-config) builds via its own turbo `napi build`
-# task, not a dependency install script, so it needs no entry here. node-pty
-# publishes N-API prebuilds for the supported desktop platforms; its install
-# script remains allowlisted as a source-build fallback when no matching
-# prebuild is present.
+# pnpm 12 fails installation when it detects a dependency build script without
+# an explicit allow or deny decision. node-pty can build from source if needed.
 allowBuilds:
-  '@memlab/cli': false
+  '@modelcontextprotocol/inspector': false
   '@mongodb-js/zstd': false
   '@parcel/watcher': false
+  '@sentry/cli': false
   core-js: false
-  electron: true
   electron-winstaller: false
   esbuild: false
-  memlab: false
   node-liblzma: false
   node-pty: true
   protobufjs: false
-  puppeteer: false
   sharp: false
-  sleep: false
+  vue-demi: false
+  workerd: false
 
 overrides:
+  '@electron/rebuild@4.2.0>node-gyp': 13.2.0
+  'app-builder-lib@26.16.1>@electron/asar': 4.3.4
+  'app-builder-lib@26.16.1>@electron/universal': 3.0.6
+  'app-builder-lib@26.16.1>tar': 8.1.6
+  '@cloudflare/workers-types': 5.20261128.1
+  workerd: 1.20261117.1
+  '@esbuild-kit/core-utils@3.3.2>esbuild': 0.25.12
+  'glob@13': 14.0.9
+  'minimatch@10': 11.0.12
+  'pptxgenjs@4.0.1>image-size': 2.0.3
   # --- Security advisories (Dependabot). Each floor is a `~` range, so a later
-  # patch advisory on the same line self-heals without another override edit,
-  # and nothing floats to a new minor as a side effect of a security fix.
+  # patch advisory on the same line self-heals without another override edit.
   #
   # A `~` is a CEILING as well as a floor, and these are NOT covered by
   # `scripts/check-override-floors.mjs`, which reasons only about exact pins.
-  # `@opentelemetry/core@2` sits under packages/app's `^2.9.0` today for that
-  # reason. Check by hand when adding one.
   #
-  # THREE entries deliberately cross a breaking boundary, because the vulnerable
+  # FOUR entries deliberately cross a breaking boundary, because the vulnerable
   # version is the last release on its line and there is no in-line fix at all:
   #   nanoid@4  -> 5.x   (4.0.2 is the final 4.x; consumer
   #                       @excalidraw/mermaid-to-excalidraw pins it exactly at
@@ -87,51 +105,51 @@ overrides:
   #   esbuild@0.27 -> 0.28 (0.27.7 is the final 0.27.x; consumer fumadocs-mdx
   #                       declares ^0.27.0. Gates the docs build, so a real
   #                       incompatibility fails loudly)
-  # On 0.x packages the minor is the breaking axis, so those two are majors in
-  # effect. pnpm applies an out-of-range override silently; these are the ones
-  # that would not surface on their own.
+  #   katex@0.16 -> 0.18 (no 0.16.x release has the fix; consumers mermaid,
+  #                       micromark-extension-math and rehype-katex declare
+  #                       ^0.16. Exact, matching the workspace's direct
+  #                       `katex` pins.
+  #                       The Slides plugin's npm `overrides.katex` in
+  #                       packages/slidev-toolchain/plugin/package.json is the
+  #                       same crossing for its Mermaid. Remove each once its
+  #                       consumers declare a 0.18 range)
+  # On 0.x packages the minor is the breaking axis, so the sharp, esbuild and
+  # katex entries are majors in effect.
+  #
+  # semver@7 -> 7.8 crosses a declared minor range without a breaking boundary:
+  # no 7.7.x release has the GHSA-rfgr-cjwv-66j6 fix, and app-builder-lib and
+  # electron-updater declare ~7.7.3. Drop this note once both declare a 7.8
+  # range.
+  #
+  # Other entries here also resolve some consumers outside the ranges those
+  # consumers declare. pnpm applies an out-of-range override silently, so check
+  # the lockfile's consumers of an entry before adding or changing it.
   # ---
   '@babel/core@7': ~7.29.6
-  '@hono/node-server@1 || 2': ~2.1.6
-  '@modelcontextprotocol/sdk@1': ~1.32.0
-  '@opentelemetry/core@2': ~2.8.0
-  'baseline-browser-mapping@2': ~2.11.0
-  'basic-ftp@5': ~6.2.4
+  '@hono/node-server@2': ~2.1.13
+  '@opentelemetry/core@2': ~2.9.0
   'body-parser@2': ~2.4.0
-  'brace-expansion@1': ~1.1.21
-  'brace-expansion@2': ~2.1.7
-  'brace-expansion@5': ~5.0.12
-  'browserslist@4': ~4.29.4
+  'brace-expansion@2': ~2.1.8
   'builder-util-runtime@9': ~9.7.0
-  'dompurify@3': ~3.4.17
+  'dompurify@3': ~3.5.1
+  'engine.io@6': ~6.6.13
   'esbuild@0.27': ~0.28.1
-  '@puppeteer/browsers@2>extract-zip': npm:@electron-internal/extract-zip@1.0.10
-  'fast-copy@4': ~4.1.0
+  'fast-copy@4': ~4.3.4
   'fast-uri@3': ~3.1.9
-  'fast-xml-parser@5': ~5.12.0
-  'fflate@0.4': ~0.4.9
-  'follow-redirects@1': ~1.16.2
-  'happy-dom@20 || 21': ~21.0.4
-  'hono@4': ~4.13.16
-  'image-size@2': ~2.0.3
-  'ip-address@10': ~10.7.4
-  'js-yaml@3': ~3.15.2
-  'js-yaml@4': ~4.3.2
-  'katex@0.16 || 0.18': ~0.18.2
+  'fast-xml-parser@5': ~5.12.1
+  'follow-redirects@1': ~1.16.3
+  'hono@4': ~4.13.18
+  'ip-address@10': ~10.7.7
+  'js-yaml@3': ~3.15.1
+  'js-yaml@4': ~4.3.1
+  'katex@0.16': 0.18.10
   'lodash-es@4': ~4.18.0
   'mermaid@11': ~11.16.1
-  'minimatch@9 || 10': ~11.0.1
-  'nanoid@3': ~3.3.18
+  '@slidev/client@53.0.0>mermaid': 11.16.1
+  '@slidev/types@53.0.0>mermaid': 11.16.1
+  'nanoid@3': ~3.3.20
   'nanoid@4': ~5.1.16
   'nanoid@5': ~5.1.16
-  'postcss-selector-parser@7': ~7.1.6
-  'proxy-addr@2': ~2.0.8
-  'qs@6': ~6.16.1
-  'shell-quote@1': ~1.11.0
-  'smol-toml@1': ~1.9.0
-  'source-map-js@1': ~1.2.2
-  'systeminformation@5': ~5.33.16
-  'zod@3 || 4': ~4.6.7
   # `next` must stay on 16.3 or later, the first line on which Next type-checks
   # through the project-local `tsc` CLI instead of the JavaScript compiler API
   # that TypeScript 7 no longer ships. A 16.2.x build under TypeScript 7 does not
@@ -141,20 +159,20 @@ overrides:
   # floor moves in lockstep with the compiler, never after it. From here the line
   # is security-only again -- a bare `^16` caret would float to the next minor.
   'next@16': ~16.4.6 # GHSA-2464-fhr4-w9xw + GHSA-673q-mjm6-r5xr (unauthenticated RCE, fixed in 16.4.1)
-  'postcss@8': ~8.5.23
+  'postcss@8': ~8.5.32
+  'protobufjs@7': ~7.6.6
+  'proxy-addr@2': ~2.0.8
+  'qs@6': ~6.16.2
+  'semver@5': ~5.7.3
+  'semver@6': ~6.3.2
+  'semver@7': ~7.8.6
   'sharp@0.34': ~0.35.0
-  'tar@7': ~7.5.21
-  # One type-fest only: `mermaid` imports it undeclared, and the hoisted 0.13 copy
-  # gives the app the esnext library types. `@shadcn/registry` uses types only.
-  '@shadcn/registry>type-fest': ~0.13.1
-  'undici@6': ~6.29.1
-  'undici@7': ~7.30.1
-  # `vite` is deliberately absent. 8.0.16 pulls rolldown 1.0.0-rc.15 -> 1.0.3,
-  # which re-partitions chunks and moves ~253 kB gzipped into the app's main
-  # entry (423.8 kB -> 676.8 kB, over the 487 kB size-limit). Its two advisories
-  # are dev-server-only on Windows and never reach a shipped artifact. Tracked
-  # for unpinning in PRD-8169.
-  #
+  'systeminformation@5': ~5.33.33
+  'tar@8': ~8.1.6
+  'undici@6': ~6.29.2
+  'undici@7': ~7.30.5
+  'undici@8': ~8.14.1
+  'ws@8': ~8.23.2
   # CodeMirror is the source-mode editor core. Freezing `view` is the point of
   # this pair, for the same reason the `@tiptap/*` + `prosemirror-*` pins below
   # exist: an unpinned editor core floats on every install. `state` is pinned
@@ -173,7 +191,7 @@ overrides:
   # `@codemirror/state` range and raise this to match.
   '@codemirror/state': 6.7.1
   '@codemirror/view': 6.43.3
-  # UPSTREAM(@base-ui/react@1.8.0): Direct/transitive Floating UI floors supersede the historical freeze; changes need regression coverage of Settings, ShareBranchSwitchDialog and CreateProjectDialog, not just the spelling-language picker.
+  # UPSTREAM(@base-ui/react@1.9.0): Direct/transitive Floating UI floors supersede the historical freeze; changes need regression coverage of Settings and CreateProjectDialog, not just the spelling-language picker.
   '@floating-ui/core': 1.8.0
   '@floating-ui/dom': 1.8.0
   '@floating-ui/react-dom': 2.1.9
@@ -183,86 +201,53 @@ overrides:
   # bun baseline (e.g. react-dialog 1.1.15 -> 1.1.19, react-presence 1.1.6 ->
   # 1.1.7, react-primitive 2.1.6 -> 2.1.7); the newer dialog/presence/
   # dismissable-layer stack shifts effect + timer flush ordering enough to break
-  # timing-sensitive DOM tests (ShareBranchSwitchDialog toast, CreateProjectDialog
-  # polling). This toolchain cutover must be behavior-preserving, so the runtime
-  # Radix graph is held at the bun baseline. Revisit as a deliberate, separately
+  # timing-sensitive DOM tests (CreateProjectDialog polling). This toolchain
+  # cutover must be behavior-preserving, so the runtime Radix graph is held at
+  # the bun baseline. Revisit as a deliberate, separately
   # tested upgrade -- not as a side effect of the package-manager swap.
   '@radix-ui/number': 1.1.1
   '@radix-ui/primitive': 1.1.4
-  '@radix-ui/react-accessible-icon': 1.1.7
   '@radix-ui/react-accordion': 1.2.12
-  '@radix-ui/react-alert-dialog': 1.1.15
   '@radix-ui/react-arrow': 1.1.10
-  '@radix-ui/react-aspect-ratio': 1.1.7
   '@radix-ui/react-avatar': 1.1.10
   '@radix-ui/react-checkbox': 1.3.3
   '@radix-ui/react-collapsible': 1.1.12
   '@radix-ui/react-collection': 1.1.7
   '@radix-ui/react-compose-refs': 1.1.3
   '@radix-ui/react-context': 1.1.4
-  '@radix-ui/react-context-menu': 2.2.16
   '@radix-ui/react-dialog': 1.1.15
   '@radix-ui/react-direction': 1.1.1
   '@radix-ui/react-dismissable-layer': 1.1.13
-  '@radix-ui/react-dropdown-menu': 2.1.16
   '@radix-ui/react-focus-guards': 1.1.4
   '@radix-ui/react-focus-scope': 1.1.10
-  '@radix-ui/react-form': 0.1.8
   '@radix-ui/react-hover-card': 1.1.15
   '@radix-ui/react-id': 1.1.2
-  '@radix-ui/react-label': 2.1.7
-  '@radix-ui/react-menu': 2.1.16
-  '@radix-ui/react-menubar': 1.1.16
   '@radix-ui/react-navigation-menu': 1.2.14
-  '@radix-ui/react-one-time-password-field': 0.1.8
-  '@radix-ui/react-password-toggle-field': 0.1.3
   '@radix-ui/react-popover': 1.1.17
   '@radix-ui/react-popper': 1.3.1
   '@radix-ui/react-portal': 1.1.12
   '@radix-ui/react-presence': 1.1.6
   '@radix-ui/react-primitive': 2.1.6
-  '@radix-ui/react-progress': 1.1.7
-  '@radix-ui/react-radio-group': 1.3.8
-  '@radix-ui/react-roving-focus': 1.1.11
   '@radix-ui/react-scroll-area': 1.2.10
-  '@radix-ui/react-select': 2.2.6
-  '@radix-ui/react-separator': 1.1.7
-  '@radix-ui/react-slider': 1.3.6
   '@radix-ui/react-slot': 1.3.0
-  '@radix-ui/react-switch': 1.2.6
   '@radix-ui/react-tabs': 1.1.13
-  '@radix-ui/react-toast': 1.2.15
-  '@radix-ui/react-toggle': 1.1.10
-  '@radix-ui/react-toggle-group': 1.1.11
-  '@radix-ui/react-toolbar': 1.1.11
   '@radix-ui/react-tooltip': 1.2.8
   '@radix-ui/react-use-callback-ref': 1.1.2
   '@radix-ui/react-use-controllable-state': 1.2.3
   '@radix-ui/react-use-effect-event': 0.0.3
   '@radix-ui/react-use-escape-keydown': 1.1.2
-  '@radix-ui/react-use-is-hydrated': 0.1.0
   '@radix-ui/react-use-layout-effect': 1.1.2
-  '@radix-ui/react-use-previous': 1.1.1
-  '@radix-ui/react-use-rect': 1.1.2
   '@radix-ui/react-use-size': 1.1.2
-  '@radix-ui/react-visually-hidden': 1.2.3
-  '@radix-ui/rect': 1.1.2
-  # TipTap suite pinned as one set, raised for the security floors, and must move
-  # together with the `prosemirror-*` pins below.
   '@tiptap/core': 3.30.5
   '@tiptap/extension-blockquote': 3.30.5
   '@tiptap/extension-bold': 3.30.5
   '@tiptap/extension-bubble-menu': 3.30.5
-  '@tiptap/extension-bullet-list': 3.30.5
-  '@tiptap/extension-code': 3.30.5
   '@tiptap/extension-code-block': 3.30.5
   '@tiptap/extension-collaboration': 3.30.5
   '@tiptap/extension-document': 3.30.5
   '@tiptap/extension-drag-handle': 3.30.5
-  '@tiptap/extension-dropcursor': 3.30.5
   '@tiptap/extension-file-handler': 3.30.5
   '@tiptap/extension-floating-menu': 3.30.5
-  '@tiptap/extension-gapcursor': 3.30.5
   '@tiptap/extension-hard-break': 3.30.5
   '@tiptap/extension-heading': 3.30.5
   '@tiptap/extension-highlight': 3.30.5
@@ -271,35 +256,29 @@ overrides:
   '@tiptap/extension-italic': 3.30.5
   '@tiptap/extension-link': 3.30.5
   '@tiptap/extension-list': 3.30.5
-  '@tiptap/extension-list-item': 3.30.5
-  '@tiptap/extension-list-keymap': 3.30.5
   '@tiptap/extension-node-range': 3.30.5
-  '@tiptap/extension-ordered-list': 3.30.5
   '@tiptap/extension-paragraph': 3.30.5
   '@tiptap/extension-placeholder': 3.30.5
   '@tiptap/extension-strike': 3.30.5
   '@tiptap/extension-table': 3.30.5
   '@tiptap/extension-text': 3.30.5
-  '@tiptap/extension-text-style': 3.30.5
   '@tiptap/extension-underline': 3.30.5
-  '@tiptap/extensions': 3.30.5
   '@tiptap/pm': 3.30.5
   '@tiptap/react': 3.30.5
   '@tiptap/starter-kit': 3.30.5
   '@tiptap/suggestion': 3.30.5
-  # Dedup @types/node to a single major so a frozen install resolves node's
-  # ambient types consistently. Workspace packages declare @types/node at both
-  # ^24.7.0 and ^25.6.0; a fresh frozen resolution otherwise lands a skew where
-  # ChildProcess and its EventEmitter base come from different @types/node
-  # versions and don't merge, so `child.on(...)` fails to typecheck in the
-  # server src the app checks via the `development` condition (green under bun's
-  # flat dedup, red under pnpm's strict tree). Pin to the 24.x line the CLI ships.
+  # WARN: Keep transitive @types/node requests on the Node 24 line in .node-version
+  #   so the app and server share one set of ambient types.
   "@types/node": ^24.7.0
+  '@modelcontextprotocol/inspector>vite': 8.3.8
+  # UPSTREAM(@modelcontextprotocol/inspector@2.7.0): pins client, server and server-legacy exactly at 2.0.0, which carry published advisories. Remove these three when Inspector accepts the fixed releases. Its core stays 2.0.0 and its prebuilt web bundle embeds 2.0.0 code; this dev-only tool is not shipped.
+  '@modelcontextprotocol/inspector@2.7.0>@modelcontextprotocol/client': 2.3.0
+  '@modelcontextprotocol/inspector@2.7.0>@modelcontextprotocol/server': 2.3.0
+  '@modelcontextprotocol/inspector@2.7.0>@modelcontextprotocol/server-legacy': 2.3.1
   mdast-util-mdx-jsx: 3.2.0
-  # ProseMirror runtime pinned as one set with the TipTap suite above, raised for
-  # the security floors, and must move together.
-  prosemirror-model: 1.25.13
-  prosemirror-view: 1.42.3
+  # UPSTREAM(prosemirror-view@1.44.1): Do not lower. 1.43.0 to 1.44.0 put the caret in the next table cell after a click below a cell's content, and versions before 1.42.3 run JavaScript from pasted HTML (GHSA-c8x8-7fp4-3x9w). It accepts prosemirror-model ^1.25.12; the exact pin below only keeps an install from moving it.
+  prosemirror-model: 1.25.12
+  prosemirror-view: 1.44.1
   'radix-ui': 1.4.3
   # React + the lite-YouTube facade also floated past the bun baseline; the
   # newer React patch shifts effect/polling scheduling (breaking timing-sensitive
@@ -309,22 +288,31 @@ overrides:
   react-lite-youtube-embed: 3.5.1
 patchedDependencies:
   '@handlewithcare/remark-prosemirror@0.1.5': patches/@handlewithcare%2Fremark-prosemirror@0.1.5.patch
-  '@hocuspocus/provider@4.0.0-rc.1': patches/@hocuspocus%2Fprovider@4.0.0-rc.1.patch
-  '@lingui/core@6.5.0': patches/@lingui%2Fcore@6.5.0.patch
+  '@hocuspocus/provider@4.7.1': patches/@hocuspocus__provider@4.7.1.patch
+  '@hocuspocus/server@4.6.0': patches/@hocuspocus__server@4.6.0.patch
   '@pierre/diffs@1.3.6': patches/@pierre%2Fdiffs@1.3.6.patch
   '@pierre/trees@1.0.0-beta.4': patches/@pierre%2Ftrees@1.0.0-beta.4.patch
   '@radix-ui/react-tooltip@1.2.8': patches/@radix-ui__react-tooltip@1.2.8.patch
+  '@testing-library/dom@10.4.1': patches/@testing-library__dom@10.4.1.patch
   '@tiptap/core@3.30.5': patches/@tiptap%2Fcore@3.30.5.patch
   '@tiptap/extension-drag-handle@3.30.5': patches/@tiptap%2Fextension-drag-handle@3.30.5.patch
+  '@tiptap/react@3.30.5': patches/@tiptap%2Freact@3.30.5.patch
   '@tiptap/y-tiptap@3.0.7': patches/@tiptap%2Fy-tiptap@3.0.7.patch
+  '@vitest/browser@5.1.0': patches/@vitest__browser@5.1.0.patch
   '@xterm/xterm@6.0.0': patches/@xterm%2Fxterm@6.0.0.patch
+  'chokidar@5.0.0': patches/chokidar@5.0.0.patch
   'cmdk@1.1.1': patches/cmdk@1.1.1.patch
-  just-bash@2.14.5: patches/just-bash@2.14.5.patch
-  'react-medium-image-zoom@5.4.3': patches/react-medium-image-zoom@5.4.3.patch
+  electron-updater@6.8.4: patches/electron-updater@6.8.4.patch
+  'force-graph@1.51.4': patches/force-graph@1.51.4.patch
+  micromark@4.0.2: patches/micromark@4.0.2.patch
+  next-validate-link@1.6.6: patches/next-validate-link@1.6.6.patch
+  node-liblzma@2.2.0: patches/node-liblzma@2.2.0.patch
+  pdfjs-dist@6.2.108: patches/pdfjs-dist@6.2.108.patch
+  prosemirror-tables@1.8.5: patches/prosemirror-tables@1.8.5.patch
+  prosemirror-view@1.44.1: patches/prosemirror-view@1.44.1.patch
   'react-resizable-panels@4.12.1': patches/react-resizable-panels@4.12.1.patch
   signal-exit@3.0.7: patches/signal-exit@3.0.7.patch
   signal-exit@4.1.0: patches/signal-exit@4.1.0.patch
-  simple-git@4.0.2: patches/simple-git@4.0.2.patch
   sirv@3.0.2: patches/sirv@3.0.2.patch
+  'unist-util-visit-parents@6.1.0': patches/unist-util-visit-parents@6.1.0.patch
   'y-indexeddb@9.0.12': patches/y-indexeddb@9.0.12.patch
-  'y-prosemirror@1.3.7': patches/y-prosemirror@1.3.7.patch

@@ -5,15 +5,25 @@ export interface MaskableLine {
   start: number;
 }
 
-function maskRange(chars: string[], start: number, end: number): void {
-  for (let i = start; i < end; i++) chars[i] = ' ';
+interface MaskedText {
+  readonly text: string;
+  masked: string;
+  maskedTo: number;
+}
+
+function maskRange(out: MaskedText, start: number, end: number): void {
+  out.masked += out.text.slice(out.maskedTo, start) + ' '.repeat(end - start);
+  out.maskedTo = end;
+}
+
+function maskedResult(out: MaskedText): string {
+  return out.masked + out.text.slice(out.maskedTo);
 }
 
 function rawTagAt(line: string, start: number): 'pre' | 'code' | null {
   if (line[start] !== '<') return null;
-  const lower = line.slice(start).toLowerCase();
   for (const tag of ['pre', 'code'] as const) {
-    if (!lower.startsWith(`<${tag}`)) continue;
+    if (line.slice(start, start + tag.length + 1).toLowerCase() !== `<${tag}`) continue;
     const boundary = line[start + tag.length + 1];
     if (boundary === '>' || boundary === '/' || boundary === ' ' || boundary === '\t') return tag;
   }
@@ -40,23 +50,58 @@ function rawClosingTagEnd(line: string, start: number, tag: 'pre' | 'code'): num
   return match?.index === undefined ? null : start + match.index + match[0].length;
 }
 
-export function skipInlineCode(line: string, start: number): number | null {
-  let runLength = 0;
-  while (line[start + runLength] === '`') runLength += 1;
-  if (runLength === 0) return null;
-  const openEnd = start + runLength;
-  let i = openEnd;
-  while (i < line.length) {
-    if (line[i] !== '`') {
-      i += 1;
-      continue;
-    }
-    let closeLen = 0;
-    while (line[i + closeLen] === '`') closeLen += 1;
-    if (closeLen === runLength) return i + runLength;
-    i += closeLen;
+function backtickRunEndsByLength(line: string): Map<number, number[]> {
+  const endsByLength = new Map<number, number[]>();
+  for (const run of line.matchAll(/`+/g)) {
+    const length = run[0].length;
+    const end = run.index + length;
+    const ends = endsByLength.get(length);
+    if (ends === undefined) endsByLength.set(length, [end]);
+    else ends.push(end);
   }
-  return openEnd;
+  return endsByLength;
+}
+
+function firstAfter(sorted: readonly number[], after: number): number | null {
+  let low = 0;
+  let high = sorted.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if (sorted[middle] <= after) low = middle + 1;
+    else high = middle;
+  }
+  return low < sorted.length ? sorted[low] : null;
+}
+
+export function inlineCodeEndScanner(line: string): (start: number) => number | null {
+  let runEndsByLength: Map<number, number[]> | undefined;
+  return (start) => {
+    if (line[start] !== '`') return null;
+    let openEnd = start + 1;
+    while (line[openEnd] === '`') openEnd += 1;
+    runEndsByLength ??= backtickRunEndsByLength(line);
+    const ends = runEndsByLength.get(openEnd - start);
+    return (ends === undefined ? null : firstAfter(ends, openEnd)) ?? openEnd;
+  };
+}
+
+function forwardSearch(find: (from: number) => number): (from: number) => number {
+  let searchedFrom = Number.POSITIVE_INFINITY;
+  let found = -1;
+  return (from) => {
+    if (from < searchedFrom || (found !== -1 && found < from)) {
+      found = find(from);
+      searchedFrom = from;
+    }
+    return found;
+  };
+}
+
+function firstRawTagFrom(text: string, from: number): number {
+  for (let i = from; i < text.length; i++) {
+    if (rawTagAt(text, i) !== null) return i;
+  }
+  return -1;
 }
 
 export function maskNonRenderingContextLines(lines: MaskableLine[]): MaskableLine[] {
@@ -72,13 +117,17 @@ export function maskNonRenderingContextLines(lines: MaskableLine[]): MaskableLin
       }
     }
 
-    const chars = text.split('');
+    const out: MaskedText = { text, masked: '', maskedTo: 0 };
+    const commentStartFrom = forwardSearch((from) => text.indexOf('<!--', from));
+    const rawStartFrom = forwardSearch((from) => firstRawTagFrom(text, from));
+    const inlineCodeStartFrom = forwardSearch((from) => text.indexOf('`', from));
+    const inlineCodeEndAt = inlineCodeEndScanner(text);
     let cursor = 0;
     while (cursor < text.length) {
       if (inComment) {
         const close = text.indexOf('-->', cursor);
         const end = close < 0 ? text.length : close + 3;
-        maskRange(chars, cursor, end);
+        maskRange(out, cursor, end);
         cursor = end;
         if (close < 0) break;
         inComment = false;
@@ -86,25 +135,17 @@ export function maskNonRenderingContextLines(lines: MaskableLine[]): MaskableLin
       }
       if (rawTag !== null) {
         const end = rawClosingTagEnd(text, cursor, rawTag);
-        maskRange(chars, cursor, end ?? text.length);
+        maskRange(out, cursor, end ?? text.length);
         if (end === null) break;
         cursor = end;
         rawTag = null;
         continue;
       }
 
-      const commentStart = text.indexOf('<!--', cursor);
-      let rawStart = -1;
-      let nextRawTag: 'pre' | 'code' | null = null;
-      for (let i = cursor; i < text.length; i++) {
-        const found = rawTagAt(text, i);
-        if (found !== null) {
-          rawStart = i;
-          nextRawTag = found;
-          break;
-        }
-      }
-      const inlineCodeStart = text.indexOf('`', cursor);
+      const commentStart = commentStartFrom(cursor);
+      const rawStart = rawStartFrom(cursor);
+      const nextRawTag = rawStart < 0 ? null : rawTagAt(text, rawStart);
+      const inlineCodeStart = inlineCodeStartFrom(cursor);
       const firstHtmlStart =
         commentStart < 0
           ? rawStart
@@ -112,14 +153,14 @@ export function maskNonRenderingContextLines(lines: MaskableLine[]): MaskableLin
             ? commentStart
             : Math.min(commentStart, rawStart);
       if (inlineCodeStart >= 0 && (firstHtmlStart < 0 || inlineCodeStart < firstHtmlStart)) {
-        cursor = skipInlineCode(text, inlineCodeStart) ?? inlineCodeStart + 1;
+        cursor = inlineCodeEndAt(inlineCodeStart) ?? inlineCodeStart + 1;
         continue;
       }
       if (commentStart < 0 && rawStart < 0) break;
       if (commentStart >= 0 && (rawStart < 0 || commentStart < rawStart)) {
         const close = text.indexOf('-->', commentStart + 4);
         const end = close < 0 ? text.length : close + 3;
-        maskRange(chars, commentStart, end);
+        maskRange(out, commentStart, end);
         cursor = end;
         inComment = close < 0;
         if (inComment) break;
@@ -130,12 +171,12 @@ export function maskNonRenderingContextLines(lines: MaskableLine[]): MaskableLin
       if (openEnd === null || nextRawTag === null) break;
       const closeEnd = rawClosingTagEnd(text, openEnd, nextRawTag);
       const end = closeEnd ?? text.length;
-      maskRange(chars, rawStart, end);
+      maskRange(out, rawStart, end);
       cursor = end;
       rawTag = closeEnd === null ? nextRawTag : null;
       if (rawTag !== null) break;
     }
-    return { text: chars.join(''), start };
+    return { text: maskedResult(out), start };
   });
 }
 
@@ -156,13 +197,14 @@ export function maskNonRenderingContexts(source: string): string {
   lines.push({ text: source.slice(start), start });
 
   const masked = maskNonRenderingContextLines(lines);
-  const out = source.split('');
-  for (const line of masked) {
-    for (let i = 0; i < line.text.length; i++) {
-      out[line.start + i] = line.text[i] as string;
-    }
+  let out = '';
+  let copiedTo = 0;
+  for (const [index, line] of masked.entries()) {
+    if (line.text === lines[index].text) continue;
+    out += source.slice(copiedTo, line.start) + line.text;
+    copiedTo = line.start + line.text.length;
   }
-  return out.join('');
+  return out + source.slice(copiedTo);
 }
 
 export function isNonRenderingRange(

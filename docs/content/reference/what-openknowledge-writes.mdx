@@ -1,0 +1,452 @@
+---
+title: What OpenKnowledge writes to your system
+sidebarTitle: Installation details
+icon: LuHardDrive
+description: Find local files, review changes to your computer and check what data OpenKnowledge sends.
+---
+
+Local pages stay on this computer by default. A [cloud brain](../features/cloud-brains.mdx) stores pages and files online. If you turn on [folder sync](../features/folder-sync.mdx), you also have a local copy.
+
+Run `openknowledge diagnose health` to check your environment. Before uninstalling, [check what will be removed](#opt-outs-in-one-place). For telemetry, reports and external services, see [what leaves your machine](#what-leaves-your-machine).
+
+## How to read this page
+
+Your brain folder contains the files you edit and any settings you share. OpenKnowledge stores databases, history and logs separately. Paths starting with `~/` are relative to your home folder.
+
+### Stable and Beta home folders
+
+<PublicOnly internal="profile">
+
+The examples use Stable's `~/.openknowledge/`. Beta uses `~/.openknowledge-beta/` and the command `openknowledge-beta`. The default desktop build from source uses `~/.openknowledge-oss/`.
+
+Stable and Beta share these records under `~/.openknowledge/`.
+
+| Path | Purpose |
+| --- | --- |
+| `machine-id` | Identifies this computer. Uninstall keeps it. |
+| `folders/<hash>/` | Records for each local folder, with a separate brain ID per edition. |
+| `local/server-authority.sqlite` and `local/server-authority-leases/` | Prevent two servers from writing to the same location. |
+| `skills/`, `skills-lock.json` and skill records in `local/` | Older global skills, their sources and installation records. |
+
+Never delete the registry, its journal or its leases while a server is running. See [ownership registry recovery](./cli.mdx#ownership-registry-recovery).
+
+</PublicOnly>
+
+<Tabs groupId="ok-install" persist className="ok-flush-tabs ok-tabs-h2" items={['Desktop app', 'CLI']}>
+
+<Tab>
+
+### Installing and launching the app
+
+<PublicOnly>
+
+| Platform | App location | App data |
+| --- | --- | --- |
+| macOS | `/Applications` | `~/Library/Application Support/OpenKnowledge/` |
+| Windows | `%LOCALAPPDATA%\Programs` | `%APPDATA%\OpenKnowledge` |
+| Linux | `/opt/OpenKnowledge/` | `~/.config/OpenKnowledge/` by default |
+
+Beta uses `OpenKnowledge Beta` for its app data. The app saves recent activity and window settings in `state.json`. Desktop logs go in `~/.openknowledge/logs/`.
+
+- On Windows, the installer adds the CLI to your user `PATH` and registers handlers for `.md` and `.mdx`. Uninstall removes the handlers without restoring the old default. Choose a new one in **Settings > Apps > Default apps**.
+- On Linux, the package links `/usr/bin/openknowledge` or `/usr/bin/openknowledge-beta` to the installed command. It also installs an AppArmor profile on Ubuntu 24.04 and later.
+- On macOS, the app asks before adding the command to your shell.
+
+On macOS, the app writes no crash dumps. On Windows and Linux, it can keep crash dumps in `Crashpad/`. The app keeps crash and shutdown records in `bug-report-*.json` under its app data folder. The operating system keeps separate reports. [Check what a bug report includes](#desktop-bug-reports) before sharing one.
+
+</PublicOnly>
+
+<PublicInstall>
+
+Stable registers `openknowledge://` and Beta registers `openknowledge-beta://`. Manage [desktop updates](/docs/reference/configuration#desktop-updates) in **Settings > About & updates**.
+
+</PublicInstall>
+
+### Shell and `PATH`
+
+<PublicOnly internal="windows">
+
+On macOS and Linux, accepting terminal setup adds these files and shell entries. Check `path-install.json` for the changes on this computer.
+
+| Location | What changes |
+| --- | --- |
+| `~/.openknowledge/bin/openknowledge` | A link to the bundled command. |
+| `~/.openknowledge/env.sh` | Adds the command folder to `PATH`. |
+| `~/.zshrc` and `~/.zprofile` | Load `env.sh` for zsh. |
+| `~/.bash_profile`, `~/.bash_login`, `~/.profile` or `~/.bashrc` | Bash startup files can also load `env.sh`. |
+| `~/.config/fish/conf.d/openknowledge.fish` | Sets the path for fish. |
+
+Beta uses its own command, home folder and `openknowledge-beta.fish`. Windows uses the user `PATH` and leaves shell files alone.
+
+</PublicOnly>
+
+<PublicOnly otherwise="Use Settings → Agent connections → Terminal command to add this build to the shell.">
+
+For example, the Stable block for zsh and Bash looks like this.
+
+```bash
+# >>> openknowledge cli >>>
+# ! Contents within this block are managed by OpenKnowledge. Do not edit.
+# ! Delete this whole block to opt out — OpenKnowledge will not re-add it.
+[ -f "$HOME/.openknowledge/env.sh" ] && . "$HOME/.openknowledge/env.sh"
+# <<< openknowledge cli <<<
+```
+
+If you delete this block, the app won't restore it on launch. Use **Agent connections** in Settings to remove or add the command across all shell files.
+
+</PublicOnly>
+
+### User-global Agent Skills
+
+When you click **Finish setup** with the [Skill](../features/skills/index.mdx) checked, OpenKnowledge installs it for the tools it finds. Choose **Learn more** to see which folders it will use.
+
+| Tool | Default skill folder |
+| --- | --- |
+| Claude Code | `~/.claude/skills/` |
+| Cursor | `~/.cursor/skills/` |
+| Codex and OpenClaw | `~/.agents/skills/` |
+| GitHub Copilot | `~/.copilot/skills/` |
+| OpenCode | `~/.config/opencode/skills/` |
+| Pi | `~/.pi/agent/skills/` |
+| Antigravity | `~/.gemini/config/skills/` |
+
+OpenCode respects `XDG_CONFIG_HOME` and Pi respects `PI_CODING_AGENT_DIR`. Running `openknowledge start` installs no global skills.
+
+To remove the copies this app installed, reopen **File > Set up OpenKnowledge integrations…**. Uncheck the Skill and any other options you don't want to enable, then click **Finish setup**. Edited copies and copies you or another edition installed stay in place.
+
+### Setting up a brain [#setting-up-a-project]
+
+Opening a folder doesn't create a Git repository, commit files or connect AI tools. Check these paths before sharing a folder.
+
+- `.openknowledge/config.yml` holds optional [shared settings](./configuration.mdx).
+- `.agents/skills/` holds skills added to this brain.
+- To exclude untracked files from Git on this computer, add their paths to `.git/info/exclude` at the repository root.
+
+### AI tool settings
+
+When you approve an [MCP connection](../ai-tools/connect-mcp.mdx), OpenKnowledge updates its entry in the tool's user settings. It leaves other servers alone. Check [existing entries](#opt-outs-in-one-place) before replacing one.
+
+| Tool | Default configuration |
+| --- | --- |
+| Claude Code | `~/.claude.json` |
+| Claude Desktop on macOS | `~/Library/Application Support/Claude/claude_desktop_config.json` |
+| Cursor | `~/.cursor/mcp.json` |
+| Codex | `~/.codex/config.toml` |
+| GitHub Copilot | `~/.copilot/mcp-config.json` |
+| OpenCode | `~/.config/opencode/opencode.json` |
+| OpenClaw | `~/.openclaw/openclaw.json` |
+| Antigravity | `~/.gemini/config/mcp_config.json` |
+| LM Studio | `~/.lmstudio/mcp.json` or `~/.cache/lm-studio/mcp.json` |
+| Hermes | `~/.hermes/config.yaml` |
+| Pi | `~/.pi/agent/mcp.json` |
+
+On Windows, look under `%APPDATA%` for Claude Desktop and OpenCode.
+
+#### Beta uses its own entry
+
+<PublicOnly>
+
+Stable registers as `openknowledge`, Beta as `openknowledge-beta` and OpenKnowledge-OSS as `openknowledge-oss`. Each uses its own MCP entry and Pi bridge. You can connect more than one edition to the same editor.
+
+</PublicOnly>
+
+#### Desktop background process and agent workbenches
+
+<PublicOnly internal="profile">
+
+Under **Settings > Startup and background**, choose whether to keep syncing folders and serving agents after closing the window.
+
+- On macOS, turn on **Show icon in the menu bar**.
+- On Windows and Linux, turn on **Show icon in the system tray**.
+- On Linux without a tray, turn on **Keep running in the background**.
+
+Use [**Start at login**](./configuration.mdx#start-at-login) to choose what opens when you sign in. Run `openknowledge ps` to check what's running.
+
+**Quit OpenKnowledge** stops folder sync and the shared MCP server. Local brain servers can keep running. If the menu says **Sync and AI tools are stopped**, select **Restart** or **Report a Problem…**.
+
+| Path under the app's home folder | Contents |
+| --- | --- |
+| `background/account-settings.json` | Cached account preferences. Signing out removes this copy. |
+| `federated-mcp.json`, `run/` | Sign-in information and temporary connection files. Windows uses `run/cloud-token.key`. |
+| `daemon/` | Folder sync records. |
+| `threads/` | In-app agent conversations. |
+| `agents/` | Agent settings and command shortcuts. |
+| `agent-sessions/workspaces/` | Chat and terminal working folders, temporary skills and launch logs. |
+| `uploads/`, `attachment-staging/` | Local copies of files attached to chats. Attaching a file doesn't upload it to a cloud brain. |
+
+On macOS and Linux, signed-in chats and terminals use short-lived tokens in temporary `sign-in.json` files. The app removes them when the session ends. Don't share these files.
+
+Deleting a chat normally removes its attachment folder. OpenKnowledge also cleans up unsent drafts after 24 hours and inactive chat folders after 30 days. Files agents put directly in `uploads/` can remain.
+
+</PublicOnly>
+
+<PublicOnly internal="locator">
+
+Each edition imports a local folder into its own database. Look under `~/.openknowledge/folders/<hash>/.openknowledge/local/` for its brain ID.
+
+| Edition | File |
+| --- | --- |
+| Stable | `brain.json` |
+| Beta | `brain.beta.json` |
+| OpenKnowledge-OSS | `brain.oss.json` |
+| Development | `brain.dev.json` |
+
+</PublicOnly>
+
+**Moving the whole folder can separate your pages from their history.** Opening it at a new path imports the Markdown into a new brain. The original database and history stay on disk.
+
+### While a brain is open
+
+The desktop app and CLI use these locations. Each local folder has a separate record based on its full path.
+
+| Path | What to look for |
+| --- | --- |
+| `~/.openknowledge/brains/<brainId>/` | Local database with page history, [comments](/docs/features/comments) and Trash. |
+| `~/.openknowledge/imports/<key>.json` | Maps an imported folder to a brain. See [failed imports](./local-host-upgrade.mdx#when-the-import-check-fails). |
+| `~/.openknowledge/folders/<hash>/.openknowledge/local/` | Server lock, identity, port, conflict records and local settings. The `agent-skill/` subfolder holds the discovery skill for in-app chats. |
+| `~/.openknowledge/logs/brains/<brain-hash>/` | Local logs, diagnostics and startup errors. |
+| `~/.openknowledge/backups/<brainId>/<timestamp>/` | Local brain backups or [folder sync records](../features/folder-sync.mdx#access-updates-and-saved-sync-state). |
+
+A [database rebuild](./local-host-upgrade.mdx#recover-a-page-after-a-local-database-rebuild) backs up the local brain, including comments, history and Trash. If [SQLite reports damage](./local-host-upgrade.mdx#if-sqlite-reports-damage), keep the damaged database too.
+
+A folder sync backup holds sync records. It doesn't back up the folder's files, apart from copies in the sync trash.
+
+#### Files renamed or moved outside the app
+
+Moving a page within a brain normally keeps its history and updates links. Other pages can appear in `git status` even if you didn't open them.
+
+Search for the old path if links break. Deleting a file and creating an identical copy counts as a new file. Check relative links if you move pages into a new folder and delete the old folder at the same time.
+
+#### Deleted files kept for 30 days
+
+Use **Move to Trash** to keep a local copy for 30 days. This also applies to `rm` through the MCP `exec` tool. A [cloud brain](../features/cloud-brains.mdx) has a different retention period.
+
+- Pages stay in the database with their history. Restore them from OpenKnowledge's **Trash** to keep that history.
+- Attachments move to `~/.openknowledge/brains/<brainId>/trash/`. Deleting attachments outside the app can bypass Trash.
+- Ignored files stay on disk when you delete their folder in the app.
+
+If a name is taken, OpenKnowledge adds a number such as `plan-1.md`. It restores files to the nearest surviving folder without updating links. If a move, Git operation or conflict blocks a restore, resolve it and try again.
+
+After expiration or permanent deletion, the database removes the page, history and comments. Fragments can remain in SQLite files. Attachments go to the system Trash where supported. Windows deletes them outright.
+
+Folder sync has a separate trash without the 30-day expiry. Look in `sync-trash/` beside a local database or in the synced folder's records under <PublicOnly otherwise="the profile's daemon folder">`~/.openknowledge/daemon/`</PublicOnly>.
+
+#### Stable and Beta on the same brain [#stable-and-beta-on-the-same-project]
+
+<PublicOnly otherwise="Use a separate empty sync folder for each profile.">
+
+Only one edition can serve a folder at a time. Closing its window doesn't stop its server.
+
+If you see **This brain is open in another OpenKnowledge app**, choose **Cancel** to keep the existing server. Choosing **Stop … Server & Open Here** disconnects everyone using it, including agents. You can also stop it with that edition's command, such as `openknowledge-beta stop <brain>`.
+
+</PublicOnly>
+
+For uploads across drives, OpenKnowledge temporarily writes `.ok-upload.tmp.<id>` beside the destination. After an interruption it retries cleanup when the drive is available and the server starts.
+
+### Home directory and credentials (`~/.openknowledge/`) [#home-directory-and-credentials-open-knowledge]
+
+<PublicOnly internal="profile">
+
+Treat these files as private. Check the [edition's home folder](#stable-and-beta-home-folders) before copying or deleting anything.
+
+| Path | Contents |
+| --- | --- |
+| `settings.yml`, `themes/` | Device preferences and saved themes. |
+| `background/` | Background settings and cached account data. The system credential store holds the sign-in under `openknowledge-host`. |
+| `auth.yml` | A [GitHub token from an earlier release](#github-tokens-from-earlier-releases) can remain here. |
+| `acp-agents/` and `agents/acp-registry-cache.json` | In-app agent downloads, versions and the last catalog. The npm cache can also hold agent packages. |
+| `edit-backups/discarded/` | Up to five recent versions per folder that couldn't be saved to history. |
+| `logs/` and `bug-reports/` | Diagnostic files and saved reports. |
+| `bin/` and `env.sh` | [Terminal setup](#shell-and-path). |
+
+Before uninstalling, save any files you need from `edit-backups/`. See [uninstall options](#opt-outs-in-one-place).
+
+</PublicOnly>
+
+</Tab>
+
+<Tab>
+
+### Installing the package
+
+<PublicInstall>
+
+Installing `@inkeep/openknowledge` adds the CLI and its dependencies through npm. Installation alone doesn't create a brain.
+
+</PublicInstall>
+
+<PublicOnly otherwise="Use the bundled command rather than installing a package.">
+
+A global installation puts `openknowledge` on your `PATH`. The package includes brain commands in `project/` and native tools in `dist/native/`.
+
+</PublicOnly>
+
+### Running brain commands [#background-process]
+
+Commands such as `brains create_local` and `exec` start the background process when needed. Run `openknowledge ps` to see it. After ten idle minutes it stops.
+
+- `~/.openknowledge/run/` holds connection and lock files.
+- `~/.openknowledge/background/start-at-login.json` stores the desktop startup choice.
+- `~/.openknowledge/logs/background-host.log` records background activity.
+
+### `openknowledge start` [#open-knowledge-start]
+
+The CLI uses the same [local database and server files](#while-a-brain-is-open) as the app. It leaves MCP settings and installed editor skills alone.
+
+- Approving the [Pi bridge](#pi-folder-trust) adds `.pi/extensions/openknowledge.ts` in the brain.
+- Startup removes the old `open-knowledge-ui` entry from `.claude/launch.json` unless you set `OPENKNOWLEDGE_RECLAIM_DISABLE=1`.
+- Deleted pages normally stay in [Trash for 30 days](#deleted-files-kept-for-30-days).
+
+### `openknowledge mcp` [#open-knowledge-mcp]
+
+Your editor starts `openknowledge mcp`. It starts the local brain server or background process as needed. See [where MCP runs each tool call](/docs/reference/mcp#where-openknowledge-mcp-runs-a-tool-call).
+
+### Home directory and credentials (`~/.openknowledge/`) [#home-directory-and-credentials-open-knowledge-1]
+
+<PublicOnly internal="profile">
+
+The CLI shares the desktop app's [home folder](#stable-and-beta-home-folders) for the same edition. Look in `settings.yml` for device settings, `logs/` for CLI and server logs, and `bug-reports/` for saved reports.
+
+Before sharing files, check for [old GitHub tokens](#github-tokens-from-earlier-releases), saved content in `edit-backups/` and sign-in data under `background/`.
+
+</PublicOnly>
+
+</Tab>
+
+</Tabs>
+
+## Embeddings keys from earlier releases
+
+<PublicOnly otherwise="These earlier public credentials are separate from the internal profile.">
+
+Uninstalling removes `secrets.yml` but leaves stored embeddings keys. To clear a saved key, remove the entry for your edition in Keychain Access on macOS, Credential Manager on Windows or a Secret Service password manager on Linux.
+
+Look for `open-knowledge-embeddings`, `open-knowledge-beta-embeddings` or `open-knowledge-dev-embeddings`. Delete any remaining files beginning with `secrets.yml` in that edition's home folder.
+
+</PublicOnly>
+
+## GitHub tokens from earlier releases
+
+<PublicOnly otherwise="These earlier public credentials are separate from the internal profile.">
+
+OpenKnowledge no longer saves GitHub tokens. Uninstall tries to remove the old `github.com` token. Check **Left in place** if it couldn't open your credential store.
+
+You can also remove a token yourself.
+
+1. Find the hostname in your credential store under `open-knowledge`, `open-knowledge-beta` or `open-knowledge-dev`. On Windows, look for a name such as `github.com.open-knowledge`.
+2. Remove that record and the hostname's entry in `auth.yml` in the edition's home folder.
+3. To revoke access on GitHub, check [authorized OAuth apps](https://docs.github.com/en/apps/oauth-apps/using-oauth-apps/reviewing-your-authorized-oauth-apps) and personal access tokens.
+
+</PublicOnly>
+
+## Pi folder trust
+
+Approving the [Pi bridge](../integrations/pi.mdx#bridge-extension-in-one-brain) in the local browser editor grants Pi trust in the **whole brain folder**. The desktop **Connect** option sets up user-level MCP separately.
+
+Pi stores trust decisions in `~/.pi/agent/trust.json` or `$PI_CODING_AGENT_DIR/trust.json`. OpenKnowledge records changes in `~/.openknowledge/pi-trust/`.
+
+Removing the connection or selecting the folder during uninstall restores the previous decision only if the grant still matches and no other Pi resources need it. Unrecorded grants stay in place.
+
+To remove a remaining grant, close Pi and remove only the exact folder key named in the cleanup message. Check parent folders and global trust settings too. Removing trust can stop Pi from loading extensions or skills.
+
+## Opt-outs in one place
+
+| To prevent | What to do |
+| --- | --- |
+| Shell changes on macOS or Linux | Decline terminal setup or remove the command in **Agent connections**. |
+| Committing local settings | Add `.openknowledge/` to `.git/info/exclude` before tracking it. |
+| Shell changes and `.claude/launch.json` cleanup | Set `OPENKNOWLEDGE_RECLAIM_DISABLE=1`. This also disables desktop setup and **Agent connections**. |
+| Desktop diagnostic recording | Turn off **Record diagnostics on this computer** in **Settings > Diagnostics**. |
+| Terminal server logs | Set `diagnostics.record` to `false` in `settings.yml` before starting the server. |
+| Detailed browser recording | Turn off **Record detailed diagnostics** under **Settings > You > Diagnostics**. |
+
+Turning off detailed recording deletes it. Signing out clears it too. The browser can still send [crash notices](#browser-crashes).
+
+### Before you uninstall
+
+<PublicOnly internal="uninstall">
+
+**Back up unsynced edits and any skills you changed.** A normal uninstall can remove `edit-backups/` and the cloud folder sync trash.
+
+Run `openknowledge uninstall --dry-run` to preview removal. Your Markdown files stay in their folder.
+
+- Stable keeps local brain databases by default. Beta and the separate invitation app remove their own databases.
+- All three keep brain backups by default. **`--purge-content` deletes this edition's local databases and backups and the shared legacy skills folder.**
+- Add `--brain-path <path>` for each folder to clean. Stop any other edition serving it first. Cleanup removes old history in `.git/ok/`. It also removes the folder's `.openknowledge/` directory unless it holds another edition's ID.
+- Save edited skills first. Cleanup can remove them even through links to `.agents/skills/`.
+
+See [Remove OpenKnowledge](./cli.mdx#remove-openknowledge) for details.
+
+</PublicOnly>
+
+### Disconnect one tool
+
+Go to **Agent connections** in Settings and choose **Manage** under **MCP and Skill**. Removal keeps entries OpenKnowledge doesn't recognize.
+
+If you connect a tool with an existing JSON entry named `openknowledge`, the app can offer to replace it. Check the file first. Approving replaces that entire entry. Codex, Hermes and Pi leave unrecognized entries alone.
+
+## What leaves your machine
+
+Cloud requests create server logs and traces. OpenKnowledge uses Cloudflare and SigNoz to monitor failures and performance. These records can include account and brain IDs, requested resources and access decisions.
+
+### Automatic requests
+
+| When | Data sent |
+| --- | --- |
+| You sign in to the desktop app | Preferences and themes your account doesn't already have. Later [account changes](../features/cloud-brains.mdx#preferences-that-follow-your-account) sync too. |
+| You use the hosted web app while signed in | OpenKnowledge receives interaction timings, routes without queries, status codes and identifiers. Filtered traces go to SigNoz. |
+| A signed-in browser reports usage or errors | Sentry receives filtered errors and sampled timings. PostHog can receive events with your account ID. Session replay is off. |
+| You open **Preferred agents** in Settings, or start a chat with an agent that the saved catalog doesn't list | The ACP registry at `cdn.agentclientprotocol.com` receives a request and your network address. |
+| You install the CLI or run an agent | Package registries and download hosts receive package or archive requests. Configured registries can receive credentials. Installed agents can update in the background after the agent catalog loads. |
+| Desktop update checks | None. This build has no update check. |
+
+Local diagnostic files stay on this computer unless you share them. If you enable OpenTelemetry export on a standalone server with `OTEL_SDK_DISABLED=false`, it can send logs, metrics and traces to your configured collector.
+
+### Browser crashes
+
+Chromium 139 and later can send a crash notice even with diagnostics off. The browser can include the full page address and query, browser details, visibility, crash reason and stack locations. OpenKnowledge logs the page type and whether it was on its own site, without storing the address.
+
+With detailed recording on, Chromium 145 and later can include the latest tab health record. This can include memory usage and search timing, query length and match counts. It excludes the search text.
+
+### Desktop bug reports
+
+Choose **Help > Report a bug…** and review the attachments. **Create report** saves a ZIP locally. **Send report** opens an email draft instead of an upload.
+
+**Check the screenshot before sending.** A manually opened report normally includes a picture of the window. Remove **Automatic screenshot** if it shows private information. Screenshots, attached images and recordings aren't redacted.
+
+| Included | What to check |
+| --- | --- |
+| Account and report history | Your signed-in email when available, other brain names and recent report notes, including unsent ones. A retry while signed out can reuse the last email shared on this device. |
+| System information | Diagnostic logs and, on macOS, the update helper's installation log. |
+| Optional images or video | Up to three images and a recording of the app window up to 60 seconds long, without audio. |
+| Optional chat | Up to 4 MB of recent messages, full prompts, tool calls and results, plus available metadata. This can include selected text, attached text files and paths. |
+| Optional **Crash dump** | An unredacted memory snapshot that can contain page content. |
+| Optional **Detailed diagnostics** | Recorded events and interactions, the past week of system termination records and, on macOS, app and helper crash reports. These can name other running processes. |
+
+This build uploads no report. The ZIP stays on this computer.
+
+Running `openknowledge diagnose bundle` also creates a local archive. Inspect it before sharing. It can include system termination records and macOS crash reports.
+
+### Web reports and feedback
+
+A [browser bug report](../features/cloud-brains.mdx#bug-reports-from-the-browser) includes recent errors and warnings, app and browser details, available trace IDs and selected attachments.
+
+Detailed recording keeps up to 30 minutes of events and 10 minutes of interactions, up to 10 MB per brain. This includes shortcuts, clicks, scrolling and clipboard actions. Select **Detailed diagnostics** to include the recording in a report.
+
+**Help > Send feedback** sends your response, app version, platform and up to three unredacted images to OpenKnowledge. Check the email field before sending. The form uses your signed-in address when available.
+
+Uninstall feedback is optional. Skipping it sends nothing. If you share an email address with a report or feedback, OpenKnowledge can email you when a fix ships.
+
+## See also
+
+<Cards>
+  <Card title="Configuration" href="/docs/reference/configuration">
+    Every config key and environment variable, including the telemetry settings referenced here.
+  </Card>
+  <Card title="CLI &amp; web app" href="/docs/reference/cli">
+    Install the CLI, set up a brain, run `openknowledge start`, and the commands behind these writes.
+  </Card>
+  <Card title="Core Concepts" href="/docs/reference/core-concepts">
+    Why the file system is the database, and how attribution works.
+  </Card>
+</Cards>

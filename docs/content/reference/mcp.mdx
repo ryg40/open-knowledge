@@ -1,222 +1,742 @@
 ---
 title: MCP
 icon: custom/MCP
-description: Tools the OpenKnowledge MCP server exposes to AI agents.
+description: Choose a brain, call OpenKnowledge tools, and check what changed before retrying a write.
 ---
 
-The MCP server gives AI agents structured access to your knowledge base. A few tools answer without a running server: `exec` (fs-direct shell reads straight off the disk — only the backlink and forward-link enrichment needs the server; history comes from the shadow repo on disk), plus `config` and `palette`. `preview_url` resolves from the project's lock files, but treats opening a preview as demand: if no server is running it auto-starts one (under the `OK_MCP_AUTOSTART` gate).
+Use the Model Context Protocol (MCP) to give an AI tool access to OpenKnowledge. To set up a client, see [Connect an AI tool](/docs/ai-tools/connect-mcp). The [hosted tool reference](https://app.openknowledge.com/v1/mcp-tools) covers cloud operations only.
 
-Every other read tool (`search`, `links`, `history`, etc.) and all write tools route through the Hocuspocus server, which OpenKnowledge auto-starts on the first call that needs it, under the same `OK_MCP_AUTOSTART` gate. Routed stdio calls use `cwd`, an absolute project or worktree path: it is required until a project is selected unless the client advertises exactly one root. Project-bound HTTP calls may omit `cwd` and stay confined to their configured root. The `exec` tool also uses `cwd` as its read command's directory.
+## Choose a brain
 
-The surface is **19 tools**. The four write verbs — `write`, `edit`, `delete`, `move` — are native CRUD operations polymorphic over a target. `write`, `edit`, and `delete` nest per-target fields inside the address key (`write({ document: { path, content } })`) and take exactly one target per call: `document`, `folder`, `template`, or `skill` — plus `asset` for `write` and `delete`, and a `documents` batch on `write` that writes several docs in order, each entry carrying its own `summary`. `move` takes flat `from`/`to` paths and auto-detects a document, folder, or asset, with nested `template` and `skill` targets for those two.
+Call `brains` with no arguments. Copy the ID or qualified name from the result into `brain` on subsequent calls. For example, to read a page with `exec`, send these arguments.
 
-To point an MCP client at this server, locally or over a tunnel from another machine, see [Connect remote agents](/docs/remote-control/connecting-agents).
+```json
+{ "brain": "acme/handbook", "command": "cat notes/plan.md" }
+```
 
-## Tools
+- `acme/handbook` selects a cloud brain in the `acme` workspace.
+- `this-device/handbook` selects a local brain on this computer.
+- A short name works if it's unique. An exact cloud ID takes priority over a short name.
 
-| Tool | Purpose |
+Use the listing even if the tool description names a brain. The description can be incomplete. For `brain-required`, `unknown-brain` or `ambiguous-brain`, list again and specify the target. Nothing ran.
+
+### Find a tool
+
+| Task | Tool |
 | --- | --- |
-| `exec` | Read-only shell (`cat`, `ls`, `grep`, `find`, `head`, `tail`, `wc`, `sort`, `uniq`, `cut`); reads return frontmatter, backlinks, recent history, and any unresolved [comments](/docs/features/comments) left on the doc. When the [frontmatter schemas](/docs/advanced/content-rules/frontmatter) plugin is on, doc and folder entries also carry `schemas: …` naming the JSON Schema files that govern them — the contract to read before writing. Fs-direct; works without the server. |
-| `search` | Ranked workspace search (title boost + body BM25 + recency; same engine the cmd-K palette uses). `intent: "omnibar"` narrows to fast title/path matching (`full_text`, the default, includes the body); `scopes` filters hit kinds; `limit` caps rows (default 20, max 100). When [semantic search](/docs/reference/configuration#semantic-search) is enabled, an embeddings signal is additionally fused into `full_text` ranking (opt-in, content egress) — pass `semantic: false` to force pure-lexical. Right after boot, an empty result set with `ready: false` means the index is still building — retry after a couple of seconds rather than treating it as no matches. |
-| `links` | Link relationships. `kind` selects: `backlinks`, `forward`, `dead`, `orphans`, `hubs`, or `suggest`; shorthand wiki targets resolve to the same document in every view, including after edits. Accepts an array (e.g. `["dead", "orphans", "hubs"]`) to fetch several views in one call; each view nests under its own key in the response. `dead` is the raw graph view: unlike `audit`, it still lists unresolved links whose source is a skill document (always) or a lowercase-stemmed `log.md`/`log.mdx` (while the project's default-on `validation.suppressLogLinkAdvisories` is on, with `audit` reporting `brokenLinkSuppression` when it withheld them) — read those deliberately, not as a repair queue |
-| `lint` | Report content-rule problems (markdownlint style rules, frontmatter schema validation, document-level OKF checks) for one `document` or a whole-project audit (`path` scopes it); each finding carries `source`/`code`/`message`/`range`/`severity`, audit capped at 10 files × 10 diagnostics and project-wide at 10 warnings with accurate totals; configuration or runtime degradation problems ride a separate `warnings` channel, with `omittedWarningCount` when warnings are dropped. Successful responses include `ran`, the enabled document-lint source families selected for that call (`markdownlint`, `frontmatter`, and/or document-level `okf`). A family absent from `ran` was not checked, and `[]` means no checks were selected at all. Pass `fix: true` with `document` to auto-fix fixable rules in place — the fix lands through the collaborative document (attributed, live preview), not a shell edit; the rest need `edit`/`write`. A fix that landed but could not be re-verified sets `diagnosticsArePreFix` (branch on it) and explains itself in `reLintFailure`, whose `reason` is a closed discriminant and whose `message` is the prose. Example output: [content rules overview](/docs/advanced/content-rules/overview#ai-agents) |
-| `audit` | Unified read-only validation audit: every content problem — content-rule violations (markdownlint, frontmatter schemas, OKF) **and** broken internal links — in one call, grouped by the file to fix (`path` scopes to a folder or doc). Each finding is tagged with its validator; broken links report under the source doc that contains them, at the offending line, as warnings by default (the project's `validation.links` setting can raise them to errors or hide them). Skill documents are excluded from the broken-link half: a skill's links routinely name files it creates only at runtime (use `links({ kind: "dead" })` to see them; links from other documents to a skill still validate; documents that merely sit under a dot directory, such as `.github/CI_RUNBOOK.md`, keep their findings). A lowercase-stemmed `log.md` or `log.mdx` at any depth is excluded the same way while the project's default-on `validation.suppressLogLinkAdvisories` setting is on, because a log's entries deliberately reference pages that moved or were never written, and repairing them would rewrite the history (`links({ kind: "dead" })` is unconditional and still reports them, and `LOG.md` is an ordinary document that keeps its findings). Successful responses include `ran`: enabled document-lint families plus `links` unless link validation is off. Document and project-tree OKF checks share the `okf` family, and a family absent from `ran` was not checked. A selected family remains in `ran` if it degrades, with the reason explained in `warnings`; a partial degradation may still have contributed findings. Same 10 × 10 output cap as `lint`'s audit, plus a warning cap set project-wide at 10 warnings, with accurate totals and `omittedWarningCount` when warnings are dropped. No fix shape — lint fixes go through `lint`, link repairs through `edit`/`write` |
-| `history` | Version timeline for a `document`, `folder`, or `skill`. Each entry carries a `version` (commit SHA) you pass to `restore_version`. Filter with `kind` (`checkpoint` / `wip` / `upstream`), `author` / `excludeAuthor`, and `branch`; paginate with `limit` / `offset` (default 50, max 200). `folder: ""` selects the project-root timeline |
-| `skills` | Find skills. Pass `query` to search skills.sh and return import-ready rows (`name`, `source`, installs, publisher); omit `name` to list every managed skill across Project + Global (rows carry `installed` + `hosts`); pass `name` to read one (addressed by `name`+`scope`, never by path); pass `name` + `file` to read one bundle file's text — the read path for `references/` and `scripts/` content |
-| `config` | Read the effective merged config (`config({ key: "appearance.theme" })` for a sub-tree; omit `key` for the whole config) |
-| `palette` | Markdown-native authoring forms, themed `html preview` embed starters, and theme tokens. Pass `components` for the canonical components' full JSX prop schemas |
-| `preview_url` | Resolve the browser-reachable preview URL. Targets a `document`, `folder`, or `skill` in the current project, or — via `file`, an absolute path — a markdown file outside it (resolved through the session serving that file). Per-response `previewUrl` fields elsewhere are route-only (`/#/<doc>`); call this when you need the full openable URL |
-| `share_link` | Build a GitHub-substrate share URL for a doc or folder to send to a teammate (`kind` disambiguates; `path: ""` with `kind: "folder"` shares the content root). Responses carry a `freshness` verdict — `current`, `stale` (unpushed changes), or `absent` (never pushed), omitted when the probe can't run — and prepend a matching warning to relay with the link. Read-only against `.git/`; never publishes |
-| `write` | Create or overwrite a `document`, `folder`, `template`, `skill`, or `asset`. For a document: `{ path, content }`, or `{ path, template }` to instantiate from a folder template. `position` selects `replace` (full rewrite; the only mode that touches frontmatter), `append`, or `prepend`. An `append` or `prepend` to a path with no document creates it, and the response opens with `Created new document`. A replace is refused if another writer changed the document in the last few seconds: wait and retry, or use `append`, `prepend`, or `edit`, which bypass concurrent-overwrite protection but still require valid input. `extension` selects `.md` (default) or `.mdx` for a new document; an existing doc keeps its extension (the MCP cannot change it). An `asset` takes exactly one of `content` (base64, for small files) or `source` (a local path the server reads, for large files). An asset `path` with a folder lands in that folder; a bare file name goes to the attachment folder ([`content.attachmentFolderPath`](/docs/reference/configuration), by default the content root; a bare file name has no parent document, so a setting that uses `{{filename}}` puts it in the content root) |
-| `edit` | Modify a `document` (body find/replace **or** a frontmatter merge-patch), a `folder` (frontmatter merge-patch), a `template`, or a `skill`. Body edits take `{ path, find, replace, occurrence? }`; `occurrence` selects which match (1 = first). A document `edit` changes only an existing document; a path with no document is refused and nothing is created |
-| `delete` | Delete a `document` (one path or an array), `folder`, `template`, `skill`, or `asset` |
-| `move` | Move or rename a `document`, `folder`, `asset`, `template`, or `skill`. Links to the moved document keep pointing to it. The old path stops existing; no redirect or stub is left behind. The move can also edit referring documents to preserve their existing link targets, including links to documents that did not move when the new path would otherwise take precedence. Correctly resolving shorthand stays unchanged; necessary wiki rewrites preserve displayed text, aliases and headings. Renaming or moving a page in the app's sidebar rewrites links the same way, so the old name stays visible as link text. A skill also moves between Project and Global scope via `scope` + `toScope`: history does not transfer; the editor locations the destination level can host are re-projected there, while everything else (the `agents` hub, custom roots, and any editor with no skills root at that level) is removed at the source and not re-created at the destination. The removed locations come back as `droppedLocations`; re-add the ones that level can place with `install`. That only holds on a success: on a failed move the same field lists source-side placements the call had already removed, so installing them at the destination would spread a retained copy instead of restoring anything |
-| `install` | Manage **where** a skill is available. A skill is one real folder (its source, which itself loads) plus managed copies/symlinks at other locations — there is no draft state and no "uninstall everywhere". `add` / `remove` change the other locations (editor ids, `agents`, or custom root paths); `mode` flips an editor copy↔symlink; `source` relocates the real folder. To make a skill stop existing, use `delete` |
-| `import` | Acquire a skill from a full skills.sh skill-page URL (`https://www.skills.sh/<owner>/<repo>/<skill>`, or `https://www.skills.sh/site/<hostname>/<skill>` for a website catalog), `owner/repo[/subpath]`, a git URL, or a local / `file://` path into the vendor-neutral `.agents/skills/<name>/` hub as versioned content — live immediately, with cross-harness projection via `install`. Pass the required `add` array with at least one install location (an editor id, `agents`, or a custom root path). Use `skill` to choose one skill from a multi-skill source or a `skills({ query })` result. Records provenance in `.ok/skills-lock.json`; a name collision lands under `<name>-imported`; scripts are imported as content and never executed |
-| `checkpoint` | Save a project-wide version snapshot — a single restore point. Returns its `version` |
-| `restore_version` | Restore one `document` or `skill` to a historical `version` (the SHA from `history` or `checkpoint`) |
+| [Read, write or move files](#files-in-cloud-brains) | `exec` |
+| [Find pages](#search-refusals) or [check backlinks](#link-reads) | `search`, `links` |
+| [Edit frontmatter](#change-page-properties) or [discuss a page](#comments) | `properties`, `comments` |
+| [Upload or download a file](#upload-and-read-files-in-cloud-brains) | `upload`, `read_asset` |
+| [Restore a version](#version-history) or [recover a deletion](#trash) | `versions`, `trash` |
+| [Manage skills](#manage-skills) or [change settings](#brain-settings) | `skills`, `settings` |
+| [Create, sync or delete a brain](#manage-a-brain) | `brains` |
+| [Manage a workspace, share a page or publish it](#cloud-api-tools-beta) | Hosted tools |
 
-## Audit scopes and complete results
+For tools with several operations, put the operation name in `op.kind`. For paginated results, pass `nextCursor` back as `cursor` with the same filters and sort order until it returns `null`. Many lists default to 50 items and accept a `limit` up to 100.
 
-Large `audit` and project-wide `lint` scans can exceed the MCP client's request timeout; raise the client's timeout when possible, or narrow `path` to a file or folder and retry. Node's HTTP transport permits up to 300 seconds for response headers or between body chunks; `ok mcp --port` additionally has a fixed 120-second request limit that cannot be increased through the CLI.
+## Where `openknowledge mcp` runs a tool call [#where-openknowledge-mcp-runs-a-tool-call]
 
-The `path` scope for `audit` and project-wide `lint` selects an existing file or directory first. If a document stem without `.md` or `.mdx` does not exist, OpenKnowledge tries `.mdx` before `.md`; an explicitly supplied document extension must exist as written. An unknown scope returns a not-found error naming the path and how to correct it. An existing empty or ignored scope reports zero documents checked and an informational warning, rather than implying the content passed validation. The CLI equivalents, `ok audit` and `ok lint`, share these path-resolution rules: unknown scopes exit 1 (before any `--fix` write), while valid zero-document scopes exit 0. `audit`, project-wide `lint` and server-backed `ok audit` refuse hidden-segment scopes: zero documents are checked and the refusal is an ordinary warning, not the informational empty-scope one (`ok audit` exits 0). Headless `ok lint` checks them when explicitly named.
-
-Narrowing `path` reduces competing files, but does not lift per-file caps. Use `lint({ document: "guides/intro" })` for all document-lint findings, and `links({ kind: "dead", sourceDocuments: ["guides/intro"] })` for raw unresolved links from that document. Project-tree OKF findings in MCP audit results remain capped. Diagnostic totals always cover the full scan.
-
-## Output shape mirrors the input
-
-The write verbs nest their result under the same target key you wrote, mirroring the input: `write({ folder })` returns `{ folder: { ok, path } }`, `edit({ document })` returns `{ document: { … } }`, and a batch returns `{ documents: [ … ] }`. The preview envelope (`previewUrl`, `previewUrlSource`, `warning`) stays at the top level on `write` and `edit` responses; read tools (`search`, `links`, `exec`) attach a route-only `previewUrl` to each hit or entry instead. `links` nests the same way under its `kind`.
-
-## Advisory warnings
-
-`write` and `edit` results may carry a `warnings` array on the document entry (per entry for a batch); `restore_version` carries it at the top level. Entries are discriminated by `kind`. `content-divergence` and `disk-edit-reconciled` are write-integrity signals — the stored doc differs from what the call composed, and the result's `nextStep` is `re-read`: re-read it before editing further. A `disk-edit-reconciled` entry carries `mergeOutcome`, one of `clean` (the outside edit was taken as is), `merged` (both sides' edits were merged), `both-kept` or `kept-live`. `both-kept` means an outside edit and edits made in OpenKnowledge changed the same blocks, and three counts say what landed: `duplicatedBlocks` blocks are in the document twice, the OpenKnowledge version first and the outside version directly under it; `restoredDeletedHere` blocks deleted in OpenKnowledge came back with the outside version because the outside edit changed them; `restoredDeletedOutside` blocks the outside edit deleted stayed with the OpenKnowledge version because they were changed there. `kept-live` means the outside edit could not be merged, so the OpenKnowledge version stayed and the outside version was saved to the document's history. What to do next is the result's `outcome` and `nextStep` (see [Write outcomes](#write-outcomes)); `mergeOutcome` can gain values, and one you do not know means the same as `merged`. `mermaid-parse-error` means the write landed but that fence won't render — fix the fence and re-edit. `lint-violation` reports a content-rule finding at a line and column. `link-check-deferred` means the server was still building its link index after starting, or the index was busy with other writes, so links were not checked and an empty `brokenLinks` is not an all-clear; that document's links are checked again only when it is written or edited later, or by an `audit`, which can time out until startup finishes.
-
-`delete`, `move` and `install` on a `skill` target carry a separate `warnings` array of plain strings, not `kind`-discriminated entries. It reports work that did not undo the operation: bookkeeping records the server could not update after the skill itself was already deleted, renamed or moved, and — on a delete — that the directory removed was one an earlier failed move had retained for recovery. The operation succeeded; the warning names what to check or repair.
-
-## Instantiating from a template
-
-`write` accepts a `template` field on the `document` target — `write({ document: { path, template } })` — that resolves against the cascade of templates available for the target document's parent folder, using the same folder-up walk the [Folders and templates](../advanced/folders-and-templates.mdx#templates) page describes. The template body becomes the new document's content; the template's own info block (its name and description) is stripped, so it doesn't bleed onto the document.
-
-`content` and `template` are mutually exclusive. With `template`, `position` is forced to `replace` (initial create semantics).
-
-## Editing frontmatter
-
-Use `edit({ document: { path, frontmatter } })` for frontmatter edits: it applies a top-level merge patch (set or create a key with a value, delete a key by passing `null`; a nested object replaces that key's whole subtree, and `null` inside a subtree is rejected). A document body find/replace (`edit({ document: { path, find, replace } })`) is body-only and refuses patterns that touch frontmatter; `write` with `position: "replace"` is the only write mode that includes the `---\n…\n---` block (other positions ignore any frontmatter in the payload). Folders and templates take frontmatter the same way: `edit({ folder: { path, frontmatter } })`.
-
-A field named `__proto__`, at the top level or nested at any depth, is refused and nothing is written: the `frontmatter` argument of `edit` and `write` rejects it. `write` also refuses with `EMBEDDED_FRONTMATTER_UNSUPPORTED_KEY` when the `---` block in `content` holds such a field and a `frontmatter` argument would be merged into it.
-
-## Edit summaries
-
-The write tools (`write`, `edit`, `move`, `install`, `checkpoint`, `restore_version`) accept an optional `summary` describing the intent of the edit, e.g. `"Fixed token-refresh race"`. Summaries appear on the document's timeline so readers can scan recent agent activity.
-
-Cap is 80 characters. Avoid secrets and PII; summaries persist to git history.
-
-## Markdown input admission
-
-New Markdown text rejects decoded C0 controls U+0000–U+001F except TAB (U+0009), LF (U+000A), and CR (U+000D). Remove unsupported characters or replace them with printable escapes such as literal `\u0000`. Printable escapes, DEL, C1, and other admitted Unicode are preserved; binary assets and non-Markdown bundle files are not covered by this rule.
-
-The shared HTTP request schemas guard these nine fields before any write, rename, agent session, or contributor mutation:
-
-| HTTP input field | MCP surface |
+| Connection | What it can reach |
 | --- | --- |
-| `POST /api/agent-write`: `content` | HTTP-only document text input |
-| `POST /api/agent-write-md`: `markdown` | `write.document.content`, including frontmatter composition or template expansion |
-| `POST /api/agent-patch`: `replace` | `edit.document.replace`; `find` remains unrestricted |
-| `POST /api/agent-write-batch`: `docs[i].markdown` | Direct HTTP batch; MCP `documents` uses separate writes |
-| `PUT /api/template`: `body` | `write.template.content` and reconstructed template edits |
-| `POST /api/template`: `body` | Supplied replacement body on an HTTP move |
-| `PUT /api/skill`: `body` | `write.skill.body` and reconstructed skill edits |
-| `POST /api/skill`: `body` | Supplied replacement body on an HTTP move |
-| `PUT /api/skill-file`: `content` | `write.skill.files[i].content` and reconstructed file edits, when the writer's normalized final path segment has a case-insensitive `.md`/`.mdx` suffix |
+| `https://app.openknowledge.com/mcp` | Cloud brains and [Cloud API tools](#cloud-api-tools-beta). The hosted server can't read local paths. |
+| `openknowledge mcp` over stdio | Local and cloud brains. The command starts the local server or background process when needed. |
+| `openknowledge mcp --port <port>` | One local folder brain on that port. |
 
-Markdown bundle admission applies in project and global scope, including Markdown files under `scripts/` or `assets/`; the inferred file kind does not exempt them. Backslashes become slashes, and empty or `.` segments are removed before this decision; MCP forwards the resolver's canonical path. Other suffixes, including `.md.bak`, remain opaque.
+When the desktop app has a saved sign-in, `openknowledge mcp` uses that account for cloud calls, even if the CLI has a different sign-in. For `cloud-unavailable`, open the app and try again. For `cloud-cli-auth-unavailable`, follow the message to restore the CLI sign-in.
 
-A refusal returns HTTP 400 with problem type `urn:ok:error:invalid-request` and server-derived extension `contentControlAdmission: true`. This extension is derived from the control validator's issue metadata, not from echoed input or error-message text; unrelated validation errors do not carry it. Its detail names the field, first offending code point (for example `U+0000`), and **zero-based UTF-16 code-unit offset in that submitted field**, without echoing content. Each invalid field gets its first issue; an invalid HTTP batch may report multiple indexed issues. MCP returns a tool error retaining those details and the remove-or-printable-escape remedy. A document write's `markdown` offset can refer to composed Markdown **including frontmatter**, or generated template Markdown **after substitution**, not just the supplied body. Template and skill offsets refer to the whole submitted `body`; bundle-file offsets include the whole file, including YAML frontmatter.
+Use OpenKnowledge to read a synced folder. The copy on disk can lag behind. Local MCP startup instructions can list synced folders, but some clients hide those instructions.
 
-Existing stored bytes are not rewritten. Document body `find` may match historical controls, and a clean `replace` can repair one occurrence without removing unrelated historical bytes; clean append/prepend deltas, loading, undo, and restore do not rescan old content. HTTP template/skill moves that omit `body` preserve the historical body.
+### A local folder brain's MCP address
 
-Template metadata/body edits and skill description/body edits through MCP resubmit a full body. Markdown bundle edits resubmit the whole file. These calls refuse while any unsupported historical control remains in that payload, even if the requested edit only changes metadata or repairs another occurrence. Submit a fully cleaned replacement with the required template/skill metadata instead. A NUL-containing bundle file also hits the existing HTTP 415 binary-read refusal before MCP can perform find/replace; use a known complete clean file replacement.
+A folder brain serves tools at `/brain-mcp`. Single-file sessions don't. Tool responses include `openknowledge-brain-contract` and `openknowledge-brain-id`. A request rejected before a tool runs can lack both headers.
 
-### Batch admission and retries
+| Error | What to do |
+| --- | --- |
+| `server-outdated` | Update OpenKnowledge. Reopen the app or restart the folder's server. |
+| `client-outdated` | Update the command the agent runs and restart its session. |
+| `invalid-brain` | Percent-encode the `openknowledge-brain` header or omit it. |
+| `host-mismatch` or `brain-mismatch` | Reconnect to the intended brain. Nothing ran. |
+| `api-blocked` | Check for a proxy or firewall block. If a write may have run, read the target first. |
+| `local-request-interrupted`, `brain-unavailable` or `brain-error` | Check `retryable`. If a write may have run, read the target first. |
 
-`POST /api/agent-write-batch` validates the whole request before processing. One invalid entry rejects the request with 400 and **no sibling writes**. After validation succeeds, runtime failures retain per-entry outcomes and partial success.
+### Which agent a call names
 
-MCP `write({ documents: [...] })` writes entries sequentially and returns ordered results with an overall tool error if any fails. Successful entries before and after a refused entry stay written. MCP `skill.files` similarly aggregates sequential per-file outcomes. Retry only failed entries after correcting the input; do not resend successful siblings.
+`openknowledge mcp` sends the [connection type](#connection-type) and, when available, a session ID and name. A client can set `OK_CONNECTION_ID` and `OK_AGENT_NAME` when it starts the process. See [Who a change is credited to](./cloud-cli.mdx#who-a-change-is-credited-to).
 
-## Write outcomes
+Through the background process, a missing session ID gets a generated ID for that connection. A missing agent name defaults to the MCP client's name in `initialize`.
 
-A write the server answers says what happened to it, in three fields: `outcome`, `saved` and `nextStep`. They come back, success or not, on the document, template and skill results of `write` and `edit`, on a document `restore_version` and on a `lint` fix that changed the document, in the structured content and as an `Outcome: …` line in the text; and on the responses of the HTTP agent write routes (`POST /api/agent-write`, `/api/agent-write-md`, `/api/agent-patch`, `/api/frontmatter-patch`, `/api/agent-undo`, `/api/rollback`, `/api/lint/fix`, the template and skill writes, and each entry of `POST /api/agent-write-batch`, on the entry rather than inside its `error`). The in-app agent's file write over ACP (`fs/write_text_file`) answers the same way when the file is a document the project shows: Markdown, including skills and folder templates under dot folders, and Mermaid, Excalidraw and text files. It is written through the document and saved with the same check against the file on disk; as a whole-file write it skips the merge before the write, and its save merges any outside change instead. `applied` and `merged-first` return the three fields under `_meta.openknowledge`. A replace refused by a recent edit keeps error code `-32009`, whose `data` carries `type`, `file`, `retryable` and `retryAfterSeconds` and now the three fields too. Every other outcome is error code `-32010`, whose message is the result's title and detail and whose `data` carries `type` and `file`, plus the three fields whenever the server sent them; a server error (500) sends none. A request turned away by input validation, a folder or asset write, a successful skill install, an ACP write of a file that is not a document (written to disk as is, with an empty result), and a skill `restore_version` carry none. `saved` says whether the write's bytes were in the document's file when the server answered; it is a different field from the `committed` a `move` result carries, which is about git history.
+## Manage a brain
 
-| Outcome | What happened | `saved` | What to do |
-| --- | --- | --- | --- |
-| Applied (`applied`) | The write landed and is saved. | `true` | Carry on; with a `content-divergence` warning, `nextStep` is `re-read`, so re-read first. |
-| Merged first (`merged-first`) | An outside change to the file was handled before the write was saved: merged in, or, when it could not be merged, saved to the document's history. The write landed. | `true` | Re-read before the next edit. Never repeat the write. |
-| Both kept (`both-kept`) | The write landed and is saved, and for a block changed both in OpenKnowledge and outside, both versions are in the document, the OpenKnowledge version first and the outside version directly under it. | `true` | Never repeat the write. Re-read, and remove the duplicate with an ordinary edit if the task calls for it. |
-| Refused (`refused`) | Not saved. OpenKnowledge saves it only after someone acts: the agent, as `nextStep` says, or the user. | `false` | Follow `nextStep`. |
-| Projection held (`projection-held`) | The write is in the document but not yet in its file, and OpenKnowledge saves it on its own. On OpenKnowledge Cloud the same outcome means the file projection of the document is held. | `false` | Never repeat the write. Re-read before the next edit. |
+Use `brains` with `get` to inspect a brain and `update` to change its display name, alias or description. If a local update reports `error.data.applied.alias`, the alias already changed. Omit it when retrying.
 
-`nextStep` is `retry` (the write did not land; send it again, corrected the way the result's detail says, such as a fixed path, quoted YAML or a different name, or after the wait it names), `re-read` (re-read the document before doing anything further with it) or `none` (nothing more to do on this document: with `applied` carry on; with `refused` nothing the agent sends changes it, so tell the user what the result says). No outcome asks the agent to wait for a person. Both sets only ever grow. A tool that meets an outcome it does not know reports it as `merged-first` when `saved` is true and `refused` otherwise, with `nextStep: re-read`, and says so in its text. A response with no `outcome` reports none, whatever else it carries, and a `saved` or `nextStep` the server left out stays out. A tool never opens a `refused` result with its success line, whatever the HTTP status.
+### Create a local brain
 
-Two older fields stay for clients written against earlier beta releases and are deprecated: `retryWhen` on `urn:ok:error:save-held`, and `nextStep` inside a `disk-edit-reconciled` warning. Read the top-level `nextStep` instead. On `save-held` the top-level `nextStep` was always `re-read` in those betas; it is now `none` for the holds that only a person can end (see below). The `pending-not-utf8` hold, which those betas never returned, carries no `retryWhen`.
+Use `create_local` on the local gateway or CLI. Pass `name`, `folder` and `source`. Use an absolute path or `~/` so the call works even without a starting folder.
 
-`both-kept`, `projection-held` and `refused` are not plain success. Over MCP they come back as error results; the text of a `both-kept` or `projection-held` result starts by saying the write landed and is not to be repeated. Over HTTP a `both-kept` write to `POST /api/agent-write`, `/api/agent-write-md`, `/api/agent-patch` or `/api/frontmatter-patch` answers `urn:ok:error:both-kept` (409), carrying the same fields a success would (`warnings`, `brokenLinks`, `summary`). The undo, restore, lint fix, template and skill routes, which the app also calls, keep their `200` for a both-kept write, for a save still running when the write stops waiting (`projection-held`) and for a write the file on disk replaced (`refused`), and say which in the fields; a batch entry stays `written` for both-kept. Skill install keeps its `200` in the same cases, and its success carries no fields, because the save it waits for holds pending edits to the skill, not the install itself. When that save fails in any other way, the install is refused with that save's problem, which still carries the fields; they describe the pending edits, not the install.
+- `new` creates a missing folder or uses an empty one.
+- `existing` imports a folder that already contains files.
 
-## Refusals and held saves
+Check `result`. Both `created` and `already-a-brain` identify the brain. For `opening`, call `brains` again shortly.
 
-Every result an agent write can come back with, its fields, and the move they ask for. The bundled skill carries the same table, and a test checks both against the server's mapping.
+Choose a different folder if it's inside another brain, already synced or in a protected location such as your home folder. If `folder-check-unavailable` mentions macOS permissions, ask the user to answer the system prompt first. Repeat the same call only when `retryable` is true.
 
-| Result | `outcome` | `saved` | `nextStep` | Your move |
-| - | - | - | - | - |
-| `both-kept` (409) | `both-kept` | `true` | `re-read` | Never repeat the write. Re-read, and remove the duplicate with an ordinary edit if your task calls for it. |
-| `applied` (200) with a `content-divergence` warning | `applied` | `true` | `re-read` | The write landed and is saved, but the stored text differs from what you sent. Re-read before the next edit. |
-| `concurrent-overwrite-refused` (409) | `refused` | `false` | `retry` | Wait the seconds `retryAfterSeconds` names, then send the write again; an `append` or `prepend` is never refused this way. |
-| `too-many-agent-sessions` (503) | `refused` | `false` | `retry` | Wait the seconds it names, then send the write again. |
-| `doc-not-found` (404) | `refused` | `false` | `retry` | Send the edit again at the path the detail or `candidates` names. |
-| `reserved-doc-name` (400) | `refused` | `false` | `retry` | Send the write again under a different name. |
-| `frontmatter-malformed` (400) | `refused` | `false` | `retry` | Fix the YAML the detail points at, then send the write again. |
-| `frontmatter-edit-not-supported` (400) | `refused` | `false` | `retry` | Send the frontmatter change again as a frontmatter patch. |
-| `invalid-frontmatter-patch` (400) | `refused` | `false` | `retry` | Correct the patch the detail describes, then send it again. |
-| `target-not-found` (404) | `refused` | `false` | `re-read` | Re-read the document, then make the edit against text that is there. |
-| `stale-target` (409) | `refused` | `false` | `re-read` | Re-read the document, then make the edit against what is there now. |
-| `doc-in-conflict` (409) | `refused` | `false` | `none` | Tell the user which file it is. Write to it again only after they say the conflict is resolved. |
-| `stale-external-write` (409) | `refused` | `false` | `none` | Tell the user which file it is. Your edit is kept in the document and the recovery snapshot; do not repeat it. |
-| `save-held` (503) with `pending-conflict` | `refused` | `false` | `none` | Tell the user which file it is. The save runs once they deal with the file in the app; do not repeat the write. |
-| `save-held` (503) on a file with no agreed version | `refused` | `false` | `none` | Tell the user its file changed outside OpenKnowledge, and do not write to that document again: any write replaces it with the file on disk and moves your edit to its history. |
-| `save-held` (503) with `pending-not-utf8` | `refused` | `false` | `none` | Tell the user which file it is: it now holds bytes that are not text, so it is not written over, and no save runs until someone saves it as text again. Do not repeat the write. |
-| `save-held` (503) with any other `reason` | `projection-held` | `false` | `re-read` | Do not repeat the write. Re-read before the next edit; with `pending-rename`, re-read at the new name the detail gives. |
-| `doc-moved` (409) | `projection-held` | `false` | `re-read` | Do not repeat the edit. Re-read the document at the new name the detail gives. |
-| `branch-switched` (409) | `projection-held` | `false` | `re-read` | Do not repeat the edit. Re-read the document before the next edit. |
-| `doc-removed` (409) after a rename | `refused` | `false` | `re-read` | Re-read the document at the new path the detail names, and re-apply your change there if it is missing. |
-| `doc-removed` (409) after a delete | `refused` | `false` | `none` | Tell the user the file is gone; the edit is in the document's history (timeline). Do not re-create the document on your own. |
-| `server-stopped` (503) | `refused` | `false` | `none` | Tell the user; after the restart the edit is in the document's history (timeline). |
-| `server-stopped` (503) during a move | `refused` | `false` | `re-read` | After the restart, re-read the document at the new name the detail gives, and re-apply the edit only if it is missing. |
-| `path-escape` (400) | `refused` | `false` | `none` | Tell the user the document's path could not be resolved. |
-| `store-refused` (503) | `refused` | `false` | `re-read` | Do not repeat it now. Once the user has fixed the filesystem fault, re-read and re-apply only what is missing. |
-| `write-replaced` (409) | `refused` | `false` | `re-read` | Re-read: the document now holds the file as it is on disk, and your edit is in its history. Re-apply it if it is still needed. |
-| `write-dropped` (409) for a name with no file of its own | `refused` | `false` | `retry` | Send the write again by the skill's or template's file path. |
-| `write-dropped` (409) while an outside change was being taken in | `refused` | `false` | `re-read` | Re-read the document, which now holds the outside change, and re-apply the edit if it is still missing. |
-| `write-dropped` (409) for a skill folder that is gone or a path that does not resolve | `refused` | `false` | `none` | Tell the user which skill it is: its folder was deleted or moved, or its path no longer resolves. |
-| `storage-full` (507), `storage-readonly` or `storage-error` (500) | `refused` | `false` | `re-read` | Once the user has fixed the storage, re-read and re-apply only what is missing. |
+### Sync a folder with the cloud
 
-A write to a document in a conflict state returns `urn:ok:error:doc-in-conflict` (409, `refused`, `nextStep: none`). Most come from Git: a merge that left the file unmerged, or a pull that collided with local edits. A few come from disk: the file holds conflict markers, or OpenKnowledge could not save an outside version to the document's history. `conflict.kind` says which: `merge-native` for a git merge, `working-tree` for a pull, and a third kind for the disk cases. Every mutating tool (`write`, `edit`, `delete`, `move`, `restore_version`, and agent undo) refuses such a document:
+These `brains` operations need the local background process. For terminal commands, see [Folder sync](./cloud-cli.mdx#folder-sync).
+
+| Operation | Inputs |
+| --- | --- |
+| `create_from_folder` | Pass `folder` to create a cloud brain and sync it. You can set `name`, `alias` and `workspaceId`. |
+| `bind_folder` | Pass `folder` and an existing cloud `brain`. At most one can contain files. |
+| `sync_folder` | Pass either `folder` or `brain` to run one sync. |
+
+For `upload-consent-required`, tell the user the file count, size, destination and who can open the files. Check `uploadTo`. Set `uploadConsent: true` only after they agree to that destination. For `workspace-required`, ask which workspace to use and pass its `workspaceId`.
+
+A call waits 50 seconds by default. Set `waitSeconds` between 0 and 240. Check `result` before starting another operation.
+
+- `synced` means the pass finished. `syncing` means the wait ended first.
+- `blocked` includes a `blocked.code` and instructions to resume.
+- `created-not-synced` means the brain exists. Follow `retry` for that brain after addressing `failure`. Don't create a second one.
+
+### Delete a brain
+
+**Delete only at the user's request.** Pass `brain` explicitly. For a cloud brain, use its stable ID and set `op.expectedWorkspaceId` to the workspace ID you reviewed. Keep both IDs on permitted retries. A workspace change can return `412`.
+
+| Target | Effect of `delete` |
+| --- | --- |
+| Local brain | Permanently detaches the brain and attempts to remove its database and settings. Backups and diagnostic logs remain. Omit `expectedWorkspaceId`. |
+| Cloud brain through the local gateway or CLI | Stops folder sync on this computer for this account before requesting deletion. |
+| Cloud brain through hosted MCP | Deletes the cloud brain without managing local folders. Omit `moveFolderToTrash` entirely. |
+
+The local gateway and CLI keep the folder by default. On supported systems, `op.moveFolderToTrash: true` moves it before local deletion or after cloud deletion. Omit the flag on Windows and for a brain without a local folder.
+
+- If sync stopped and cloud deletion is unconfirmed, **don't repeat the request**. Review the brain and its workspace first. `error.data.folderSync: "off"` only confirms that sync stopped.
+- For `folder.outcome: "unconfirmed"` or `folder_not_moved`, check `folder.path` and the system Trash. Cloud deletion can succeed even if the move fails.
+- For a local `brain-not-deleted` error, check `error.data.folderMovedToTrash`.
+
+## Cloud client access
+
+Authorize the hosted endpoint with OAuth. The client receives your current permissions. There's no read-only sign-in. Check the brain's `capabilities` before writing, sharing or commenting.
+
+The endpoint accepts tokens issued for `/mcp` or `/v1`. An `/mcp` token can't call `/v1`. Supported scopes are `openid`, `profile`, `email` and `offline_access`. For `invalid_scope`, remove unsupported scopes or authorize the requested scopes. For `invalid_grant`, authorize again.
+
+### Comments
+
+Use `comments` with `op.kind: "list"` to find threads. You need `can_comment` and page access to read or write cloud comments. Guest Viewers can't read or write comments. Synced text can still contain thread IDs and marked passages.
+
+| Operation | How to use `comments` |
+| --- | --- |
+| `list` | Filter by `path` or `documentId` and status. You see shared threads and your own private threads, newest first. |
+| `get` | Pass `threadId` to read one thread. Other people's private threads appear missing. |
+| `create` | Pass either `path` or `documentId`, a target and `visibility` of `shared` or `private`. |
+| `create_message` | Reply to a thread. |
+| `update_message`, `delete_message` | Change or remove your own message. To remove the last message, delete the thread. |
+| `update` | Set `status` to `resolved` or `open`. |
+| `delete` | Remove a thread you own and all its messages. |
+
+Choose a `document` target for the whole page or `property` for one property. For `text`, send an exact `quote`. If it appears more than once, include nearby `prefix` or `suffix` text to pick one passage.
+
+A `lost` passage no longer has a unique match. Check `reason` for `ambiguous`. If a text thread has `passage: null`, try reading it later.
+
+Each message can contain up to 10,000 characters. Mention a person in a shared thread with their user ID, such as `<@usr_7km2xp9qa4ls>`. Use `members` to find IDs. Private comments can't mention teammates. Comments sent through MCP never launch agents.
+
+## Files in cloud brains
+
+Use `exec` to run shell commands inside a brain. It can't reach the network or files outside the brain. Paths start at the brain root unless you set `cwd`.
+
+| Task | Example command |
+| --- | --- |
+| List files | `ls -l notes` |
+| Find text | `grep -r 'launch' notes` |
+| Read a page | `cat notes/plan.md` |
+| Change one line | `sed -i 's/Draft/Ready/' notes/plan.md` |
+| Move a file | `mv img/logo.png brand/logo.png` |
+| Copy a folder | `cp -r notes archive` |
+
+If the file that `sed -i`, `sort -o` or a `sed` `w` or `W` command writes is a symbolic link, the new file replaces the link and the target stays unchanged. To keep the link, write to its target path instead. If only the folder is a link, they edit the real file. Redirects such as `>>` write through a link to its target.
+
+**Before a rewrite**, read the page. Pass the `version` from `enrichedPaths` in `base`, keyed by path. This lets OpenKnowledge merge later edits. If you append and then replace text, read the updated file again in the same command before replacing it.
+
+**After a write**, check `wrote` for changes and `unchanged` for attempts that had no effect. A shell error can leave earlier writes in place. A refused write cancels the whole command, even if the shell exits successfully.
+
+- If you get `duplicateOf`, check `changedSince`. Set `rerun: true` only to repeat the command deliberately.
+- If there's no receipt, only `error.data.appliedNothing: true` proves nothing changed. Otherwise read the target before retrying.
+- Check `warnings` and `advisories` for problems that didn't stop the write.
+
+For binary files, use [`read_asset`](#read-an-asset). The shell skips binary content and reports `file_binary_not_read`. A recursive search can still print matches and exit with an error.
+
+`filesRead` lists up to 50 files. Each download link is valid for up to 15 minutes. **Anyone with the link can download the file.** A command that changed nothing can also return up to four images of 100 KiB each. Set `attachImages: false` to omit them.
+
+**If a command fails**, use `error.code` to decide what to change. The CLI exits 75 for a retryable refusal and 65 for the others in this table.
+
+| Code | Retryable | What to do |
+| --- | --- | --- |
+| `outside-brain` | `false` | Check the path. Open a nested brain separately. |
+| `reserved-path` | `false` | Avoid `.git/` and `.openknowledge/`. |
+| `secret-path` | `false` | Keep credentials, keys and environment files out of the brain. |
+| `ignored-path` | `false` | Choose a name that isn't a temporary file. |
+| `invalid-name` | `false` | Check the [naming rules](#file-names-and-size-limits). |
+| `binary-unsupported` | `false` | Upload binary files. Check new text for NUL. |
+| `invalid-markdown-content` | `false` | Check for [control characters](#control-characters-and-requested-repairs). |
+| `symlink-unsupported` | `false` | Use `ln -s` for a link inside the brain. Avoid loops. |
+| `symlink-loop` | `false` | Remove or change the link that closes the loop. |
+| `symlink-kind-mismatch` | `false` | Use `.md` or `.mdx` only for links to pages. |
+| `document-too-large` | `false` | Check which limit applies. Preserve the source before splitting it. |
+| `staged-too-large` | `false` | Keep changes within 24 MiB per command. Use `upload` for larger files. |
+| `too-many-files` | `false` | Write at most 100 files per command. |
+| `name-collision` | `false` | Choose a free name. Pending uploads also reserve names. |
+| `same-file` | `false` | Choose a different destination. |
+| `read-failed` | `true` | Try reading the file again. |
+| `base-unavailable` | `true` | Retry when history is available. |
+| `base-unreadable` | `false` | Read again and use the new `version` in `base`. |
+| `output-too-large` | `false` | Limit output to 512 KiB and pipes or redirects to 8 MiB. |
+| `exec-budget-exceeded` | `false` | Split the work. Narrow searches, simplify patterns or move fewer files. |
+| `asset-rename-too-many-references` | `false` | Check for more than 500 links to the asset. |
+| `document-in-conflict` | `false` | Current shell commands don't return this code. See [held saves](#refusals-and-held-saves) for document edits. |
+| `links-not-ready` | `true` | Wait for indexing before moving the files. |
+| `asset-uploading` | `true` | Wait for the upload. Restart it if it stopped. |
+| `case-clash` | `false` | Choose a distinct name. |
+| `page-extension` | `false` | Avoid document names for stored assets. See [skill companions](/docs/features/cloud-brains#stored-file-rename-limits). |
+| `brain-changed` | `true` | Read the changed page before retrying. |
+| `document-busy` | `true` | Retry after pending changes finish. |
+| `cwd-not-found` | `false` | Use an existing folder or omit `cwd`. |
+| `overwrite-unread` | `false` | Read before replacing the page, including after an append. |
+| `storage-quota-exceeded` | `false` | Check the [asset limit](#brain-storage-refusals). |
+
+### Move or delete files
+
+Use [`links`](#link-reads) to check references first. Moving a page, folder or asset updates links where possible. Check `wrote` for rewritten pages and `warnings` for skipped links. Check relative links inside non-Markdown text documents yourself.
+
+- Above 5,000 candidate documents or 32 MiB of text, a page move can succeed without updating links. For `move_links_not_rewritten`, search for the old names and folder path.
+- An asset move above the limits can fail with `exec-budget-exceeded`. The 32 MiB limit applies per batch of up to 200 search terms.
+- For `move_links_skipped`, `move_link_rewrite_failed` or `move_relink_refused_*`, the move stands. Check the affected pages before making repairs.
+
+**Changing a document to an asset filename can discard its document history.** For example, `mv notes.md notes.bak` starts a new asset history. Use `cp` to keep the original.
+
+Use `rm` or `rm -r` to move items to the [trash](#trash). For a symbolic link, `rm` removes only the link and skips the trash. Deleting a file through a folder link deletes the real file.
+
+### File names and size limits
+
+Each new name must be valid Unicode and at most 255 UTF-8 bytes. Avoid leading or trailing spaces, trailing dots, control characters, Windows device names and `< > : " \ | ? *`. Names in a folder must differ by more than case or Unicode form.
+
+A cloud page or editable text document can hold 512 KiB of UTF-8 source. To recover a larger page, read it in chunks and split it into linked pages. Preserve code and configuration files in their original format. Ask before shortening them or restoring a version.
+
+A rejected live edit can leave a recovery copy in the browser. Ask the user to download it. MCP can't read browser-only copies. See [Page size limits](../features/cloud-brains.mdx#page-size-limits).
+
+### Change page properties
+
+Use `properties` to edit frontmatter without changing the page body. For example, to replace one tag and keep tags added by someone else, use `listChanges`.
 
 ```json
 {
-  "type": "urn:ok:error:doc-in-conflict",
-  "title": "Document is in conflict.",
-  "status": 409,
-  "detail": "The document is in a conflict state. Ask the user to resolve it in the OpenKnowledge app, then retry.",
-  "file": "notes/sso.md",
-  "conflict": { "kind": "merge-native" },
-  "outcome": "refused",
-  "saved": false,
-  "nextStep": "none"
+  "brain": "acme/handbook",
+  "documentId": "<id>",
+  "listChanges": { "tags": { "add": ["q3"], "remove": ["draft"] } }
 }
 ```
 
-The `detail` asks the user to resolve the conflict; `nextStep: none` governs what the agent does: tell the user, and write again only after they say it is resolved.
+Use `set` to replace a whole property and `remove` to delete one. Name a property in only one field. Duplicate values or a value in both `add` and `remove` cause the entire edit to fail.
 
-A write that finds another app has put back an older copy of the file, one an earlier write already replaced, returns `urn:ok:error:stale-external-write` (409, `refused`, `nextStep: none`): the edit is kept in the document and the recovery snapshot, but its save is blocked. Do not repeat the write: tell the user which file it is.
+### Version history
 
-When OpenKnowledge saves a Markdown document, it first compares the file with the version it last agreed with the disk. If another tool changed the file, that change is merged into the document before the save, so the write lands and the file holds both edits, and the result says `merged-first` or `both-kept`. This covers saves of edits made in the app, idle saves, the save at quit, the in-app agent's whole-document write and the agent write routes. Rename, delete and the other writers do not run this comparison yet.
+Use `versions` to find an earlier copy of a page or text document.
 
-If the save cannot finish safely, the write returns `urn:ok:error:save-held` (503) with `reason` (what holds the save) and, for a file that could not be read, the errno in `causeCode`; in a batch response that entry's `error` carries the same fields. When the file cannot be read (`pending-unreadable`), keeps changing (`pending-exhausted`, `pending-base-moved`), or the outside change could not be merged (`pending-intake-failed`) or saved to the document's history or the backup folder (`pending-no-history-or-backup`), the outcome is `projection-held`: the edit is in the document, and the next edit or the idle save within a few minutes saves it. The same answer, with `pending-unsettled`, means the save was still running when the write stopped waiting for it, and with `pending-rename` that the document was being moved to a new name outside the app. Do not repeat the write; re-read the document before editing it further.
+1. Call `lookup_document` with its full `path`. Use the returned `id` as `documentId`.
+2. Call `list_document` for recent edits, newest first. Copy the `version` you need.
+3. Use `get_document` to inspect its text. Check the current version before restoring.
+4. In a cloud brain, `restore_document` makes the chosen version current as a new edit. For an imported folder, use `exec` to write the text you retrieved.
 
-The holds that only a person can end are `refused` with `nextStep: none`. One waits for the user to deal with the file in the app (`pending-conflict`). One is a Mermaid, Excalidraw or plain-text file, or a global or external skill, whose file changed outside to bytes that are not UTF-8 text (`pending-not-utf8`): it is not written over, and no save runs until someone saves the file as text again; tell the user which file it is. Another is a file OpenKnowledge has no agreed version of: the edit is in the document but is not saved, no save runs on its own, and any further write to the document, the agent's own included, replaces the document with the file on disk and moves this edit, that write and any typing since to the document history. Do not write to that document again; tell the user its file changed outside OpenKnowledge. A new document with no file yet is not that case: its held save is `projection-held` like the others. A write whose own save found such a file and took it in instead returns `urn:ok:error:write-replaced` (409, `refused`, `nextStep: re-read`): the document now holds the file as it is on disk and the edit is in its history; re-read and re-apply the edit if it is still needed. A write whose save wrote no file returns `urn:ok:error:write-dropped` (409, `refused`): a global skill whose folder was deleted or moved, or a path that no longer resolves (`nextStep: none`); a name with no file of its own, such as `__template__/…` (`nextStep: retry`: write it by its file path); or a skill whose outside change was being taken in when the save ran (`nextStep: re-read`).
+To keep a restore point before editing, save the `version` from an earlier `exec` read. A version ending in `.0` has no history to restore. It still works as a `base`.
 
-A write to a Mermaid, Excalidraw or plain-text document or to a global or external skill reports what its save did, like a Markdown write. A Mermaid, Excalidraw or plain-text file has no merge: when it changed outside OpenKnowledge, the version being written is kept, the outside version is saved to the document's history, and the result says `merged-first`. A skill merges an outside change like a Markdown document and answers `merged-first` or `both-kept`; when the merge is refused, the version being written is kept, the outside version is saved the same way, and the result says `merged-first`. When history cannot take a version, it is saved under `~/.ok/edit-backups/discarded/` instead. When neither can take it, or the file keeps changing or cannot be read, nothing is written and the write returns `save-held` as described above. Settings files, which the `config` tool reads, follow the same rules when they change outside OpenKnowledge: a valid outside version replaces the user's unsaved settings edits, which are saved first, as soon as OpenKnowledge sees it; an invalid one is only rejected until the next settings save, which saves it to history, or the backup folder, and then writes over it.
+### Asset versions
 
-A write to a document whose file was deleted, renamed or moved on disk returns `urn:ok:error:doc-removed` (409, `refused`): the edit reached collaborative state, but the disk write was refused. Retrying the same write does not help, and the `detail` says which case applies. If the file was deleted, the edit is in the document's history; tell the user (`nextStep: none`), and do not re-create the document on your own. If it was renamed or moved and the edit did not move with it, because it reached the document after the move or OpenKnowledge could not carry it, the `detail` names the new path: re-read the document there and re-apply your change (`nextStep: re-read`). If a different file now sits at the old path and has not been loaded into the document, only a reload of that document from disk clears the refusal, so tell the user instead of retrying.
+Cloud records a version each time an asset's bytes change. Local brains don't store asset versions. Use `read_asset` with a path to find the `assetId`. It survives moves and renames.
 
-When OpenKnowledge follows a rename or move made outside the app, it carries the document's text, with every edit it already held, to the new name. A write whose disk save was still pending waits for that to finish, then returns `urn:ok:error:doc-moved` (409, `projection-held`) if its edit was carried, and the `detail` names the new name: OpenKnowledge saves the edit there (`saved` is `false` until it has), so do not repeat it; re-read the document at its new name. If the edit was not carried, the write returns `urn:ok:error:doc-removed` as described above. Waiting for the carry counts toward the same 20 seconds as the rest of the write; if the carry has not finished when they run out, the write returns `save-held` with `pending-rename`, whose `detail` names the new name, and the edit goes wherever the carry takes it, to the new name or, if the carry fails, to the document's history. Re-read it at the new name; do not re-create the document under its old one. While the file of an open document is missing, OpenKnowledge holds the document for a re-check of the folder, in case the file was moved rather than deleted, and a write's disk save waits up to 20 seconds for that to settle. If OpenKnowledge then follows a move, the write returns `urn:ok:error:doc-moved` or `urn:ok:error:doc-removed` by the same rule. If the delete stands, the write returns `urn:ok:error:doc-removed` (409) and the `detail` says the edit went to the document's history, not to disk; tell the user. If OpenKnowledge stops while the file is still missing, the write returns `urn:ok:error:server-stopped` (503, `refused`, `nextStep: none`) and the edit is in the document's history. If it stops while a move is being carried, the same answer names the new name and says `nextStep: re-read`: after OpenKnowledge restarts, re-read the document there and re-apply the edit only if it is missing. A hold can last up to 30 seconds; if it is still unresolved when the write's 20 seconds run out, the write returns `save-held` with `pending-unsettled`. Re-read the document to confirm, and if it is gone, look for it under a new name or in its history.
+| Operation | Inputs | Result |
+| --- | --- | --- |
+| `list_asset` | `assetId`, optional `limit` and `cursor` | Versions, newest first. Find `current: true` for the current `etag`. |
+| `get_asset` | `assetId` and `version` | Details for that version. |
+| `restore_asset` | `assetId`, `version` and the current `etag` as `ifMatch` | A new version, or `version: null` if the bytes already match. |
 
-A write whose document path cannot be resolved inside the content directory returns `urn:ok:error:path-escape` (400, `refused`, `nextStep: none`): the edit reached collaborative state, but the disk write was refused. This covers a symlink cycle at the document's own path, a link resolving outside the content directory, and a link resolving into a `.git` folder, an OpenKnowledge config folder itself, or its machine-local state. Tell the user: the path has to be repaired on disk before this content can be written.
+For a download link, set `includeDownloadLink: true` on a read. Anyone with the link can use it until `expiresAt`. A listed version can have missing bytes. Choose another version if you get `version-unreadable`.
 
-A write refused because the document's duplication baseline could not be read at the final disk flush returns `urn:ok:error:store-refused` (503, `refused`, `nextStep: re-read`): the edit reached collaborative state, but the disk write was refused rather than risk persisting duplicated content. The document file was not updated; the server preserves the edited document, with a copy in its recovery buffer unless that buffer is unavailable or unwritable. After the filesystem fault is repaired, re-read the document and repeat the edit only if it is missing.
+Restoring requires edit access and updates synced folders. The `etag` checks only the bytes. If someone moved the asset, the restore applies at its new path. For `412 precondition-failed`, inspect the current file first. If `error.data.committed` is true, the restore already took effect.
 
-A write that arrives while Git is updating the project's `HEAD` or index waits for that to finish and then applies to the checked-out content. That covers a branch switch, a commit, a merge or a reset, and also index-only activity such as `git add` or a `git status` that refreshes the index. Fetching from the remote during sync does not hold writes back; a disk save that sync deferred completes when sync finishes. A request waits at most 20 seconds in total, however many documents it writes. If a branch switch starts while a write's disk save is still pending, the write returns `urn:ok:error:branch-switched` (409, `projection-held`): the edit stays in the open document, merged with the checked-out branch's version of the file the way an outside edit is, and is saved with the document's next save. Do not repeat it; re-read the document to confirm. `POST /api/agent-write-batch` reports this per entry inside its `200` envelope. `restore_version` skips the wait before applying, but its confirmation of the disk save can still wait under the same cap, and it can return the same error. If any of that Git activity is still running when the 20 seconds run out, the write applies anyway and returns `save-held` with `pending-unsettled`: the edit is in the document and is saved once Git finishes.
+### Trash
 
-A whole-document replace attempted while another writer changed the same document in the last few seconds returns `urn:ok:error:concurrent-overwrite-refused` (409, `refused`, `nextStep: retry`): nothing was written, so there is no partial edit to undo. A single-document HTTP response carries `retryAfterSeconds` alongside a matching `Retry-After` header, and the `write` tool appends the same bound to its error text (`Retry after 3s.`). After whole-request schema validation succeeds, `POST /api/agent-write-batch` keeps its `200` success envelope; each concurrent-overwrite refusal carries the problem type and `retryAfterSeconds`, while sibling entries are unaffected. Invalid input instead rejects the whole request before processing. Wait that long and repeat the write, or use `position: "append"` or `"prepend"`, or `edit`, which bypass concurrent-overwrite protection but still require valid input. Peer writers are distinguished by identity. Anyone supplying an `agentId` or `x-ok-connection-id` must use a stable value unique to one writer, containing only ASCII `[A-Za-z0-9_-]` characters and 1–64 characters long. A nonconforming `agentId` is discarded: `POST /api/agent-write-md` and `POST /api/agent-write-batch` then treat the caller as unidentified, while `POST /api/lint/fix` falls back to the project [principal](./what-open-knowledge-writes.mdx) when available. A nonconforming `x-ok-connection-id` is silently replaced with a minted identity. A `POST /api/agent-write-md` caller sends its `agentId` on every write. The MCP write tools declare no `agentId` field. OpenKnowledge mints an identity per MCP connection unless an MCP Streamable HTTP client forwards a valid `x-ok-connection-id` while creating the protocol session. Writers that share or reuse an identity share [writer attribution](./core-concepts.md#attribution-and-collaboration), the server-side write session, and undo history, and are not refused against each other; the server does not detect identity collisions. Having an identity records you as a peer, so a `replace` carrying a different identity is refused for the next few seconds, while your own recent write does not arm the refusal against your follow-up `replace`. A writer that has no identity of its own is never recorded as a peer, so it never arms the refusal against a later writer. That covers a `POST /api/agent-write-md` that omits `agentId`, and a `lint` fix that both omits `agentId` and runs on a project with no principal. A caller that sent no `agentId` is still refused its own `replace` when a writer that did send one changed the document in the last few seconds, because that caller cannot be shown to be the recorded writer. Two `POST /api/agent-write-md` callers that both omit `agentId` are never refused against each other, though a recent change from a connected editor still refuses both of them.
+Cloud keeps deleted items for seven days. A local folder brain keeps them for 30 days. Local deletions outside OpenKnowledge enter the trash for pages and folders, but not individual attachments.
 
-A body or frontmatter edit addressed to a path with no document returns `urn:ok:error:doc-not-found` (404, `refused`, `nextStep: retry`) from `POST /api/agent-patch` and `POST /api/frontmatter-patch`: nothing was written or created, and the body carries `committed: false`. Paths are relative to the content root. The problem body lists up to three likely targets in `candidates` (a folder's hub document, or documents whose trailing path segments match), and the title names them. A find that misses inside an existing document is a different error, `urn:ok:error:target-not-found` (`refused`, `nextStep: re-read`).
+- Call `trash` with `list` to see entries and expiry times. Pass an entry's `id` as `entryId` to `get` or `restore`.
+- Restore a whole folder to recover items deleted with it. Check `restoredPath` for the actual name and location if a parent is gone or the name is taken.
+- `delete` permanently removes one entry. `empty` permanently removes all entries, including other people's deletions. Check `failed` for entries that remain.
 
-A write refused because the server is at its limit of concurrent agent write sessions returns `urn:ok:error:too-many-agent-sessions` (503, `refused`, `nextStep: retry`): nothing was written, so it is safe to repeat. The problem body says so in `detail`, carries `committed: false`, and carries `retryAfterSeconds` alongside a matching `Retry-After` header. `POST /api/agent-write-md`, `POST /api/agent-patch`, `POST /api/frontmatter-patch` and `POST /api/lint/fix` answer this way, and the `write`, `edit` and `lint` fix tools append the detail and the bound to their error text (`Retry after 10s.`). `POST /api/agent-write-batch` keeps its `200` success envelope; each refused entry carries the problem type, `detail`, `committed: false` and `retryAfterSeconds` in its `error`, while sibling entries are unaffected. Wait that long and repeat the request. A `write` from a `template` creates the document before it patches the frontmatter, so when only that patch is refused the tool says so and the document already exists: apply the frontmatter with `edit` instead of repeating the `write`. For any other frontmatter failure on that path, re-read the document before changing it, because the patch may have been applied.
+**Permanent deletion also removes history and comments.** Empty the trash only at the user's request. Cloud Viewers can list and read entries. Restoring and deleting require edit access.
+
+### Version history refusals
+
+| Code | Next step |
+| --- | --- |
+| `document-not-found`, `asset-not-found` | Check the ID. Restore the item from the trash first if necessary. |
+| `version-not-found` | Copy the version ID from this item's history. |
+| `document-not-available`, `history-unavailable` | Wait and retry with the same IDs. |
+| `version-unreadable`, `gone` | Choose a version whose content is still available. |
+
+### Search refusals
+
+Use `search` to [find pages and files](./agentic-search.mdx). In a cloud brain, follow `error.code` if the index can't answer.
+
+| Code | Next step |
+| --- | --- |
+| `derived-index-building`, `derived-index-unavailable` | Wait `error.data.retryAfterSeconds`. After three failed attempts, use `exec` with `grep`. |
+| `derived-index-paused` | Wait at least a minute. Use `grep` in the meantime. |
+| `feature-disabled` | Use `grep`. Only an operator can enable cloud search. |
+| `search-too-broad` | Check `error.data.limit`. Use fewer, more specific words and fewer exclusions. |
+
+### Link reads
+
+Before moving or deleting a page, use `links` to find pages that refer to it.
+
+```json
+{ "brain": "acme/handbook", "op": { "kind": "list_backlinks", "path": "guides/setup.md" } }
+```
+
+| Operation | What it returns |
+| --- | --- |
+| `list_backlinks` | Pages that link to `path`. Check `unindexedDocuments` too. |
+| `list_forward` | Links from `path`. Set `includeSourceLinks` to see the references. Brain-wide access also returns `assets` on the first page. |
+| `list_dead` | Broken page links grouped by target. Filter with up to 500 `sourcePaths`. |
+| `list_orphans` | Pages with no incoming links, no outgoing links or neither. Set `mode` to `incoming`, `outgoing` or `both`. |
+| `list_hubs` | The most linked targets, including folders and missing pages. |
+
+Use full brain-relative paths with extensions. The index can lag by about 30 seconds. It excludes system documents and cloud skills such as `.claude/skills/pdf/SKILL.md`. Check logs before fixing broken links. Historical entries can refer to pages that no longer exist.
+
+`list_backlinks` names up to 20 unindexed documents. If `unindexedDocumentCount` is higher, search page text with `grep` too. For `omittedAssetCount`, reduce `limit` and restart without a cursor.
+
+For `derived-index-building` or retryable `api-unavailable`, wait the requested time. After three failures or a non-retryable error, use `exec` with `grep` for backlinks. Read a page with `advise: true` to check outgoing links. Tell the user if you can't list orphans or hubs.
+
+## Manage skills
+
+Use `skills` to manage [skills in a brain](../features/skills/cloud-brains.mdx). Use `list` first to find a skill by name.
+
+- `replace` writes the entire `SKILL.md`. Pass `name`, `frontmatter` with a description, and `body`. Set `createOnly: true` to protect existing skills.
+- `update` changes only the supplied `body`, `frontmatter` or `listChanges`. Use only one field per property.
+- `revert` restores an imported skill to its last import or update and deletes files added to its folder since then.
+
+For source operations, use Skills Studio or the [CLI](./cloud-cli.mdx). Hosted MCP can't reach GitHub or skills.sh. On supported local connections, `import` adds a skill, `get_upstream` checks for changes and `reimport` fetches the latest files.
+
+Reimporting can overwrite local edits and delete files removed upstream. It keeps files you added yourself. Neither reimporting nor reverting changes links from other agents' skill folders.
+
+## Brain settings
+
+Use `settings` with `get` to read [shared settings](./configuration.mdx#brain-settings). Check `capabilities.change.allowed` and `reasons` before writing. Only `source: "chosen"` identifies a saved choice.
+
+Use `update` to set or reset one or more values together. For example, these arguments turn off link validation and reset the attachment folder.
+
+```json
+{
+  "brain": "acme/handbook",
+  "op": {
+    "kind": "update",
+    "set": { "validation.links": "off" },
+    "reset": ["content.attachmentFolderPath"]
+  }
+}
+```
+
+Omitted settings keep their values. Don't repeat a name in `set` or `reset`. For `settings-unreadable`, check `problem` or `unreadable` for the file, line and column to fix.
+
+The desktop app's local MCP and bundled `openknowledge settings` command also offer `get_device` and `update_device`. Omit `brain` (both ignore it). Device settings affect everyone using the app on this computer and use the same `capabilities.change`, `problem`, `source: "unreadable"`, and `unreadable` fields as brain settings. On `update_device`, an empty change or repeated name returns `invalid-request` (`error.status` 400, CLI exit 64), and an unreadable file or blocked group returns `settings-unreadable` (`error.status` 409, CLI exit 65) with `error.data.location` and `error.data.reasons: ["settings_unreadable"]`. For personal preferences and themes, use the hosted `account` tool.
+
+The last change to each setting wins. If the reply gets lost, call `get` (or `get_device` after `update_device`) before trying again to avoid overwriting a newer choice.
+
+## Upload and read files in cloud brains
+
+Use `upload` to add a file. You need edit access. OpenKnowledge makes eligible UTF-8 Markdown and text files up to 512 KiB editable. Larger files, invalid UTF-8, images and PDFs stay read-only assets. See [Files in a cloud brain](../features/cloud-brains.mdx#files-in-a-cloud-brain) for exceptions.
+
+Choose the first method available to your client.
+
+1. **Local MCP.** Pass an absolute `path` or one starting with `~/`. Use a folder synced to this brain or `~/.openknowledge/uploads`. If needed, copy the file into the uploads folder first.
+2. **CLI.** Run `openknowledge upload FILE --brain SCOPE/NAME`.
+3. **Another shell.** For files up to 20 MiB, call `upload` with `op.kind: "create"`. Run the returned curl or PowerShell commands, then call `complete`.
+4. **Upload page.** For larger files or a client without access to the file, use `op.kind: "request"`. Give the user the returned link so they can sign in and upload the file.
+5. **Inline.** Send `name`, base64 `content`, byte `size` and hexadecimal `sha256`. Compute size and hash before encoding. The tool accepts up to 4 MiB. Use this method for small files.
+
+The hosted server can't read a local path. Local MCP rejects credentials, environment files, Git internals and links outside allowed folders. Don't combine `path` with inline data, replacement fields or `op`.
+
+### Track an upload
+
+| `op.kind` | Inputs | Result |
+| --- | --- | --- |
+| `create` | `target`, `size`, `sha256`, optional `requestId` | Upload instructions or an existing asset or document if the bytes already match. |
+| `complete` | `uploadId`, optional `summary` | The finished upload with its asset or document in `result`. |
+| `get` | `uploadId` | Status, received parts and any completed result. |
+| `list` | Optional `requestId`, `cursor`, `limit`, `includeTotalCount` | Your uploads, newest first. Filter by request to check a user upload. |
+| `delete` | `uploadId` | Discards an unfinished upload and releases its name. |
+| `refresh` | `uploadId` | New part descriptors and commands. Old ones stop working. |
+| `request` | Optional `name`, `folder` | A `pageUrl` for the user and a `requestId` to track it. |
+
+To create a new file, set `target.kind` to `new` and pass `name`. Choose a `folder` or use `placement` with a brain-relative `parentDocumentPath` such as `notes/plan.md`.
+
+To replace an asset without changing its path or links, set `target.kind` to `replace` and supply `assetId` and `ifMatch`. For inline uploads, use `replaceAssetId` and `ifMatch`. Use the `storedEtag` from the upload you reviewed. A later `asset.etag` can refer to different bytes.
+
+After completion, check the returned `asset.path` or `document.path` for the actual name. A name collision can add a number. A `deduped` result reused existing content. Check `storedAssetReason` if an expected document became an asset.
+
+### Resume an upload
+
+For `uploadStatus: "uploading"`, call `get` with `uploadId`. If you repeat `create` after a timeout, use the same target and file, then call `get` to check which parts arrived.
+
+Part tokens last up to 15 minutes. OpenKnowledge discards an agent upload once 30 minutes pass without a new part.
+
+| Problem | Action |
+| --- | --- |
+| Token expired | Use `refresh` and send only missing parts. For a superseded token, use the newest descriptors. |
+| Part link returns `404` | Check `get`. Refresh an open upload. Check the destination before starting over. |
+| Server reports `parts_reset` | Send part 1 again, then all remaining parts. |
+| `upload-state-conflict` with `missingParts` | Send the missing parts and repeat `complete` with the same summary. |
+| `concurrent-operation` | Wait `retryAfterSeconds`. If a document import is in progress, repeat `complete`. |
+| `upload-not-found` | During import, wait any requested delay and check again. Check the destination before uploading a second copy. |
+| `content-mismatch` or `part-size-mismatch` | Check whether a copy was saved. Wait for the source to stop changing, then recalculate the size and hash. |
+| `write-outcome-unknown` or `api-unreadable` | Check the named path and numbered copies before uploading again. |
+
+### Read an asset
+
+Use `read_asset` with `assetId` or a brain-relative `path` such as `img/logo.png`. Omit the `/brain/` prefix. Pass a `version` from [asset history](#asset-versions) to read an older copy.
+
+The result includes metadata, an `etag` and a download `link`. Anyone with the link can use it until `expiresAt`, at most 15 minutes after the call. A PNG, JPEG, GIF or WebP of at most 100 KiB can also appear as image content. Some clients show only the fields and link.
+
+To get a link to a file embedded in a shared page, use hosted MCP.
+
+1. Set `brain` to the exact `brainId` and `documentId` to the shared page's `id`.
+2. Pass either `path` or the exact embedded `reference`, such as `../img/chart.png`.
+
+Guest Viewers can't read previous versions or files the page only links to.
+
+For `asset-not-ready`, wait if the upload is active. Restart an incomplete upload. For `asset-link-unavailable`, wait before requesting a new link.
+
+## Request limits
+
+| Request | Limit |
+| --- | --- |
+| One MCP request | 8 MiB. Larger requests fail with `request-too-large` before any tool runs. |
+| `exec` working folder or `base` path | 4,096 characters, excluding a leading `/brain/` |
+| `base` | 10,000 entries, 256 characters per version |
+| Shell output | 512 KiB, with 8 MiB for pipes and redirects |
+| Shell regular expressions | 16,384 UTF-16 code units before and after translation. For `grep` and `rg`, the limit applies to the combined pattern, including groups and separators added to join patterns. |
+| Writes per shell command | 100 files and 24 MiB |
+| Shell time | 60 seconds per command, including up to 20 seconds of content searches |
+
+Rate limits can apply across sessions and brains. An HTTP `429` before dispatch means no tool ran. Wait for `Retry-After`. For a tool-level `rate-limited` error, check `error.data.retryAfterSeconds`. Other calls in the same request may have run.
+
+## Control characters and requested repairs
+
+Repair existing control characters only when asked and with the content owner's permission. Read the raw file first and preserve its line endings.
+
+If `wrote` lists the repair but a later read shows the old version, report that verification is uncertain. Don't repeat the repair on that evidence alone.
+
+## Edit summaries
+
+Pass a one-line `summary` to describe a meaningful change, such as `"Corrected the release date"`. OpenKnowledge keeps up to 80 characters in version history. Leave out secrets and personal information.
+
+For inline and local uploads, pass `summary` at the top level. For multipart uploads, send it with `complete`. Only an upload that creates a document records a summary. Uploads through a request page don't record one.
+
+## Markdown input admission
+
+Markdown rejects C0 control characters U+0000 through U+001F except tab, line feed and carriage return. In new text, remove the character or use a printable escape such as `\u0000`. Errors identify the first prohibited character in each field by its zero-based UTF-16 offset.
+
+A document write checks `content`. Find and replace checks `replace` but allows `find` to match an existing control. Skill updates check the submitted body. Markdown files in a bundle include frontmatter in the offset.
+
+### Brain MCP exec admission
+
+`cat >`, `tee` and `sed -i` check the whole resulting Markdown file. An append checks only the new text. NUL triggers `binary-unsupported`. Other prohibited controls trigger `invalid-markdown-content`.
+
+If an unrelated edit fails because of existing text, stop and ask the owner before changing it. A refused write saves nothing from the command.
+
+### Undo a shell edit in a folder brain
+
+A connected agent can undo its latest `exec` update to an existing, open Markdown page. Undo affects that session's changes to one page.
+
+1. Send a stable `openknowledge-session-id` on every request, including the original edit.
+2. Read the session ID from `$OK_SESSION`. For example, the header `editor-1` on `/brain-mcp` gives `mcp-editor-1`.
+3. Get the document ID from `GET /v1/brains/local/documents/lookup?path=notes.md`. Use that ID in the request path.
+
+```http
+POST /v1/brains/local/documents/{documentId}/undo
+Content-Type: application/json
+
+{"sessionId":"mcp-editor-1"}
+```
+
+Check `undone` and `undoneSteps`. The default is one step. Pass `steps` to undo more or `"all"` for the whole session on that page. If the session expired or the page closed, inspect [version history](#version-history).
+
+## Page components
+
+Run `components` inside `exec` to list available components. Run `components <Name>` for an example and the supported properties. See the [component reference](./components/index.mdx).
+
+The `component_prop_invalid` warning identifies an unknown property or invalid choice. Look in `advisories` for `exec` or `warnings` for `/v1`. The write still took effect.
+
+## Cloud API tools (beta)
+
+Use hosted MCP for workspace administration, invitations, sharing and publishing. Local `openknowledge mcp` supports brain operations such as `create`, `get` and `delete`, but doesn't offer the workspace tools.
+
+For operation names, parameters and examples, see the [tool reference](https://app.openknowledge.com/v1/mcp-tools) or download the [JSON schemas](https://app.openknowledge.com/v1/mcp-tools.json). The [Cloud API](https://app.openknowledge.com/v1/docs) lists the corresponding HTTP operations. Tool schemas can change during the 1.x beta. Updates preserve stored brain data.
+
+### Create or transfer a brain
+
+1. Call `workspaces` with `list`. Check `capabilities.createBrains` for the target workspace. For `plan-limit` or `workspace-read-only`, ask an Owner to check **Billing**.
+2. Call `brains` with `create` and the chosen workspace. Keep the [idempotency key](#retry-a-change) in case the reply gets lost.
+3. While setup is pending, call `get` with the returned ID every 1 to 2 seconds. Wait for `ready`. If setup ends in `failed`, a new attempt needs a new key.
+
+To list a workspace's brains, pass `workspaceId` to `list`. Use `sortBy` to sort by `lastOpenedAt`, `size`, `documentStorage` or `assetStorage`. Keep `sortBy` and `sortOrder` unchanged when paging. Request `includeUsage` to see [storage use](#brain-storage-usage).
+
+Call `preview_transfer` with `targetWorkspaceId` and `audience`. Check who will lose access. Call `transfer` with the same values and the returned `preview` token.
+
+The content and public site move with the brain. Workspace-wide file access clears.
+
+To leave a brain, use `leave` with the brain ID. The last Owner can't leave. If you lose the reply, check your direct role using `members` and `accessFrom: "brain"`. Don't repeat the call automatically. You could remove a new role.
+
+### Manage workspaces and accounts
+
+- Use `workspaces` to `get` workspace details or `update` a name or description as an Owner or Admin. Pass `includeUsage` to check billing limits and read-only status.
+- Use `list_my_joinable` and `join` for workspaces that accept your company domain. Using `leave` on a workspace removes you from every brain in it.
+- Use `account` without a brain to manage your profile, settings and themes.
+
+### Give someone access
+
+Choose the smallest scope the user requested.
+
+| Scope | Tool | What to do |
+| --- | --- | --- |
+| One page | `share` | Use `lookup_document` with the full path. Pass the returned `id` as `documentId`. A direct share grants Viewer access. |
+| One brain | `members` | Use `add` with `members: [{ userId, role }]` for active workspace members. Choose `viewer`, `editor` or `owner`. |
+| Team workspace | `invitations` | Use `create` with `workspaceId`. Acceptance can add a paid seat. Personal workspaces don't accept invitations. |
+
+Find a recipient with `members` and `list_workspace`. Search by name or email with `query` and use `items[].user.id`. To check how someone can access a brain, use `list`. A named role has `accessFrom: "brain"`. Inherited access has `accessFrom: "workspace"`.
+
+Before changing a role or share, read the current access. Use the correct `etag` as `ifMatch`.
+
+- For a brain role, use the person's direct role from `get` or `list`. Only Owners can change Owner roles.
+- For a direct share, use the `etag` in the recipient's `direct` field. Removing a share can leave inherited access in place.
+- For general access, use the top-level `etag` from `share` with `list`. In a Private brain in a Team workspace, `generalAccess: "workspace"` opens this file to all current and future workspace members. Set `restricted` to clear it. A Team brain still grants workspace access.
+
+If you get `precondition-failed` or `brain-action-stale`, review the latest access before making a change. Restart `list` without a cursor for `cursor-stale`. To remove retained shares on a deleted page, use `includeDeleted: true` and check `direct`.
+
+### Invite someone
+
+The `invitations` tool can send workspace invitations. For `invitation-required` on a page share, [invite the person from the app](/docs/teams/share-a-page). You can share directly with workspace members, existing direct recipients and Guests who accepted an invitation in this brain at their current verified address.
+
+- Use `list` with `sender: "me"` to check invitations you sent. For `already-invited`, check the pending invitation before resending. For `recipient-is-member`, grant access through `members` or `share`.
+- Use `update` to change a pending workspace invitation. Removing or downgrading a selected named role cancels the entire pending invitation.
+- Use `resend` to email the same link and restart its 30-day expiry. If `emailDelivery` is `failed` or `off`, share `invitationUrl` directly with the recipient. Use `delete` to cancel a pending invitation.
+- Use `list_my` to find invitations sent to you. Answer only at the user's request. Use `accept_my` for a workspace or document and `decline_my` for a workspace.
+
+Workspace invitations have a 24-hour limit of 100 per workspace, 10 per recipient in that workspace and 100 per sender across workspaces. Resends have separate hourly limits of 10 per recipient per workspace and 100 per sender. For `invitation-limit`, wait until `error.data.retryAt`.
+
+### Open a shared page
+
+Call `shared_with_me` with `list_my_shared` and no brain. Match the shared link's path against `url`, ignoring the query and fragment. Pass `brainId` as `brain`. For operations by ID, pass the page's `id` as `op.documentId`.
+
+| Task | Operation |
+| --- | --- |
+| Read metadata or source by ID | Use `get` or `get_content` with `documentId`. |
+| Read by path | Use `lookup` or `lookup_content` with the full `path`. |
+| Read headings | Use `list_headings` with `documentId`. Restart without `cursor` if the page changed. |
+| Edit | Use `write_content` or `find_replace_content` with `documentId`. Send the current `etag` as `ifMatch`. |
+| Undo | Use `undo` with `documentId` and the edit's `sessionId`. Set `steps` to undo more than the last step. |
+
+Guest Viewers can read shared pages and [embedded files](#read-an-asset). Editing requires `can_edit`.
+
+### Publish a page
+
+**Anyone with the public address can read a published page.** Only brain Owners can publish or unpublish it.
+
+1. Use `publish` with `lookup_document` to find the `documentId`. Check `list_pages` for a live version. Republishing through MCP replaces the app's link card and displays Mermaid diagrams as code.
+2. Call `publish_page` with the document ID and a UUID as `op.idempotencyKey`. Keep the returned snapshot `id` and `pageId`.
+3. Pass the snapshot ID to `get_snapshot`. While the status is `queued` or `building`, publishing continues. For `failed`, check `errorCode`. For `ready`, call `get_page` to get the public `url`.
+
+If another build is running, wait and retry with the same key. If you lose the key, check `lastSnapshotId` in `list_pages` before publishing again. A new publish needs a new key.
+
+Use `unpublish_page` with `pageId`. If you lose the response, check `liveSnapshotId` with `get_page`. Repeating an unpublish can remove a newer version.
+
+### Report a bug
+
+`bug_report` sends a ticket to OpenKnowledge. Show the user the `summary`, `details` and up to five text attachments before sending. Remove secrets. The ticket includes the account email and the sending app's name.
+
+Use `approval: "asked"` after approval, or `"standing"` only with prior permission for such reports. Keep the returned `reference`. Each call creates a new ticket. If the outcome is unknown, tell the user and don't resubmit. The limit is 10 reports per account per hour.
+
+### Handle an API error
+
+When `isError` is true, look for `error` in `structuredContent` or the JSON text.
+
+```json
+{
+  "error": {
+    "code": "api-unavailable",
+    "message": "The OpenKnowledge Cloud API is unavailable. Try again shortly.",
+    "retryable": true
+  }
+}
+```
+
+Input validation errors can arrive as text only. Correct the arguments before retrying. Use `brain` to select a brain and `cwd` to select a folder inside it, such as `notes` or `/brain/notes`.
+
+Use `error.code` and `error.retryable` in client logic. Follow any wait or user confirmation in the message. For API refusals, check `error.status` and `error.data`. See the [error reference](/docs/errors) for individual codes.
+
+The table covers connection failures. Read operations include listing and getting comments. Even a read-only command through `exec` counts as a change.
+
+| Code | Retry a read | Retry a change | What to do |
+| --- | --- | --- | --- |
+| `api-unavailable` | `true` | `true` | The API returned `503` or the call couldn't start. Wait, then check `error.data.applied` before repeating a change. |
+| `rate-limited` | `true` | `true` | Wait the time in the message. |
+| `api-unreachable` | `true` | `false` | Check the connection and any proxy. |
+| `api-timeout` | `true` | `false` | No answer arrived in time. Check the result of a change. |
+| `api-canceled` | `true` | `false` | The call stopped before completion. |
+| `api-unreadable` | `false` | `false` | Tell the user the response was unreadable. |
+| `api-blocked` | `false` | `false` | Ask the user to check the proxy, firewall or sign-in page. |
+| `api-overloaded` | `true` | `false` | Wait the specified time or at least 10 seconds before reading. Double each subsequent wait. Tell the user after a minute. |
+| `internal` | `false` | `false` | Report the failure to the user. |
+| `api-not-sent` | `false` | `false` | Nothing ran. Address the problem in the message. |
+| `connection-unauthorized` | `false` | `false` | Reconnect. Nothing ran. |
+| `internal` with `error.status` | `true` | `false` | The API returned `500` or `501`. Include `error.reference` when reporting the failure. |
+
+On a change, a `false` in this table can mean the change was already applied, except `api-not-sent` and `connection-unauthorized`. So after `api-unreachable`, `api-timeout`, `api-canceled`, `api-unreadable`, `api-blocked`, `api-overloaded`, `internal`, or the last row, the message says to read the current state first.
+
+If a forwarded tool call returns an HTML 403 page, OpenKnowledge reports `api-blocked` without quoting the page. Tell the user rather than retrying. Include the Cloudflare Ray ID (`error.data.cfRay`) when reporting the block to support if present.
+
+Follow the actual `retryable` field. A brain's own endpoint can refuse retries for `429` or `503` without `Retry-After`. Keep the `x-request-id` header when reporting a failed call.
+
+### Retry a change
+
+**Check what changed before repeating a write.** A lost response, `write-outcome-unknown` or an access check that failed after dispatch can mean the change went through. If `error.data.committed` is true, don't send the edit again.
+
+Use an `idempotencyKey` for these operations. If you omit it, the connection generates one. For a retry, use the original key, arguments, session and `ifMatch`.
+
+- Brain creation, comment creation and replies, and page publication support keys. Reuse the original comment text even if someone edited it.
+- Page writes, find and replace, and `properties` support keys. Cloud keeps document edit keys for 10 minutes. Restarting a local server clears them.
+- For `undo`, check the page first. The key can expire sooner, and a second undo can remove another edit.
+
+After expiry or `412 precondition-failed`, read the latest version. If the change is still needed, send a new key and the current `etag` as `ifMatch`. For `idempotency-key-reused`, check what the original call did.
+
+## Write outcomes
+
+For a document edit or undo, read `outcome`, `saved` and `nextStep` together. HTTP `200` can still mean the edit hasn't reached the file. When `saved` is false, the brain can already contain the change.
+
+The table uses `/v1` and hosted document operation names. The in-app agent protocol uses hyphens instead of underscores, such as `both-kept` and `re-read`.
+
+| Outcome | Saved | Next step |
+| --- | --- | --- |
+| `applied` | Yes | Continue unless a warning tells you to read again. |
+| `merged_first` | Yes | OpenKnowledge handled an outside change first. Read the result before editing. |
+| `both_kept` | Yes | Both versions appear in the page, the OpenKnowledge version first. Read the page before removing any duplicate. |
+| `projection_held` | No | The brain has the edit. Don't repeat it. Check `detail` for what delayed the file save. |
+| `refused` | No | Check `nextStep`. An edit can still be in the brain if the file save failed. |
+
+For `retry`, correct the request or wait as directed. For `re_read`, read the current document before acting. For `none`, don't resend the write. If the save is on hold, tell the user which file is affected and what `detail` says.
+
+## Refusals and held saves
+
+### Fix a rejected edit
+
+| Code | Action |
+| --- | --- |
+| `concurrent-overwrite-refused` | Wait for `Retry-After`, then read the latest version. Prefer a targeted change if another writer edited the page. |
+| `too-many-agent-sessions` or `brain-busy` | Wait the requested time. A new page may already exist even if the requested text didn't save. |
+| `brain-open-failed` | Tell the user about the [failed import check](/docs/reference/local-host-upgrade#when-the-import-check-fails). They can select **Import again**. |
+| `document-not-found` | Check the document ID and path. |
+| `reserved-document-name` | Choose a different name. Avoid `__template__/`. |
+| `frontmatter-malformed` | Correct the YAML. |
+| `frontmatter-edit-not-supported` or `invalid-frontmatter-patch` | Use [`properties`](#change-page-properties) and check the patch. |
+| `target-not-found` or `stale-target` | Read the latest text before editing. |
+| `several-matches` | Include surrounding text or supply `occurrence` with the current `etag` as `ifMatch`. |
+| `document-removed` | Check the new path. If the file was deleted, tell the user. Don't recreate it on your own. |
+| `document-in-conflict` | Tell the user which file can't be read as UTF-8 or no longer belongs to the document. |
+| `storage-error` or `durable-storage-error` | Wait for recovery and read the document. Never repeat a committed change. |
+
+### When a file save is on hold
+
+If another app has a file open, OpenKnowledge retries the save. A conflicting file, link or folder at the destination can require someone to move or rename it first. Preserve both copies and follow `detail`. See [External file conflicts](/docs/features/timeline-and-recovery#external-file-conflicts).
+
+While a Git operation runs, the edit can reach the brain before the file. If [folder sync is paused on another branch](/docs/features/folder-sync#git-branches), `exec` reads show the checked-out branch. Don't use them to verify the edit. Tell the user which branch to restore or select. No MCP tool changes the synced branch.
+
+### Agent identity on `/v1` writes
+
+Send both headers on each document edit to run it in an agent session.
+
+- `openknowledge-session-id` identifies the writer. Choose a stable, unique ID of 1 to 64 ASCII letters, digits, underscores or hyphens. Avoid the reserved prefixes `sign-in-` and `caller-`.
+- `openknowledge-session-name` names the agent. OpenKnowledge can display a short name such as `Claude` for `claude-code`.
+
+With either header alone, the caller gets credit. A name alone also records the agent's name. A blank name or malformed header can cause HTTP `400`. For undo, copy the returned `sessionId` exactly.
+
+Reusing a writer ID can combine edit attribution and undo history. On cloud MCP, separate members, clients and brains have separate write sessions.
+
+### Connection type
+
+Leave `openknowledge-connection-type` out of custom `/v1` requests. OpenKnowledge records the connection type with each change. Unsupported values can cause HTTP `400`.
+
+| Caller | Connection type |
+| --- | --- |
+| CLI or local MCP | `cli` or `local_mcp` |
+| Desktop terminal | `desktop_terminal_cli` or `desktop_terminal_mcp` |
+| Desktop chat | `desktop_acp_cli` or `desktop_acp_mcp` |
+| Desktop app or folder sync | `desktop` or `folder_sync` |
+| Browser | `browser` or `desktop` |
+| Third-party hosted MCP client | The server assigns `cloud_mcp`. |
 
 ### Refusals the agent cannot change
 
-The MCP server has no conflict tools, and no write tool takes a conflict parameter. A mistake in the request itself (a path with no document, malformed frontmatter YAML, a frontmatter edit sent as find and replace, a patch value the schema refuses, a reserved name) is `refused` with `nextStep: retry`: correct the request the way the detail says and send it again. A result with `outcome: refused` and `nextStep: none` is one nothing the agent sends can change: stop writing to that file, tell the user which file it is and what the result says, and carry on with other work rather than waiting; do not work around it by writing elsewhere. Git conflicts are handled in the app; see [Resolving a conflict](../features/git/sync.mdx#resolving-a-conflict).
+For `refused` with `nextStep: none`, stop writing to the affected file. Tell the user what happened and continue with unrelated work. Don't write a substitute copy elsewhere. MCP has no conflict resolution tool.
+
+### Brain storage usage
+
+On hosted MCP, use `brains` with `get` and `includeUsage: true`. The `usage` entries report bytes used, limits and status. Local brains omit this field.
+
+| Measure | What counts |
+| --- | --- |
+| `documentStorage`, `assetStorage` | Editable documents and current assets count against the workspace plan. Check `workspaces` with `includeUsage` for plan limits. |
+| `databaseStorage` | Documents, their history and trash, comments, indexes and other database content. The limit is 9.5 GB. |
+| `retainedAssetStorage` | Current assets, earlier versions and deleted assets awaiting removal. The limit is 100 GB. |
+| `historyStorage` | Edit history of documents outside the trash. |
+| `trashStorage` | Trashed documents and their history. |
+
+The figures overlap. Don't add them together. Usage can lag by up to an hour and omits pending upload reservations. To find large files, use the HTTP API's `brains_files_list` with `recursive=true`, `sortBy=sizeWithHistory` and `sortOrder=desc`.
+
+### Brain storage refusals
+
+Pass storage warnings on to the user. Use `warnings[].code` for client logic and `detail` for the explanation.
+
+| Code | What reached its limit | What to do |
+| --- | --- | --- |
+| `storage-limit-reached` | Workspace plan | Ask the user to free space or upgrade. Existing pages can still be edited. |
+| `storage-full` | Brain database | Reads and deletion-only shell commands still work. Ask the user to [free space](../features/cloud-brains.mdx#when-brain-storage-is-full). |
+| `storage-quota-exceeded` | Retained assets | Check the [brain storage limit](../features/cloud-brains.mdx#brain-storage-limit). Earlier versions and trashed files still count. |
+
+The database warns at 8.5 GB and stops accepting edits at 9.5 GB. Writes resume below 9.2 GB. Uploads report `storage_near_limit` at 80% of the retained asset limit.
+
+A storage refusal cancels the entire `exec` command. Don't retry until there's room. **Emptying the trash permanently deletes other people's entries too.**
+
+### Brain action refusals
+
+Check `error.data.reasons` for all restrictions. A workspace can be read-only while your role also prevents the action.
+
+| Code | Next step |
+| --- | --- |
+| `brain-action-credential` or `connection-unauthorized` | Sign in again or reauthorize the client. |
+| `insufficient-role` | Ask a brain Owner for the required access. |
+| `document-share-only` | Request access to the brain to edit, comment or share. |
+| `workspace-read-only` | Ask a workspace Owner to check **Billing**. |
+| `brain-action-superseded` | Check current access before retrying. |
+| `brain-action-stale` | Wait, then check current access. |
+
+A local upload can report `brain-action-permission`. Retry only when `retryable` is true. If an `exec` move loses access while updating links, the move can stand. Check the warnings before acting.
 
 ## Preview links
 
-Read and write tools return a `previewUrl` for any doc they touched, but **those are route-only** (`/#/<doc>` with no host:port), meant to identify the doc, not to be opened as-is. Hosts that want to open the editor (Claude Code Desktop's `preview_start({url})`, terminal `open <url>`) call `preview_url` to resolve the full URL once per session.
-
-`preview_url` always carries an `autoOpen` boolean (top-level on its response) reflecting the user's [`appearance.preview.autoOpen`](./configuration.mdx) preference. The write tools (`write`, `edit`) carry the same boolean on the `warning` object, which fires only when no browser is attached to the preview. In the common case (a browser is attached), the write response has no `warning` and no `autoOpen` field. Agents honor `autoOpen` before navigating: `true` (default) follows the host-capability routing in the bundled skill; `false` means the user is managing their own preview window, so the agent surfaces the URL on request but does not open or refresh anything. The value is resolved fresh on every tool call, so a mid-session toggle propagates within 0–1 calls, with no client restart.
+For a cloud page, use `wrote[].url` from `exec` to open it in a browser. If absent, give the brain name and page path. A missing link doesn't mean the write failed.
 
 ## Refresh agent guidance
 
-Update the OpenKnowledge build that serves your MCP connection. If you use the desktop app, update that app; on macOS, the CLI can use its bundled server and skills, so updating only the npm package can leave the desktop's older guidance in use. For a standalone CLI installation, update the CLI.
+Update the app or standalone CLI that provides the connection. On macOS, the CLI can use the desktop app's bundled server. Updating the npm package alone can leave the older server in use.
 
-Then run `ok init` in the project, or turn its editor integration off and on in **Settings → Agent connections**. Reconnect the agent client to load the updated tools and project skill.
+Reconnect the client to refresh tool descriptions. Start a new thread to refresh an in-app agent's skill. The desktop app updates the [discovery skill](../features/skills/built-in-skills.mdx#the-discovery-skill) in connected AI tools. It doesn't update [copies inside a brain](../features/skills/cloud-brains.mdx#openknowledges-own-skill).
 
-In-app agents refresh their bundled skill when a new thread starts. The Claude Code plugin starts OpenKnowledge through `npx @inkeep/open-knowledge@latest mcp` and does not bundle a skill; refresh project guidance with the steps above. `ok repair-skills` repairs user-global bundles and restores missing project copies, but preserves an existing project skill; use the steps above to refresh that copy.
+<PublicOnly>The [Claude Code marketplace plugin](/docs/integrations/claude-code#install) installs the discovery skill. Register MCP separately with `claude mcp add`.</PublicOnly>

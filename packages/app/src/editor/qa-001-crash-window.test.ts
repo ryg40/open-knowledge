@@ -3,8 +3,9 @@ import { setTimeout as wait } from 'node:timers/promises';
 import { afterEach, describe, expect, it } from 'vitest';
 import * as Y from 'yjs';
 import { UNKNOWN_BRANCH_SENTINEL } from './client-persistence';
-import { ProviderPool } from './provider-pool';
+import { ProviderPool } from './provider-pool.test-helper';
 import { readReplayOutboxEntry, writeReplayOutboxEntry } from './replay-outbox';
+import { localBrainScope } from './stored-names.test-helper';
 
 const DUMMY_WS = 'ws://localhost:1/collab';
 
@@ -42,16 +43,16 @@ afterEach(() => pool?.dispose());
 
 describe('QA-001 crash-window sweep (occurrence-count oracle, ratified consume-first)', () => {
   it('WINDOW: crash before consume -> reopen replays the edit EXACTLY ONCE (count===1, never 2)', async () => {
-    const docName = `qa001-${randomUUID()}`;
+    const documentPath = `qa001-${randomUUID()}`;
     const marker = `crash-before-consume-${randomUUID()}`;
     const { delta, fullState } = buildSourceOnlyState(marker);
     await writeReplayOutboxEntry(
-      { branch: UNKNOWN_BRANCH_SENTINEL, docName, namespace: null },
+      { branch: UNKNOWN_BRANCH_SENTINEL, documentPath, storageScope: localBrainScope() },
       { delta, fullState },
     );
 
     pool = new ProviderPool(3, DUMMY_WS);
-    const entry = pool.open(docName);
+    const entry = pool.open(documentPath);
     if (!entry) throw new Error('expected entry');
     entry.observerCleanup = () => {};
     entry.provider.emit('synced', { state: true });
@@ -62,18 +63,18 @@ describe('QA-001 crash-window sweep (occurrence-count oracle, ratified consume-f
     expect(
       await readReplayOutboxEntry({
         branch: UNKNOWN_BRANCH_SENTINEL,
-        docName,
-        namespace: null,
+        documentPath,
+        storageScope: localBrainScope(),
       }),
     ).toBeNull();
   });
 
   it('WINDOW: consume happens but apply fails (corrupt = the between-consume-and-apply tail) -> content ABSENT (count 0), entry gone, NEVER doubled', async () => {
-    const docName = `qa001-${randomUUID()}`;
+    const documentPath = `qa001-${randomUUID()}`;
     const real = buildSourceOnlyState('real content that will be truncated');
     const truncated = real.fullState.slice(0, 4);
     await writeReplayOutboxEntry(
-      { branch: UNKNOWN_BRANCH_SENTINEL, docName, namespace: null },
+      { branch: UNKNOWN_BRANCH_SENTINEL, documentPath, storageScope: localBrainScope() },
       {
         delta: truncated,
         fullState: truncated,
@@ -81,7 +82,7 @@ describe('QA-001 crash-window sweep (occurrence-count oracle, ratified consume-f
     );
 
     pool = new ProviderPool(3, DUMMY_WS);
-    const entry = pool.open(docName);
+    const entry = pool.open(documentPath);
     if (!entry) throw new Error('expected entry');
     entry.observerCleanup = () => {};
     entry.provider.emit('synced', { state: true });
@@ -91,8 +92,8 @@ describe('QA-001 crash-window sweep (occurrence-count oracle, ratified consume-f
       consumed =
         (await readReplayOutboxEntry({
           branch: UNKNOWN_BRANCH_SENTINEL,
-          docName,
-          namespace: null,
+          documentPath,
+          storageScope: localBrainScope(),
         })) === null;
       if (!consumed) await wait(10);
     }
@@ -101,16 +102,16 @@ describe('QA-001 crash-window sweep (occurrence-count oracle, ratified consume-f
   });
 
   it('IDEMPOTENCE: a double `synced` fire in the SAME open applies at most once (count<=1, never 2)', async () => {
-    const docName = `qa001-${randomUUID()}`;
+    const documentPath = `qa001-${randomUUID()}`;
     const marker = `double-fire-${randomUUID()}`;
     const { delta, fullState } = buildSourceOnlyState(marker);
     await writeReplayOutboxEntry(
-      { branch: UNKNOWN_BRANCH_SENTINEL, docName, namespace: null },
+      { branch: UNKNOWN_BRANCH_SENTINEL, documentPath, storageScope: localBrainScope() },
       { delta, fullState },
     );
 
     pool = new ProviderPool(3, DUMMY_WS);
-    const entry = pool.open(docName);
+    const entry = pool.open(documentPath);
     if (!entry) throw new Error('expected entry');
     entry.observerCleanup = () => {};
     entry.provider.emit('synced', { state: true });
@@ -123,16 +124,16 @@ describe('QA-001 crash-window sweep (occurrence-count oracle, ratified consume-f
   });
 
   it('REOPEN after a completed recovery: no second application on the next tab (count of applications === 1 total)', async () => {
-    const docName = `qa001-${randomUUID()}`;
+    const documentPath = `qa001-${randomUUID()}`;
     const marker = `reopen-once-${randomUUID()}`;
     const { delta, fullState } = buildSourceOnlyState(marker);
     await writeReplayOutboxEntry(
-      { branch: UNKNOWN_BRANCH_SENTINEL, docName, namespace: null },
+      { branch: UNKNOWN_BRANCH_SENTINEL, documentPath, storageScope: localBrainScope() },
       { delta, fullState },
     );
 
     pool = new ProviderPool(3, DUMMY_WS);
-    const e1 = pool.open(docName);
+    const e1 = pool.open(documentPath);
     if (!e1) throw new Error('expected e1');
     e1.observerCleanup = () => {};
     e1.provider.emit('synced', { state: true });
@@ -141,7 +142,7 @@ describe('QA-001 crash-window sweep (occurrence-count oracle, ratified consume-f
     pool.dispose();
 
     pool = new ProviderPool(3, DUMMY_WS);
-    const e2 = pool.open(docName);
+    const e2 = pool.open(documentPath);
     if (!e2) throw new Error('expected e2');
     e2.observerCleanup = () => {};
     e2.provider.emit('synced', { state: true });
@@ -150,8 +151,8 @@ describe('QA-001 crash-window sweep (occurrence-count oracle, ratified consume-f
     expect(
       await readReplayOutboxEntry({
         branch: UNKNOWN_BRANCH_SENTINEL,
-        docName,
-        namespace: null,
+        documentPath,
+        storageScope: localBrainScope(),
       }),
     ).toBeNull();
   });

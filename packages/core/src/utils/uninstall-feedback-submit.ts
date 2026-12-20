@@ -1,3 +1,5 @@
+import { ISOLATED_PROFILE } from '../constants/isolated-profile.ts';
+import { INTAKE_BASE_URL } from '../constants/origins.ts';
 import type { UninstallFeedbackReason } from '../constants/uninstall-feedback.ts';
 
 export type UninstallFeedbackSource = 'desktop_uninstall' | 'cli_uninstall';
@@ -22,7 +24,7 @@ export type UninstallFeedbackResult =
   | { ok: true; reference: string }
   | { ok: false; reason: 'invalid' | 'unavailable' | 'timeout' | 'error' };
 
-const DEFAULT_INTAKE_ORIGIN = 'https://openknowledge.ai';
+const DEFAULT_INTAKE_ORIGIN = INTAKE_BASE_URL;
 
 const DEFAULT_TIMEOUT_MS = 4_000;
 
@@ -56,8 +58,8 @@ function resolveIntakeOrigin(): URL | null {
   const fromEnv =
     typeof process === 'undefined'
       ? undefined
-      : presentText(process.env?.OK_FEEDBACK_INTAKE_ORIGIN);
-  return transportSafeOrigin(fromEnv ?? DEFAULT_INTAKE_ORIGIN);
+      : presentText(process.env?.OPENKNOWLEDGE_FEEDBACK_INTAKE_ORIGIN);
+  return transportSafeOrigin(ISOLATED_PROFILE?.siteOrigin ?? fromEnv ?? DEFAULT_INTAKE_ORIGIN);
 }
 
 function plausibleEmail(value: string | undefined): string | undefined {
@@ -74,6 +76,7 @@ async function sendFeedback(
   try {
     const response = await fetch(url, {
       method: 'POST',
+      redirect: 'error',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
       signal: AbortSignal.timeout(timeoutMs),

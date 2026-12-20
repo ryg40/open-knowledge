@@ -1,10 +1,11 @@
 import { setTimeout as wait } from 'node:timers/promises';
-import { normalizeBridge } from '@inkeep/open-knowledge-core';
+import { normalizeBridge } from '@inkeep/openknowledge-core';
+import { toBroadcasterKey } from '@inkeep/openknowledge-server';
 import { afterAll, beforeAll, describe, expect, test } from 'vitest';
 import { HARNESS_BOOT_TIMEOUT_MS } from './harness-boot-timeout';
 import {
   agentUndo,
-  agentWriteMd,
+  agentWriteMdSession,
   assertBridgeInvariant,
   createTestServer,
   type TestServer,
@@ -43,35 +44,35 @@ const STEP_MARKERS = ['STEP-ONE-BODY', 'STEP-TWO-BODY'];
 
 describe('redo at the bridge rung on an unregistered-component doc', () => {
   test('after a real agent-undo the redo stack is empty and redo does not restore the edit', async () => {
-    const docName = `redo-jsx-${crypto.randomUUID()}`;
+    const documentPath = `redo-jsx-${crypto.randomUUID()}.md`;
     const agentSuffix = `redo-${crypto.randomUUID().slice(0, 8)}`;
-    const connectionId = `agent-${agentSuffix}`;
-    const sm = server.instance.sessionManager;
+    const sm = server.sessionManager;
+    const session = await agentWriteMdSession(server, SEED, {
+      documentPath,
+      agentId: agentSuffix,
+      agentName: `A-${agentSuffix}`,
+      position: 'replace',
+    });
+    const sessionKey = toBroadcasterKey(session);
     try {
-      await agentWriteMd(server.port, SEED, {
-        docName,
-        agentId: agentSuffix,
-        agentName: `A-${agentSuffix}`,
-        position: 'replace',
-      });
       await wait(600);
 
-      const sess = await sm.getSession(docName, connectionId);
+      const sess = await sm.getSession(documentPath, sessionKey);
       const ytext = sess.dc.document.getText('source');
       const preEdit = ytext.toString();
       for (const m of STEP_MARKERS) expect(preEdit).toContain(m);
 
-      await agentWriteMd(server.port, '\n\nREDO-CHAR-EDIT paragraph.\n', {
-        docName,
-        agentId: agentSuffix,
-        agentName: `A-${agentSuffix}`,
-        position: 'append',
-      });
-      await wait(600);
+      expect(
+        await agentWriteMdSession(server, '\n\nREDO-CHAR-EDIT paragraph.\n', {
+          documentPath,
+          agentId: agentSuffix,
+          agentName: `A-${agentSuffix}`,
+          position: 'append',
+        }),
+      ).toBe(session);
       expect(ytext.toString()).toContain('REDO-CHAR-EDIT');
 
-      await agentUndo(server.port, { docName, connectionId, scope: 'last' });
-      await wait(400);
+      await agentUndo(server, { documentPath, sessionId: session });
       const afterUndo = ytext.toString();
       expect(afterUndo).not.toContain('REDO-CHAR-EDIT');
       expect(normalizeBridge(afterUndo)).toBe(normalizeBridge(preEdit));
@@ -88,7 +89,7 @@ describe('redo at the bridge rung on an unregistered-component doc', () => {
       expect(normalizeBridge(afterRedoAttempt)).toBe(normalizeBridge(preEdit));
       assertBridgeInvariant(ytext, sess.dc.document.getXmlFragment('default'));
     } finally {
-      await sm.closeSession(docName, connectionId).catch(() => {});
+      await sm.closeSession(documentPath, sessionKey).catch(() => {});
     }
   }, 30_000);
 });

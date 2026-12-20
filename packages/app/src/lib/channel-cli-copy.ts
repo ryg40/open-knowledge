@@ -2,16 +2,20 @@ import {
   type DesktopProduct,
   desktopProductForCliCommand,
   userHomeDisplayPath,
-} from '@inkeep/open-knowledge-core/constants/product';
+} from '@inkeep/openknowledge-core/constants/product';
 
-function rendererDesktopProduct(): DesktopProduct {
+export function rendererDesktopProduct(): DesktopProduct {
   return desktopProductForCliCommand(
     typeof window === 'undefined' ? null : window.okDesktop?.cliCommandName,
   );
 }
 
 export function okCliCommandName(): string {
-  return rendererDesktopProduct().cliCommandNames[0];
+  return rendererDesktopProduct().cliCommandName;
+}
+
+export function okProductName(): string {
+  return rendererDesktopProduct().productName;
 }
 
 export function okUserHomeLabel(...segments: string[]): string {

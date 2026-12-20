@@ -1,0 +1,190 @@
+{
+  "local local_comments_mentionCandidates_list": {
+    "rules": ["list-has-get", "list-created-at"],
+    "reason": "Mention candidates and names for existing mentions are computed on each read. They refer to people by `userId`, have no `createdAt` and have no single lookup."
+  },
+  "local local_device_skills_get": {
+    "rules": ["get-has-id"],
+    "reason": "Answers `BrainSkill`, the record `brains_skills_get` answers, which names the skill by the `name` in the path, with no `id`; it follows when `brains_skills_get` does."
+  },
+  "local local_docNotices_list": {
+    "rules": ["list-has-get"],
+    "reason": "Its `items` are a `oneOf` of notice kinds, which the single-get rule reports rather than evaluates, and a notice is only listed or dismissed, never read alone. Listed when this rule was added."
+  },
+  "local local_me_settings_themes_list": {
+    "rules": ["list-has-get"],
+    "reason": "The list includes IDs of unusable themes under `unusable`. Only the themes under `items` can be read with `local_me_settings_themes_get`."
+  },
+  "local path:/v1/brains/{brainId}": {
+    "rules": ["path-id-has-get"],
+    "reason": "The local document holds only the brain's Folder sync operations under `/v1/brains/{brainId}`. A local server also serves `GET /v1/brains/{brainId}`, which the public document at `/v1/openapi.json` publishes."
+  },
+  "local path:/v1/local/device/brains/{brainKey}": {
+    "rules": ["path-id-has-get"],
+    "reason": "`{brainKey}` identifies the device settings for a local folder brain or a Cloud brain. The device serves `GET` at `{brainKey}/settings` and has no brain resource at `{brainKey}` itself."
+  },
+  "local record[\"accountId\"][\"LocalSignedInAccount\"]": {
+    "rules": ["record-has-id"],
+    "reason": "`LocalSignedInAccount` names the Cloud account by `accountId`, the user ID `GET /v1/me` answers there as `id`, which points at that account rather than naming this reply. Listed when this rule was added."
+  },
+  "local repeated[\"schema\"][\"local_server_diagnostics_replace\"][\"requestBody/content/application~1json/schema\"]": {
+    "rules": ["shared-components"],
+    "reason": "`local_server_diagnostics_replace` uses one schema for the request body and the reply. OpenAPI repeats it inline. A shared component would name a single `record` flag used only by this operation."
+  },
+  "local value[\"\\u002a\"][\"local_device_skills_files_replace\"][\"requestBody/content/application~1json/schema/properties/ifNoneMatch\"]": {
+    "rules": ["enum-value-snake-case"],
+    "reason": "`ifNoneMatch` takes the one value `*`, the spelling HTTP's `If-None-Match` header gives \"save only when nothing is there yet\"; no `snake_case` word says it."
+  },
+  "public brains_assets_get": {
+    "rules": ["get-has-list"],
+    "reason": "Answers the file a caller holding its ID reads, named by `id`. Files have no `_list` of their own: `brains_documents_list` returns them as `kind` `asset` rows, and `assets/content?path=` (`brains_assets_content_get`) is the by-path read for files, as `documents/lookup?path=` (`brains_documents_lookup`) is for documents. Listed when the operation was added, after this rule."
+  },
+  "public brains_assets_versions_get": {
+    "rules": ["get-has-id"],
+    "reason": "Answers `AssetVersion`, which names the version by `version`, with no `id`; the file is named by `assetId` in the path. Listed when this rule was added."
+  },
+  "public brains_comments_messages_get": {
+    "rules": ["get-has-list"],
+    "reason": "Answers `CommentMessage`, the record a thread lists under `messages` in `brains_comments_list` and `brains_comments_get`. A thread holds all its replies, so no `_list` answers replies apart from their thread. Listed when the operation was added, after this rule."
+  },
+  "public brains_documents_access_get": {
+    "rules": ["get-has-id"],
+    "reason": "Answers `DocumentAccessEntry`, the row `brains_documents_access_list` lists, whose member and guest variants identify a person by `user.id`. The union has no shared `id`."
+  },
+  "public brains_documents_get": {
+    "rules": ["get-has-list"],
+    "reason": "Returns a `Document`. The files list includes documents in a `FileListEntry` union. Remove this exception when the checker can match a single read to a variant of that union."
+  },
+  "public brains_documents_versions_get": {
+    "rules": ["get-has-id", "get-has-list"],
+    "reason": "Answers `DocumentVersion`, which names the version by `version`, with no `id`. It answers the document's source at that version, not a `brains_documents_versions_list` row: the version get reads the document's text at any version, including ones the history does not list, because history entries are editing periods computed on each read."
+  },
+  "public brains_documents_versions_list": {
+    "rules": ["list-has-get", "list-created-at"],
+    "reason": "The server groups edits into periods on each read. Each period names its brain and document and has startedAt and endedAt, with no stored creation time. The version get returns source at any version, including edits inside a period, so its reply differs from a list row."
+  },
+  "public brains_files_list": {
+    "rules": ["list-has-get"],
+    "reason": "Each file kind has its own lookup. No single lookup returns the `FileListEntry` union, and listed documents and assets also carry `historyBytes`."
+  },
+  "public brains_folderSync_batches_get": {
+    "rules": ["get-has-list"],
+    "reason": "No `_list` lists batches: the folder sync client reads a batch only by the ID it was given when it opened it. Listed when this rule was added."
+  },
+  "public brains_folders_get": {
+    "rules": ["get-has-list"],
+    "reason": "Answers `Folder`, the same object `brains_files_list` lists for a folder. `brains_files_list` lists every kind as the `FileListEntry` union, told apart by `kind`; the list for one kind is `brains_files_list` with `kind`. The checker does not evaluate a `oneOf` row, so it cannot match this read to that list."
+  },
+  "public brains_get": {
+    "rules": ["get-has-list"],
+    "reason": "Answers the open `Brain` union. `brains_list` lists Cloud brains. A local server returns its own brain and serves no `brains_list`."
+  },
+  "public brains_links_backlinks_list": {
+    "rules": ["list-has-get", "list-created-at"],
+    "reason": "Its rows are the documents that link to this one, read from the link index, not records of the list's own: each names its document by that document's own `id`, which `brains_documents_get` and the other document operations answer, so no `_get` answers a row and a row has no `createdAt` of its own."
+  },
+  "public brains_links_forward_list": {
+    "rules": ["list-has-get", "list-created-at"],
+    "reason": "Its rows are links to documents, not document records: each names the document it reaches by that document's own `id`, which `brains_documents_get` and the other document operations answer, so no `_get` answers a row and a row has no `createdAt` of its own."
+  },
+  "public brains_links_hubs_list": {
+    "rules": ["list-has-get", "list-created-at"],
+    "reason": "Its rows are link targets ranked from the link index, not records of the list's own: a row for a document names it by that document's own `id`, which `brains_documents_get` and the other document operations answer, so no `_get` answers a row and a row has no `createdAt` of its own."
+  },
+  "public brains_links_orphans_list": {
+    "rules": ["list-has-get", "list-created-at"],
+    "reason": "Its rows are documents the link index selects on each read, not records of the list's own: each names its document by that document's own `id`, which `brains_documents_get` and the other document operations answer, so no `_get` answers a row and a row has no `createdAt` of its own."
+  },
+  "public brains_members_get": {
+    "rules": ["get-has-id"],
+    "reason": "Answers `BrainMember`, the row `brains_members_list` lists, which identifies the person by `user.id` and has no separate membership `id`."
+  },
+  "public brains_site_snapshots_get": {
+    "rules": ["get-has-list"],
+    "reason": "No `_list` lists snapshots: a snapshot is one build of one page, which a client reads by the `snapshotId` its publish returned, or by a page's `liveSnapshotId` or `lastSnapshotId`, to follow that build. Listed when this rule was added."
+  },
+  "public brains_skills_get": {
+    "rules": ["get-has-id"],
+    "reason": "Answers `BrainSkill`, the record `brains_skills_list` lists, which names the skill by the `name` in the path, with no `id`."
+  },
+  "public brains_symlinks_get": {
+    "rules": ["get-has-list"],
+    "reason": "Answers `Symlink`, the same object `brains_files_list` lists for a link. `brains_files_list` lists every kind as the `FileListEntry` union, told apart by `kind`; the list for one kind is `brains_files_list` with `kind`. The checker does not evaluate a `oneOf` row, so it cannot match this read to that list."
+  },
+  "public brains_tags_documents_list": {
+    "rules": ["list-has-get", "list-created-at"],
+    "reason": "Its rows are the documents that carry the tag, read from the link index, not records of the list's own: each names its document by that document's own `id`, which `brains_documents_get` and the other document operations answer, so no `_get` answers a row and a row has no `createdAt` of its own."
+  },
+  "public invitations_get": {
+    "rules": ["get-has-list"],
+    "reason": "A public read requires an individual invitation link. The API never lists invitation links for signed-out callers."
+  },
+  "public me_joinableWorkspaces_list": {
+    "rules": ["list-has-get", "list-created-at"],
+    "reason": "Lists workspaces you could join as `JoinableWorkspace`, and no single get answers one. An offer has no `createdAt` of its own: it is computed on every read from the domain your Google Workspace sign-in proves, the workspaces that approved it and your memberships, and is not a stored record. The workspace's own creation time is not the offer's, so the row leaves it out. Listed for `list-has-get` when that rule was added, and for `list-created-at` with PRD-15192."
+  },
+  "public me_settings_themes_list": {
+    "rules": ["list-has-get"],
+    "reason": "Each page lists the themes that cannot be used apart, under `unusable`, and those carry an `id` that no single get answers, since `me_settings_themes_get` answers such a theme `409`. Listed when this rule was added."
+  },
+  "public me_sharedDocuments_list": {
+    "rules": ["list-has-get"],
+    "reason": "Lists documents shared with you as `SharedDocument`, with no single get for one. Listed when this rule was added."
+  },
+  "public path:/v1/brains/{brainId}/folder-sync/bindings/{bindingId}": {
+    "rules": ["path-id-has-get"],
+    "reason": "No `GET` is served at `…/folder-sync/bindings/{bindingId}`: the folder sync client registers a binding with `POST …/folder-sync/bindings` and works under it by the server's `bindingId`, and neither reads one binding. Listed when this rule was added."
+  },
+  "public path:/v1/brains/{brainId}/folder-sync/bindings/{bindingId}/batches/{batchId}/operations/{operationId}": {
+    "rules": ["path-id-has-get"],
+    "reason": "A batch's operation is executed by its ID, but read only inside its batch. Listed when this rule was added."
+  },
+  "public path:/v1/brains/{brainId}/imports/{importId}": {
+    "rules": ["path-id-has-get"],
+    "reason": "No `GET` is served at `…/imports/{…}`: the importing client registers an import with `PUT` under its own `importId` and resumes it by repeating that `PUT`, which answers the next batch number, so nothing reads one import. The import routes moved here from outside `/v1`, where the brain's path had no `GET` either."
+  },
+  "public path:/v1/brains/{brainId}/imports/{importId}/batches/{batchNumber}": {
+    "rules": ["path-id-has-get"],
+    "reason": "An import's batch is sent with `PUT` by its number and never read back; the register and batch replies report the next batch number in `nextBatchNumber`. The batch route moved here from outside `/v1`, where the number was sent in the body."
+  },
+  "public path:/v1/brains/{brainId}/uploads/{uploadId}/parts/{partNumber}": {
+    "rules": ["path-id-has-get"],
+    "reason": "An upload's part is sent with `PUT` by its number and never read back; `brains_uploads_get` reports the parts received in `partsReceived`. The part route moved here from `/brains/{brainId}/api/uploads/{uploadId}/parts/{partNumber}`, which was listed for the same reason when this rule was added."
+  },
+  "public record[\"brainId\"][\"InvitationBrain\"]": {
+    "rules": ["record-has-id"],
+    "reason": "An `InvitationBrain` selection has no identity of its own. Its `brainId` refers to the selected brain."
+  },
+  "public record[\"brainId\"][\"InvitationForYouBrain\"]": {
+    "rules": ["record-has-id"],
+    "reason": "An `InvitationForYouBrain` selection has no identity of its own. Its `brainId` refers to the selected brain."
+  },
+  "public repeated[\"schema\"][\"brains_documents_versions_restore\"][\"requestBody/content/application~1json/schema\"]": {
+    "rules": ["shared-components"],
+    "reason": "`brains_documents_versions_restore` repeats its `requestBody/content/application/json/schema` schema elsewhere in the public document. oRPC builds this request body from each operation's own input, which also holds its path parameters, so the body has no zod schema of its own to register."
+  },
+  "public repeated[\"schema\"][\"brains_links_dead_list\"][\"responses/200/content/application~1json/schema/properties/items/items/properties/sources/items\"]": {
+    "rules": ["shared-components"],
+    "reason": "`brains_links_dead_list` repeats its `sources/items` schema elsewhere in the public document. Its nested fields have no description, and the snapshot test requires every component and every property inside one to be described, so registering it waits on those descriptions."
+  },
+  "public repeated[\"schema\"][\"brains_members_add\"][\"requestBody/content/application~1json/schema/properties/members/items\"]": {
+    "rules": ["shared-components"],
+    "reason": "`brains_members_add` repeats its `members/items` schema elsewhere in the public document. Its nested fields have no description, and the snapshot test requires every component and every property inside one to be described, so registering it waits on those descriptions."
+  },
+  "public single-value[\"EmailDomain\"]": {
+    "rules": ["shared-components"],
+    "reason": "`EmailDomain` is published as its own component so its `hostname` format, length limits and examples are documented once and named in the workspace company-domain operations; a snapshot test pins it. Listed when this rule was added."
+  },
+  "public value[\"client-outdated\"][\"ClientOutdatedRefusal\"][\"properties/reason\"]": {
+    "rules": ["enum-value-snake-case"],
+    "reason": "`client-outdated` is the `reason` the Cloud version floor has always sent, and released apps match that exact value to show Update required, so renaming it would stop them recognising the refusal. It is also the refusal's registered error name, the suffix of its `urn:openknowledge:error:client-outdated` problem type."
+  },
+  "public workspaces_companyDomains_get": {
+    "rules": ["get-has-id"],
+    "reason": "Answers `WorkspaceCompanyDomain`, the record `workspaces_companyDomains_list` lists, which is named by its `domain`, with no `id`. Listed when this operation was added."
+  },
+  "public workspaces_members_get": {
+    "rules": ["get-has-id"],
+    "reason": "A `WorkspaceMember` identifies the person by `user.id`. The membership has no separate `id`."
+  }
+}

@@ -4,10 +4,8 @@ import {
   asTargetNamespace,
   createBasenameIndex,
   createTargetNamespace,
-  createWikiAssetResolver,
-} from '@inkeep/open-knowledge-core';
+} from '@inkeep/openknowledge-core';
 import type { ContentFilter } from './content-filter.ts';
-import { stripDocExtension } from './doc-extensions.ts';
 import {
   type AllFileEntries,
   type FolderIndexEntry,
@@ -16,6 +14,8 @@ import {
 } from './file-watcher.ts';
 import { getLogger } from './logger.ts';
 import { isWithinDir, toPosix } from './path-utils.ts';
+import type { DocRegistry } from './storage/providers.ts';
+import { storeFolderGraphTargets } from './write-advisory-links.ts';
 
 const log = getLogger('local-target-inventory');
 
@@ -52,7 +52,7 @@ function canonicalRelativePath(contentDir: string, canonicalPath: string): strin
   return candidate;
 }
 
-function projectFolderAliases(
+function brainFolderAliases(
   identities: Set<string>,
   folderAliases: ReadonlyMap<string, string>,
 ): void {
@@ -107,18 +107,52 @@ export function localTargetInventoryFromIndexes(
 
     const canonicalPath = canonicalRelativePath(contentDir, entry.canonicalPath);
     if (canonicalPath) {
-      targets.add(entry.kind === 'markdown' ? stripDocExtension(canonicalPath) : canonicalPath);
+      targets.add(canonicalPath);
     }
   }
 
-  projectFolderAliases(documentTargets, folderAliases);
-  projectFolderAliases(fileTargets, folderAliases);
-  projectFolderAliases(folderTargets, folderAliases);
+  brainFolderAliases(documentTargets, folderAliases);
+  brainFolderAliases(fileTargets, folderAliases);
+  brainFolderAliases(folderTargets, folderAliases);
 
   return {
     documentTargets: [...documentTargets],
     fileTargets: [...fileTargets],
     folderTargets: [...folderTargets],
+  };
+}
+
+function unionTargets(base: readonly string[], added: readonly string[]): readonly string[] {
+  if (added.length === 0) return base;
+  return [...new Set([...base, ...added])];
+}
+
+export function createStoreFolderGraphTargetMerger(
+  registry: Pick<DocRegistry, 'folderGraph' | 'onChange'>,
+): ((inventory: WatcherLocalTargetInventory) => WatcherLocalTargetInventory) | undefined {
+  if (registry.onChange === undefined) return undefined;
+  let targets: ReturnType<typeof storeFolderGraphTargets> | undefined;
+  registry.onChange(() => {
+    targets = undefined;
+  });
+  const merges = new WeakMap<
+    WatcherLocalTargetInventory,
+    {
+      readonly targets: ReturnType<typeof storeFolderGraphTargets>;
+      readonly merged: WatcherLocalTargetInventory;
+    }
+  >();
+  return (inventory) => {
+    targets ??= storeFolderGraphTargets(registry.folderGraph());
+    const cached = merges.get(inventory);
+    if (cached?.targets === targets) return cached.merged;
+    const merged: WatcherLocalTargetInventory = {
+      documentTargets: inventory.documentTargets,
+      fileTargets: unionTargets(inventory.fileTargets, targets.files),
+      folderTargets: unionTargets(inventory.folderTargets, targets.folders),
+    };
+    merges.set(inventory, { targets, merged });
+    return merged;
   };
 }
 
@@ -150,18 +184,13 @@ export function createTrackedFileResolver(
   });
 }
 
-export function createTrackedWikiFileResolver(
-  getInventory: () => WatcherLocalTargetInventory | null,
-): FileTargetResolver {
-  return createInventoryFileResolver(getInventory, createWikiAssetResolver);
-}
-
 export function createFileBasenameResolver(
   fileTargets: Iterable<string>,
-): (basename: string, sourceDocName: string) => string | undefined {
+): (basename: string, sourceDocumentPath: string) => string | undefined {
   const index = createBasenameIndex();
   for (const file of fileTargets) index.add(file);
-  return (basename, sourceDocName) => index.resolveEmbed(basename, sourceDocName) ?? undefined;
+  return (basename, sourceDocumentPath) =>
+    index.resolveEmbed(basename, sourceDocumentPath) ?? undefined;
 }
 
 export function createFileExistsOracle(

@@ -1,5 +1,6 @@
+import { DocumentPathSchema } from '@inkeep/openknowledge-core/document-path';
 import type { PageListCacheSnapshot } from '../editor/page-list-cache';
-import { filePathToDocName } from '../lib/doc-hash';
+import { isPagePath } from '../lib/listed-entry';
 
 export interface PathCandidate {
   readonly path: string;
@@ -26,19 +27,19 @@ export type ResolvedTerminalPath =
 
 export function resolveTerminalPath(
   rawPath: string,
-  projectPath: string,
+  brainPath: string,
 ): ResolvedTerminalPath | null {
-  const rel = toProjectRelative(rawPath, projectPath);
+  const rel = toBrainRelative(rawPath, brainPath);
   if (rel !== null) return { kind: 'in-project', relPath: rel };
   if (rawPath.startsWith('/')) {
-    if (rawPath === normalizeRoot(projectPath)) return null;
+    if (rawPath === normalizeRoot(brainPath)) return null;
     return { kind: 'external', absPath: rawPath };
   }
   return null;
 }
 
-function normalizeRoot(projectPath: string): string {
-  return projectPath.replace(/\/+$/, '');
+function normalizeRoot(brainPath: string): string {
+  return brainPath.replace(/\/+$/, '');
 }
 
 const MAX_LINE_LENGTH = 2000;
@@ -106,9 +107,9 @@ function isPathShaped(token: string): boolean {
   return HAS_EXTENSION_RE.test(token);
 }
 
-export function toProjectRelative(rawPath: string, projectPath: string): string | null {
-  if (!rawPath || !projectPath) return null;
-  const root = normalizeRoot(projectPath);
+export function toBrainRelative(rawPath: string, brainPath: string): string | null {
+  if (!rawPath || !brainPath) return null;
+  const root = normalizeRoot(brainPath);
 
   let rel: string;
   if (rawPath.startsWith('/')) {
@@ -130,6 +131,11 @@ export function toProjectRelative(rawPath: string, projectPath: string): string 
   return segments.join('/');
 }
 
+function isListedDocument(relPath: string, snapshot: PageListCacheSnapshot | null): boolean {
+  const index = snapshot?.documentIndex;
+  return index !== undefined && index.listedPath(DocumentPathSchema.parse(relPath)) !== undefined;
+}
+
 export function classifyTarget(
   relPath: string,
   trailingSlash: boolean,
@@ -137,8 +143,8 @@ export function classifyTarget(
 ): TerminalLinkKind {
   if (trailingSlash) return 'folder';
   if (snapshot?.folderPaths.has(relPath)) return 'folder';
-  if (relPath.endsWith('.md') || relPath.endsWith('.mdx')) return 'doc';
-  if (snapshot?.pages.has(filePathToDocName(relPath))) return 'doc';
+  if (isPagePath(relPath)) return 'doc';
+  if (isListedDocument(relPath, snapshot)) return 'doc';
   return 'asset';
 }
 
@@ -158,7 +164,7 @@ export function isKnownInSnapshot(
 ): boolean {
   if (!snapshot) return false;
   if (trailingSlash) return snapshot.folderPaths.has(relPath);
-  if (snapshot.pages.has(filePathToDocName(relPath))) return true;
+  if (isListedDocument(relPath, snapshot)) return true;
   if (snapshot.assetPaths?.has(relPath)) return true;
   if (snapshot.filePaths?.has(relPath)) return true;
   return snapshot.folderPaths.has(relPath);

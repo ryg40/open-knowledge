@@ -3,6 +3,7 @@ import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from '@tiptap/y-ti
 import { describe, expect, test } from 'vitest';
 import {
   agentWriteMd,
+  awaitConvergedServerText,
   createTestClient,
   createTestServer,
   mdManager,
@@ -29,10 +30,10 @@ function serializeFrag(
 
 function captureServerState(
   server: TestServer,
-  docName: string,
+  documentPath: string,
   label: string,
 ): { ytext: string | null; frag: string | null } {
-  const sd = server.instance.hocuspocus.documents.get(docName);
+  const sd = server.hocuspocus.documents.get(documentPath);
   if (!sd) {
     console.log(`[${label}] server doc NOT LOADED`);
     return { ytext: null, frag: null };
@@ -47,7 +48,7 @@ function captureServerState(
 describe('Bug-A mechanism isolation: server stomp via syncTextToFragment', () => {
   let server: TestServer;
 
-  const DOC_NAME = 'test-doc';
+  const DOC_NAME = 'test-doc.md';
 
   async function runBugAScenario(delayMs: number): Promise<{
     delay: number;
@@ -57,7 +58,6 @@ describe('Bug-A mechanism isolation: server stomp via syncTextToFragment', () =>
     clientFinal: { ytext: string; frag: string };
   }> {
     await testReset(server.port, DOC_NAME);
-    await wait(200);
     const client = await createTestClient(server.port, DOC_NAME);
 
     try {
@@ -70,13 +70,13 @@ describe('Bug-A mechanism isolation: server stomp via syncTextToFragment', () =>
       const t1 = captureServerState(server, DOC_NAME, `delay=${delayMs}/T1`);
 
       await agentWriteMd(server.port, 'agent content X', {
-        docName: DOC_NAME,
+        documentPath: DOC_NAME,
         position: 'append',
       });
 
       const t2 = captureServerState(server, DOC_NAME, `delay=${delayMs}/T2`);
 
-      await wait(800);
+      await awaitConvergedServerText(server, client);
 
       const t3 = captureServerState(server, DOC_NAME, `delay=${delayMs}/T3`);
 

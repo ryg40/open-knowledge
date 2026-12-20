@@ -1,18 +1,10 @@
-import { readFileSync } from 'node:fs';
-import { beforeEach, describe, expect, test, vi } from 'vitest';
-
-vi.mock('node:fs', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('node:fs')>()),
-  readFileSync: vi.fn(),
-}));
-
+import { describe, expect, test, vi } from 'vitest';
 import {
   ALLOW_PARTIAL_CHANGELOG,
   collectDates,
   collectMarkedNotes,
   cutoverOf,
   fetchReleaseFeed,
-  loadStableReleases,
   markedNotes,
   mergeReleaseNotes,
   NOTES_SOURCE_MARKER,
@@ -23,7 +15,7 @@ import {
   releaseNotesRequired,
 } from './releases.ts';
 
-const SAMPLE = `# @inkeep/open-knowledge
+const SAMPLE = `# @inkeep/openknowledge
 
 ## 0.35.0
 
@@ -58,7 +50,7 @@ describe('parseChangelog', () => {
     const [first] = parseChangelog(SAMPLE);
     expect(first.tag).toBe('v0.35.0');
     expect(first.title).toBe('v0.35.0');
-    expect(first.htmlUrl).toBe('https://github.com/inkeep/open-knowledge/releases/tag/v0.35.0');
+    expect(first.htmlUrl).toBe('https://github.com/inkeep/openknowledge/releases/tag/v0.35.0');
   });
 
   test('strips the changeset commit-hash prefix and renders GFM to HTML', () => {
@@ -66,6 +58,46 @@ describe('parseChangelog', () => {
     expect(first.bodyHtml).toContain('<h3');
     expect(first.bodyHtml).toContain('<li>Added the command palette.</li>');
     expect(first.bodyHtml).not.toContain('3c124b0');
+  });
+
+  test('renders raw HTML from release prose as text before hashing static documents', () => {
+    const [release] = parseChangelog('## 1.2.3\n\n<span>raw note</span>\n\n- A Markdown note.');
+    expect(release.bodyHtml).toContain('&lt;span&gt;raw note&lt;/span&gt;');
+    expect(release.bodyHtml).toContain('<li>A Markdown note.</li>');
+    expect(release.bodyHtml).not.toContain('<span>');
+  });
+
+  test('keeps the earlier release keycaps without carrying raw tag attributes', () => {
+    const [release] = parseChangelog(
+      [
+        '## 1.2.3',
+        '',
+        '- <kbd>Ctrl</kbd>+<kbd>`</kbd> and <kbd>⌘</kbd><kbd>J</kbd>.',
+        '- <kbd data-note="not emitted">Alt</kbd>.',
+      ].join('\n'),
+    );
+    expect(release.bodyHtml).toContain('<kbd>Ctrl</kbd>+<kbd>`</kbd>');
+    expect(release.bodyHtml).toContain('<kbd>⌘</kbd><kbd>J</kbd>');
+    expect(release.bodyHtml).not.toContain('<kbd data-note');
+    expect(release.bodyHtml).toContain('Alt');
+  });
+
+  test('keeps supported destinations and renders unsupported destinations as their labels', () => {
+    const [release] = parseChangelog(
+      [
+        '## 1.2.3',
+        '',
+        '- [Guide](/docs/guide?a=1&b=2) [Contact](mailto:docs@example.test)',
+        '- ![Diagram](https://example.test/diagram.png)',
+        '- [Code](javascript:0) [Local file](file:///notes.txt) ![Inline](data:text/plain,plain)',
+      ].join('\n'),
+    );
+    expect(release.bodyHtml).toContain('<a href="/docs/guide?a=1&amp;b=2">Guide</a>');
+    expect(release.bodyHtml).toContain('<a href="mailto:docs@example.test">Contact</a>');
+    expect(release.bodyHtml).toContain(
+      '<img src="https://example.test/diagram.png" alt="Diagram">',
+    );
+    expect(release.bodyHtml).toContain('<li>Code Local file Inline</li>');
   });
 
   test('injects dates by tag; missing tags get null', () => {
@@ -77,7 +109,7 @@ describe('parseChangelog', () => {
 
   test('ignores content before the first version heading', () => {
     const [first] = parseChangelog(SAMPLE);
-    expect(first.bodyHtml).not.toContain('@inkeep/open-knowledge');
+    expect(first.bodyHtml).not.toContain('@inkeep/openknowledge');
   });
 
   test('does not match prerelease headings or malformed input', () => {
@@ -818,7 +850,7 @@ describe('mergeReleaseNotes', () => {
       title: 'v0.36.0',
       publishedAt: '2026-08-01T00:00:00Z',
       bodyHtml: expect.stringContaining('<li>From the tag.</li>'),
-      htmlUrl: 'https://github.com/inkeep/open-knowledge/releases/tag/v0.36.0',
+      htmlUrl: 'https://github.com/inkeep/openknowledge/releases/tag/v0.36.0',
     });
     expect(out[2]?.bodyHtml).toContain('Corrected in the Release body.');
     expect(out[2]?.bodyHtml).not.toContain('95380ab');
@@ -826,88 +858,7 @@ describe('mergeReleaseNotes', () => {
   });
 });
 
-describe('loadStableReleases', () => {
-  const realChangelog = Array.from(
-    { length: 40 },
-    (_, i) => `## 0.${40 - i}.0\n\n### Patch Changes\n\n- Release fixture ${i}.\n`,
-  ).join('\n');
-
-  beforeEach(() => {
-    vi.mocked(readFileSync).mockReturnValue(realChangelog);
-  });
-
-  test('a public mirror without a changelog returns no notes without fetching', async () => {
-    vi.mocked(readFileSync).mockImplementation(() => {
-      throw Object.assign(new Error('missing changelog'), { code: 'ENOENT' });
-    });
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const fetchImpl = vi.fn<typeof fetch>();
-    try {
-      await expect(loadStableReleases(undefined, { fetchImpl })).resolves.toEqual([]);
-      expect(fetchImpl).not.toHaveBeenCalled();
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining('CHANGELOG.md is not mirrored'));
-    } finally {
-      warn.mockRestore();
-    }
-  });
-  const changelogTags = realChangelog
-    .split('\n')
-    .flatMap((line) => /^## (\d+\.\d+\.\d+)\s*$/.exec(line)?.slice(1) ?? [])
-    .map((version) => `v${version}`);
-  const unmarkedPages = () => {
-    const releases = changelogTags.flatMap((tag, i) => [
-      apiRelease(`${tag}-beta.0`, { prerelease: true, body: 'Beta.' }),
-      apiRelease(tag, {
-        body: `### Patch Changes\n\n- Unmarked ${i}.\n\n${DOWNLOADS}\n`,
-        published_at: `2026-01-01T00:00:${String(i % 60).padStart(2, '0')}Z`,
-      }),
-    ]);
-    return Array.from({ length: Math.ceil(releases.length / 100) }, (_, i) =>
-      releases.slice(i * 100, i * 100 + 100),
-    );
-  };
-
-  test('with no marked Release body it renders exactly what CHANGELOG.md alone renders today', async () => {
-    const pages = unmarkedPages();
-    const out = await loadStableReleases(undefined, { fetchImpl: pagedFetch(pages).impl });
-    const dates = new Map<string, string>();
-    for (const page of pages.slice(0, 5)) collectDates(page, dates, 30);
-    expect(out).toEqual(parseChangelog(realChangelog, dates));
-    expect(dates.size).toBe(30);
-  });
-
-  test('a marked stable shows its Release body; every other version keeps its CHANGELOG.md notes', async () => {
-    const pages = unmarkedPages();
-    pages[0]?.unshift(
-      apiRelease('v99.0.0', { body: marked('### Minor Changes\n\n- From the stable tag.') }),
-    );
-    const out = await loadStableReleases(undefined, { fetchImpl: pagedFetch(pages).impl });
-    expect(out[0]?.tag).toBe('v99.0.0');
-    expect(out[0]?.bodyHtml).toContain('<li>From the stable tag.</li>');
-    expect(out[0]?.bodyHtml).not.toContain('Downloads');
-    const changelogOnly = parseChangelog(realChangelog, new Map());
-    expect(out.slice(1).map((r) => [r.tag, r.bodyHtml])).toEqual(
-      changelogOnly.map((r) => [r.tag, r.bodyHtml]),
-    );
-  });
-
-  test('a production build fails when the Release bodies cannot be read, rather than drop every newer stable', async () => {
-    const env = { VERCEL: '1', VERCEL_ENV: 'production' };
-    await expect(
-      loadStableReleases(undefined, {
-        fetchImpl: pagedFetch([], () => 503).impl,
-        env,
-        sleep: noWait,
-      }),
-    ).rejects.toThrow(/page 1 returned HTTP 503.*CHANGELOG\.md is frozen/);
-    const offline = (() => Promise.reject(new Error('offline'))) as unknown as typeof fetch;
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    await expect(
-      loadStableReleases(undefined, { fetchImpl: offline, env, sleep: noWait }),
-    ).rejects.toThrow(/attempts: offline\)/);
-    warn.mockRestore();
-  });
-
+describe('fetchReleaseFeed authorization', () => {
   test('the Release fetch sends GITHUB_TOKEN when the build has one, and nothing when it does not', async () => {
     const seen: (string | null)[] = [];
     const recording = ((_url: string | URL, init?: RequestInit) => {
@@ -927,17 +878,5 @@ describe('loadStableReleases', () => {
       vi.unstubAllEnvs();
     }
     expect(seen).toEqual(['Bearer ghs_fixture', null]);
-  });
-
-  test('outside production, unreadable Release bodies fall back to CHANGELOG.md alone', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const out = await loadStableReleases(undefined, {
-      fetchImpl: pagedFetch([], () => 503).impl,
-      env: { VERCEL: '1', VERCEL_ENV: 'preview' },
-      sleep: noWait,
-    });
-    expect(out).toEqual(parseChangelog(realChangelog, new Map()));
-    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/CHANGELOG\.md notes only/));
-    warn.mockRestore();
   });
 });

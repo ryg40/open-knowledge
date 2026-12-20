@@ -1,13 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import {
+  assetPathOf,
   createPngBuffer,
   escapeRegExp,
   expect,
+  runsOnConvergedHost,
   test,
   uniqueAssetName,
+  uploadStored,
+  waitForActiveEditor,
   waitForActiveProviderSynced as waitForProvider,
 } from './_helpers';
 
@@ -20,10 +24,12 @@ async function getSourceText(page: Page): Promise<string> {
 
 async function dropFileIntoEditor(
   page: Page,
+  documentPath: string,
   bytes: number[],
   filename: string,
   mime: string,
 ): Promise<void> {
+  await waitForActiveEditor(page, documentPath);
   await page.evaluate(
     ({ bytes: byteArr, filename: fn, mime: mt }) => {
       const active = (window as unknown as { __activeEditor?: { view?: { dom?: HTMLElement } } })
@@ -59,8 +65,17 @@ async function dropFileIntoEditor(
   );
 }
 
+const BOARD_LINK_STATE = runsOnConvergedHost() ? 'resolved' : 'asset';
+
+const ownedContentPaths: string[] = [];
+
+test.afterEach(() => {
+  for (const path of ownedContentPaths.splice(0)) rmSync(path, { force: true });
+});
+
 function writeEmptyBoard(contentDir: string, runId: string): string {
   const board = `board-${runId}.excalidraw`;
+  ownedContentPaths.push(join(contentDir, board));
   writeFileSync(
     join(contentDir, board),
     JSON.stringify({ type: 'excalidraw', version: 2, elements: [], appState: {}, files: {} }),
@@ -70,14 +85,14 @@ function writeEmptyBoard(contentDir: string, runId: string): string {
 
 async function clickLinkAndExpectBoard(
   page: Page,
-  docName: string,
+  documentPath: string,
   linkSelector: string,
   board: string,
 ): Promise<void> {
-  await page.goto(`/#/${docName}`);
+  await page.goto(`/#/${documentPath}.md`);
   await waitForProvider(page);
   await page.waitForSelector('.ProseMirror:not(.composer-prosemirror)');
-  await expect(page.locator('[data-resolution-state="asset"]').first()).toBeVisible({
+  await expect(page.locator(`[data-resolution-state="${BOARD_LINK_STATE}"]`).first()).toBeVisible({
     timeout: 10_000,
   });
 
@@ -106,7 +121,7 @@ startxref
 %%EOF`;
 
 test.describe('asset-click dispatcher — P9 E2E scenarios (SPEC 2026-04-23)', () => {
-  let docName: string;
+  let documentPath: string;
   let runId: string;
   let tinyPng: number[];
   let tinyPdf: number[];
@@ -115,10 +130,10 @@ test.describe('asset-click dispatcher — P9 E2E scenarios (SPEC 2026-04-23)', (
     runId = randomUUID().slice(0, 8);
     tinyPng = Array.from(createPngBuffer(`asset-click-dispatch-${runId}`));
     tinyPdf = Array.from(Buffer.from(`${TINY_PDF_SOURCE}\n%${runId}\n`, 'utf-8'));
-    docName = `asset-dispatch-${runId}`;
-    await api.createPage(`${docName}.md`);
-    await api.replaceDoc(docName, '# Dispatch test\n');
-    await page.goto(`/#/${docName}`);
+    documentPath = `asset-dispatch-${runId}`;
+    await api.createPage(`${documentPath}.md`);
+    await api.replaceDoc(documentPath, '# Dispatch test\n');
+    await page.goto(`/#/${documentPath}.md`);
     await waitForProvider(page);
     await page.waitForSelector('.ProseMirror:not(.composer-prosemirror)');
     await page.click('.ProseMirror:not(.composer-prosemirror) h1');
@@ -127,9 +142,14 @@ test.describe('asset-click dispatcher — P9 E2E scenarios (SPEC 2026-04-23)', (
   test('P9.1: post-reload `![[file.pdf]]` renders as a File row via WikiEmbedFile (no link chip)', async ({
     page,
     api,
+    workerServer,
   }) => {
-    await api.replaceDoc(docName, `# Source\n\n![[meeting.pdf]]\n`);
-    await page.goto(`/#/${docName}`);
+    const pdfPath = join(workerServer.contentDir, 'meeting.pdf');
+    ownedContentPaths.push(pdfPath);
+    writeFileSync(pdfPath, Buffer.from(tinyPdf));
+
+    await api.replaceDoc(documentPath, `# Source\n\n![[meeting.pdf]]\n`);
+    await page.goto(`/#/${documentPath}.md`);
     await waitForProvider(page);
     await page.waitForSelector('.ProseMirror:not(.composer-prosemirror)');
 
@@ -151,9 +171,9 @@ test.describe('asset-click dispatcher — P9 E2E scenarios (SPEC 2026-04-23)', (
     const targetDoc = `foo-target-${randomUUID().slice(0, 8)}`;
     await api.createPage(`${targetDoc}.md`);
     await api.replaceDoc(targetDoc, '# Target\n');
-    await api.replaceDoc(docName, `# Source\n\n[[${targetDoc}]]\n`);
+    await api.replaceDoc(documentPath, `# Source\n\n[[${targetDoc}]]\n`);
 
-    await page.goto(`/#/${docName}`);
+    await page.goto(`/#/${documentPath}.md`);
     await waitForProvider(page);
     await page.waitForSelector('.ProseMirror:not(.composer-prosemirror)');
 
@@ -165,61 +185,35 @@ test.describe('asset-click dispatcher — P9 E2E scenarios (SPEC 2026-04-23)', (
     expect(openedPage).toBeNull();
   });
 
-  test('P9.10: hand-authored [guide](./file.html) bare click → in-app asset preview (no new tab)', async ({
+  test('a text file whose bytes are not text opens to its file card, and a text file still opens in the editor', async ({
     page,
-    api,
-    context,
     workerServer,
   }) => {
+    const run = randomUUID().slice(0, 8);
+    for (const name of [`nul-${run}.txt`, `latin1-${run}.txt`, `plain-${run}.txt`]) {
+      ownedContentPaths.push(join(workerServer.contentDir, name));
+    }
+    const nul = Buffer.alloc(9000, 0x61);
+    nul[7999] = 0x00;
+    writeFileSync(join(workerServer.contentDir, `nul-${run}.txt`), nul);
     writeFileSync(
-      join(workerServer.contentDir, 'guide.html'),
-      '<!doctype html><meta charset="utf-8"><title>Guide</title><p>hi</p>',
+      join(workerServer.contentDir, `latin1-${run}.txt`),
+      Buffer.from(`Grüße aus Köln ${run}\n`, 'latin1'),
     );
+    writeFileSync(join(workerServer.contentDir, `plain-${run}.txt`), `plain text ${run}\n`);
 
-    await api.replaceDoc(docName, `# Markdown link test\n\nSee [the guide](./guide.html).\n`);
+    for (const name of [`nul-${run}.txt`, `latin1-${run}.txt`]) {
+      await page.goto(`/#/${name}`);
+      await expect(page.getByRole('button', { name: 'Download' })).toBeVisible({ timeout: 10_000 });
+      await expect(page.getByText(name, { exact: true }).last()).toBeVisible();
+      await expect(page.getByTestId('asset-preview-open-as-text')).toHaveCount(0);
+      await expect(page.locator('.cm-editor')).toHaveCount(0);
+    }
 
-    await page.goto(`/#/${docName}`);
-    await waitForProvider(page);
-    await page.waitForSelector('.ProseMirror:not(.composer-prosemirror)');
-    await expect(page.locator('[data-resolution-state="asset"]').first()).toBeVisible({
+    await page.goto(`/#/plain-${run}.txt`);
+    await expect(page.locator('.cm-content').first()).toContainText(`plain text ${run}`, {
       timeout: 10_000,
     });
-
-    await page.click('span[data-link]');
-
-    await expect
-      .poll(async () => page.evaluate(() => window.location.hash))
-      .toBe('#/__asset__/guide.html');
-    await expect(page.getByTestId('asset-preview-open-as-text')).toBeVisible({ timeout: 5_000 });
-
-    const openedPage = await context.waitForEvent('page', { timeout: 1_000 }).catch(() => null);
-    expect(openedPage).toBeNull();
-  });
-
-  test('P9.10b: Cmd/Ctrl+click on the same link is the OS-delegation escape hatch → new tab', async ({
-    page,
-    api,
-    context,
-    workerServer,
-  }) => {
-    writeFileSync(
-      join(workerServer.contentDir, 'guide.html'),
-      '<!doctype html><meta charset="utf-8"><title>Guide</title><p>hi</p>',
-    );
-    await api.replaceDoc(docName, `# Markdown link test\n\nSee [the guide](./guide.html).\n`);
-
-    await page.goto(`/#/${docName}`);
-    await waitForProvider(page);
-    await page.waitForSelector('.ProseMirror:not(.composer-prosemirror)');
-    await expect(page.locator('[data-resolution-state="asset"]').first()).toBeVisible({
-      timeout: 10_000,
-    });
-    const [newPage] = await Promise.all([
-      context.waitForEvent('page', { timeout: 5_000 }),
-      page.click('span[data-link]', { modifiers: ['Meta'] }),
-    ]);
-    await newPage.waitForURL('**/guide.html', { timeout: 10_000 });
-    await newPage.close();
   });
 
   test('P9.10c: bare click on a markdown link to an Excalidraw board opens the board canvas', async ({
@@ -228,9 +222,9 @@ test.describe('asset-click dispatcher — P9 E2E scenarios (SPEC 2026-04-23)', (
     workerServer,
   }) => {
     const board = writeEmptyBoard(workerServer.contentDir, runId);
-    await api.replaceDoc(docName, `# Board link test\n\nSee [the board](./${board}).\n`);
+    await api.replaceDoc(documentPath, `# Board link test\n\nSee [the board](./${board}).\n`);
 
-    await clickLinkAndExpectBoard(page, docName, 'span[data-link]', board);
+    await clickLinkAndExpectBoard(page, documentPath, 'span[data-link]', board);
   });
 
   test('P9.10d: bare click on a wiki link to an Excalidraw board opens the board canvas', async ({
@@ -239,9 +233,9 @@ test.describe('asset-click dispatcher — P9 E2E scenarios (SPEC 2026-04-23)', (
     workerServer,
   }) => {
     const board = writeEmptyBoard(workerServer.contentDir, runId);
-    await api.replaceDoc(docName, `# Board link test\n\nSee [[${board}]].\n`);
+    await api.replaceDoc(documentPath, `# Board link test\n\nSee [[${board}]].\n`);
 
-    await clickLinkAndExpectBoard(page, docName, '[data-wiki-link]', board);
+    await clickLinkAndExpectBoard(page, documentPath, '[data-wiki-link]', board);
   });
 
   test('P9.10e: one Back after a link opens an Excalidraw board returns to the note', async ({
@@ -250,12 +244,14 @@ test.describe('asset-click dispatcher — P9 E2E scenarios (SPEC 2026-04-23)', (
     workerServer,
   }) => {
     const board = writeEmptyBoard(workerServer.contentDir, runId);
-    await api.replaceDoc(docName, `# Board link test\n\nSee [[${board}]].\n`);
-    await clickLinkAndExpectBoard(page, docName, '[data-wiki-link]', board);
+    await api.replaceDoc(documentPath, `# Board link test\n\nSee [[${board}]].\n`);
+    await clickLinkAndExpectBoard(page, documentPath, '[data-wiki-link]', board);
 
     await page.goBack();
 
-    await expect.poll(async () => page.evaluate(() => window.location.hash)).toBe(`#/${docName}`);
+    await expect
+      .poll(async () => page.evaluate(() => window.location.hash))
+      .toBe(`#/${documentPath}.md`);
     await expect(page.getByRole('heading', { level: 1, name: 'Board link test' })).toBeVisible();
   });
 
@@ -263,7 +259,7 @@ test.describe('asset-click dispatcher — P9 E2E scenarios (SPEC 2026-04-23)', (
     page,
   }) => {
     const pngName = uniqueAssetName('photo.png', runId);
-    await dropFileIntoEditor(page, tinyPng, pngName, 'image/png');
+    await dropFileIntoEditor(page, documentPath, tinyPng, pngName, 'image/png');
 
     await expect.poll(async () => await getSourceText(page), { timeout: 5_000 }).toContain(pngName);
 
@@ -284,10 +280,10 @@ test.describe('asset-click dispatcher — P9 E2E scenarios (SPEC 2026-04-23)', (
     context,
   }) => {
     await api.replaceDoc(
-      docName,
+      documentPath,
       `# Escape attempt\n\n[evil](../../etc/config.pdf) should refuse.\n`,
     );
-    await page.goto(`/#/${docName}`);
+    await page.goto(`/#/${documentPath}.md`);
     await waitForProvider(page);
     await page.waitForSelector('.ProseMirror:not(.composer-prosemirror)');
 
@@ -303,13 +299,13 @@ test.describe('asset-click dispatcher — P9 E2E scenarios (SPEC 2026-04-23)', (
     const subdirDoc = `docs/sub-${randomUUID().slice(0, 6)}/notes`;
     await api.createPage(`${subdirDoc}.md`);
     await api.replaceDoc(subdirDoc, '# Subdir doc\n');
-    await page.goto(`/#/${subdirDoc}`);
+    await page.goto(`/#/${subdirDoc}.md`);
     await waitForProvider(page);
     await page.waitForSelector('.ProseMirror:not(.composer-prosemirror)');
     await page.click('.ProseMirror:not(.composer-prosemirror)');
 
     const pngName = uniqueAssetName('photo.png', runId);
-    await dropFileIntoEditor(page, tinyPng, pngName, 'image/png');
+    await dropFileIntoEditor(page, subdirDoc, tinyPng, pngName, 'image/png');
 
     await expect.poll(async () => await getSourceText(page), { timeout: 5_000 }).toContain(pngName);
 
@@ -333,22 +329,24 @@ test.describe('asset-click dispatcher — P9 E2E scenarios (SPEC 2026-04-23)', (
     const subdirDoc = `docs/sub-${randomUUID().slice(0, 6)}/notes`;
     await api.createPage(`${subdirDoc}.md`);
     await api.replaceDoc(subdirDoc, '# Subdir doc\n');
-    await page.goto(`/#/${subdirDoc}`);
+    await page.goto(`/#/${subdirDoc}.md`);
     await waitForProvider(page);
     await page.waitForSelector('.ProseMirror:not(.composer-prosemirror)');
     await page.click('.ProseMirror:not(.composer-prosemirror)');
 
     const pdfName = uniqueAssetName('doc.pdf', runId);
-    await dropFileIntoEditor(page, tinyPdf, pdfName, 'application/pdf');
+    const stored = uploadStored(page);
+    await dropFileIntoEditor(page, subdirDoc, tinyPdf, pdfName, 'application/pdf');
 
     await expect.poll(async () => await getSourceText(page), { timeout: 5_000 }).toContain(pdfName);
 
     await expect
       .poll(async () => await getSourceText(page), { timeout: 30_000 })
-      .toContain(`![[${pdfName}]]`);
+      .toContain(`![[${subdirDoc}.assets/${pdfName}]]`);
 
     const expectedHref = `/${subdirDoc}.assets/${pdfName}`;
 
+    await stored;
     const res = await page.request.get(expectedHref);
     expect(res.status()).toBe(200);
     expect(res.headers()['content-type'] ?? '').toMatch(/^application\/pdf/);
@@ -356,36 +354,40 @@ test.describe('asset-click dispatcher — P9 E2E scenarios (SPEC 2026-04-23)', (
     expect(res.headers()['x-content-type-options']).toBe('nosniff');
   });
 
-  test('P9.20: `.md` drop with case-preserved basename — chip resolves against existing doc', async ({
-    page,
-    api,
-  }) => {
+  test.describe(() => {
     test.skip(
       true,
       'CI-only flake (passes 3/3 locally, fails 3/3 in CI parallel workers since the 2026-05-18T13:46Z cap-blow window). Was 4.8s in last green; now 9.7s+ in CI suggests parallel-worker state pollution. See issue #1056.',
     );
-    const existingBasename = `CaseCheck${randomUUID().slice(0, 6)}`;
-    await api.createPage(`${existingBasename}.md`);
-    await api.replaceDoc(existingBasename, '# Target doc\n');
 
-    await dropFileIntoEditor(
+    test('P9.20: `.md` drop with case-preserved basename — chip resolves against existing doc', async ({
       page,
-      Array.from(Buffer.from(`# ${existingBasename}\n`, 'utf-8')),
-      `${existingBasename}.md`,
-      'text/markdown',
-    );
+      api,
+    }) => {
+      const existingBasename = `CaseCheck${randomUUID().slice(0, 6)}`;
+      await api.createPage(`${existingBasename}.md`);
+      await api.replaceDoc(existingBasename, '# Target doc\n');
 
-    await expect
-      .poll(async () => await getSourceText(page), { timeout: 5_000 })
-      .toContain(existingBasename);
+      await dropFileIntoEditor(
+        page,
+        documentPath,
+        Array.from(Buffer.from(`# ${existingBasename}\n`, 'utf-8')),
+        `${existingBasename}.md`,
+        'text/markdown',
+      );
 
-    const chip = page.locator('[data-wiki-link]').first();
-    await chip.waitFor({ state: 'visible', timeout: 5_000 });
+      await expect
+        .poll(async () => await getSourceText(page), { timeout: 5_000 })
+        .toContain(existingBasename);
 
-    await chip.hover();
+      const chip = page.locator('[data-wiki-link]').first();
+      await chip.waitFor({ state: 'visible', timeout: 5_000 });
 
-    await expect(page.getByText('Wiki link').first()).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByText('Page not found')).not.toBeVisible();
+      await chip.hover();
+
+      await expect(page.getByText('Wiki link').first()).toBeVisible({ timeout: 5_000 });
+      await expect(page.getByText('Page not found')).not.toBeVisible();
+    });
   });
 
   test('P9.21: `.m4v` drop renders through Video JSX + server serves video/mp4 inline (2026-04-24b)', async ({
@@ -395,7 +397,7 @@ test.describe('asset-click dispatcher — P9 E2E scenarios (SPEC 2026-04-23)', (
     const subdirDoc = `docs/sub-${randomUUID().slice(0, 6)}/notes`;
     await api.createPage(`${subdirDoc}.md`);
     await api.replaceDoc(subdirDoc, '# Video doc\n');
-    await page.goto(`/#/${subdirDoc}`);
+    await page.goto(`/#/${subdirDoc}.md`);
     await waitForProvider(page);
     await page.waitForSelector('.ProseMirror:not(.composer-prosemirror)');
     await page.click('.ProseMirror:not(.composer-prosemirror)');
@@ -409,7 +411,8 @@ test.describe('asset-click dispatcher — P9 E2E scenarios (SPEC 2026-04-23)', (
       ]),
     );
     const m4vName = uniqueAssetName('clip.m4v', runId);
-    await dropFileIntoEditor(page, TINY_M4V_BYTES, m4vName, 'video/mp4');
+    const stored = uploadStored(page);
+    await dropFileIntoEditor(page, subdirDoc, TINY_M4V_BYTES, m4vName, 'video/mp4');
 
     await expect.poll(async () => await getSourceText(page), { timeout: 5_000 }).toContain(m4vName);
     const text = await getSourceText(page);
@@ -421,8 +424,11 @@ test.describe('asset-click dispatcher — P9 E2E scenarios (SPEC 2026-04-23)', (
     const videoEl = page.locator(`.ProseMirror video[src*="/${m4vName}"]`).first();
     await videoEl.waitFor({ state: 'visible', timeout: 5_000 });
     const src = await videoEl.getAttribute('src');
-    expect(src).toMatch(new RegExp(`^/docs/sub-[^/]+/notes\\.assets/${escapeRegExp(m4vName)}$`));
+    expect(assetPathOf(src ?? '')).toMatch(
+      new RegExp(`^/docs/sub-[^/]+/notes\\.assets/${escapeRegExp(m4vName)}$`),
+    );
 
+    await stored;
     const res = await page.request.get(src ?? '');
     expect(res.status()).toBe(200);
     expect(res.headers()['content-disposition']).toBe('inline');

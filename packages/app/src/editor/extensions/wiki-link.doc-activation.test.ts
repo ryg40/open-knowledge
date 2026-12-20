@@ -1,7 +1,9 @@
+import { storedDocumentPath } from '@inkeep/openknowledge-core/document-path';
 import { Editor } from '@tiptap/core';
 import { TextSelection } from '@tiptap/pm/state';
 import StarterKit from '@tiptap/starter-kit';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'vitest';
+import { documentIndexOf } from '../document-index';
 import { getInteractionLayer } from '../interaction-layer-host';
 import {
   __resetPageListCacheForTests,
@@ -26,13 +28,14 @@ afterAll(() => {
 
 const liveEditors = new Set<Editor>();
 
-const PAGES = new Set(['index', 'notes/acp.daemon', 'notes/roadmap']);
+const PAGES = new Set(['index.md', 'notes/acp.daemon.md', 'notes/roadmap.md']);
 const ASSET_PATHS = new Set(['files/meeting.pdf']);
 
 beforeEach(() => {
   __resetPageListCacheForTests();
   setPageListCache({
     pages: PAGES,
+    documentIndex: documentIndexOf(new Set(Array.from(PAGES, storedDocumentPath)), true),
     folderPaths: new Set(['notes', 'files']),
     assetPaths: ASSET_PATHS,
     pagesBySlug: buildPagesBySlugIndex(PAGES, toWikiLinkSlug),
@@ -56,7 +59,7 @@ function mountWikiLink(target: string): {
   const editor = new Editor({
     element: host,
     content: `<p><span data-wiki-link data-target="${target}"></span></p>`,
-    extensions: [StarterKit, WikiLink.configure({ docName: 'index' })],
+    extensions: [StarterKit, WikiLink.configure({ documentPath: 'index.md' })],
   });
   liveEditors.add(editor);
 
@@ -83,21 +86,21 @@ describe('WYSIWYG wiki-link activation', () => {
     const { activate, currentHash } = mountWikiLink('acp.daemon');
 
     expect(activate()).toBe(true);
-    expect(currentHash()).toBe('#/notes/acp.daemon');
+    expect(currentHash()).toBe('#/notes/acp.daemon.md');
   });
 
   test('a dot-free bare name still opens its subfolder document', () => {
     const { activate, currentHash } = mountWikiLink('roadmap');
 
     expect(activate()).toBe(true);
-    expect(currentHash()).toBe('#/notes/roadmap');
+    expect(currentHash()).toBe('#/notes/roadmap.md');
   });
 
   test('a target naming an existing folder opens the folder view (PRD-7956)', () => {
     const { activate, currentHash } = mountWikiLink('notes');
 
     expect(activate()).toBe(true);
-    expect(currentHash()).toBe('#/notes');
+    expect(currentHash()).toBe('#/notes/');
   });
 
   test('a target naming a missing page still falls through to create (returns false)', () => {
@@ -124,16 +127,17 @@ describe('WYSIWYG wiki-link activation', () => {
 
 describe('WYSIWYG activation preserves Markdown target identity', () => {
   test.each([
-    ['notes/beta.md', ['notes/beta', 'notes/beta-md'], 'notes/beta'],
-    ['NOTES/BETA.MDX', ['notes/beta', 'notes/beta-mdx'], 'notes/beta'],
-    ['beta.md', ['notes/beta', 'beta-md'], 'notes/beta'],
-    ['x.md', ['x', 'x.md'], 'x.md'],
-    ['x.md.md', ['x', 'x.md'], 'x.md'],
-    ['fallback.md', ['fallback-md'], 'fallback-md'],
-  ] satisfies Array<[string, string[], string]>)('%s opens %s', (target, docNames, expected) => {
-    const pages = new Set(docNames);
+    ['notes/beta.md', ['notes/beta.md', 'notes/beta-md.md'], 'notes/beta.md'],
+    ['NOTES/BETA.MDX', ['notes/beta.md', 'notes/beta.mdx', 'notes/beta-mdx.md'], 'notes/beta.mdx'],
+    ['beta.md', ['notes/beta.md', 'beta-md.md'], 'notes/beta.md'],
+    ['x.md', ['x.md', 'x.md.md'], 'x.md'],
+    ['x.md.md', ['x.md', 'x.md.md'], 'x.md.md'],
+    ['fallback.md', ['fallback-md.md'], 'fallback-md.md'],
+  ] satisfies Array<[string, string[], string]>)('%s opens %s', (target, paths, expected) => {
+    const pages = new Set(paths);
     setPageListCache({
       pages,
+      documentIndex: documentIndexOf(new Set(paths.map(storedDocumentPath)), true),
       folderPaths: new Set(),
       pagesBySlug: buildPagesBySlugIndex(pages, toWikiLinkSlug),
       pagesByBasename: buildPagesByBasenameIndex(pages, toWikiLinkSlug),
