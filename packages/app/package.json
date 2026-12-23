@@ -230,7 +230,7 @@
     "tsrs": "0.20.1-ts7.1.0-beta",
     "typescript": "~7.0.2",
     "unified": "^11.0.5",
-    "vite": "^8.3.8",
+    "vite": "^8.4.5",
     "vite-plugin-svgr": "5.2.0",
     "web-vitals": "^5.0.0",
     "ws": "^8.23.2",
