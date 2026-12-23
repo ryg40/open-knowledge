@@ -67,7 +67,7 @@
     "@inkeep/openknowledge-sqlite-storage": "workspace:*",
     "@lingui/core": "^6.13.0",
     "@lingui/message-utils": "^6.13.0",
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@napi-rs/keyring": "2.1.2",
     "@opentelemetry/api": "^1.9.0",
     "electron-updater": "6.8.4",
@@ -100,7 +100,7 @@
     "semver": "^7.7.4",
     "ts-morph": "^28.0.0",
     "tsrs": "0.20.1-ts7.1.0-beta",
-    "vite": "^8.3.8",
+    "vite": "^8.4.5",
     "vite-plugin-svgr": "5.2.0"
   }
 }
